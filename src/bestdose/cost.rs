@@ -593,6 +593,17 @@ mod tests {
                 y[0] = x[0] / v;
             },
         )
+        .with_nstates(1)
+        .with_ndrugs(1)
+        .with_nout(1)
+        .with_metadata(
+            equation::metadata::new("bestdose_cost_test")
+                .parameters(["ke", "v"])
+                .states(["central"])
+                .outputs(["cp"])
+                .route(equation::Route::bolus("iv").to_state("central")),
+        )
+        .expect("metadata attachment should validate")
     }
 
     fn single_point_theta() -> Theta {
@@ -620,10 +631,10 @@ mod tests {
     fn dose_count_mismatch_is_rejected() {
         // Two optimizable doses, so a single candidate dose must be rejected.
         let target = Subject::builder("test_patient")
-            .bolus(0.0, 0.0, 0)
-            .bolus(6.0, 0.0, 0)
-            .observation(2.0, 5.0, 0)
-            .observation(8.0, 3.0, 0)
+            .bolus(0.0, 0.0, "iv")
+            .bolus(6.0, 0.0, "iv")
+            .observation(2.0, 5.0, "cp")
+            .observation(8.0, 3.0, "cp")
             .build();
         let problem = problem_with(target);
 
@@ -637,7 +648,9 @@ mod tests {
 
     #[test]
     fn empty_observations_are_rejected() {
-        let target = Subject::builder("test_patient").bolus(0.0, 0.0, 0).build();
+        let target = Subject::builder("test_patient")
+            .bolus(0.0, 0.0, "iv")
+            .build();
         let problem = problem_with(target);
 
         let result = calculate_cost(&problem, &[100.0]);

@@ -23,17 +23,17 @@ fn simple_equation() -> equation::ODE {
         equation::metadata::new("results_summary")
             .parameters(["ke", "v"])
             .states(["central"])
-            .outputs(["0"])
-            .route(equation::Route::bolus("0").to_state("central")),
+            .outputs(["cp"])
+            .route(equation::Route::bolus("iv").to_state("central")),
     )
     .expect("metadata attachment should validate")
 }
 
 fn simple_data() -> Data {
     let subject = Subject::builder("1")
-        .bolus(0.0, 100.0, 0)
-        .observation(1.0, 10.0, 0)
-        .observation(2.0, 8.0, 0)
+        .bolus(0.0, 100.0, "iv")
+        .observation(1.0, 10.0, "cp")
+        .observation(2.0, 8.0, "cp")
         .build();
 
     Data::new(vec![subject])
@@ -46,7 +46,7 @@ fn test_nonparametric_fit_result_summary_surface() -> Result<()> {
         .add("ke", 0.1, 1.0)
         .add("v", 1.0, 20.0);
     let prior = Theta::sobol_default(&parameters)?;
-    let error_models = AssayErrorModels::new().add("0", assay_error)?;
+    let error_models = AssayErrorModels::new().add("cp", assay_error)?;
     let result =
         EstimationProblem::nonparametric(simple_equation(), simple_data(), prior, error_models)?
             .fit_with(NonParametricAlgorithm::npag())?;

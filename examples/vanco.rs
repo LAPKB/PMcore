@@ -33,7 +33,7 @@ fn main() -> Result<()> {
     // );
 
     let subject = data::Subject::builder("id1")
-        .observation(0.0, -99.0, 0)
+        .observation(0.0, -99.0, "peripheral_amount")
         .repeat(1000, 0.01)
         .build();
 

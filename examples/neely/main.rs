@@ -6,7 +6,7 @@ fn main() -> Result<()> {
         params: [cls, k30, k40, qs, vps, vs, fm1, fm2, theta1, theta2],
         covariates: [wt, pkvisit],
         states: [central, peripheral, metabolite_1, metabolite_2],
-        outputs: [1, 2, 3],
+        outputs: [cp, cm1, cm2],
         diffeq: |x, _t, dx| {
             let cl = cls * ((pkvisit - 1.0) * theta1).exp() * (wt / 70.0).powf(0.75);
             let q = qs * (wt / 70.0).powf(0.75);
@@ -16,7 +16,7 @@ fn main() -> Result<()> {
             let k12 = q / v;
             let k21 = q / vp;
 
-            dx[central] = infusion[1] - ke * x[central] * (1.0 - fm1 - fm2)
+            dx[central] = infusion[iv] - ke * x[central] * (1.0 - fm1 - fm2)
                 - (fm1 + fm2) * x[central]
                 - k12 * x[central]
                 + k21 * x[peripheral];
@@ -37,9 +37,9 @@ fn main() -> Result<()> {
             let _k12 = q / v;
             let _k21 = q / vp;
 
-            y[1] = x[central] / v;
-            y[2] = x[metabolite_1] / vm1;
-            y[3] = x[metabolite_2] / vm2;
+            y[cp] = x[central] / v;
+            y[cm1] = x[metabolite_1] / vm1;
+            y[cm2] = x[metabolite_2] / vm2;
         },
     };
 
@@ -58,15 +58,15 @@ fn main() -> Result<()> {
     let prior = Theta::sobol_default(&parameters)?;
     let error_models = AssayErrorModels::new()
         .add(
-            "1",
+            "cp",
             AssayErrorModel::proportional(ErrorPoly::new(1.0, 0.1, 0.0, 0.0), 5.0),
         )?
         .add(
-            "2",
+            "cm1",
             AssayErrorModel::proportional(ErrorPoly::new(1.0, 0.1, 0.0, 0.0), 5.0),
         )?
         .add(
-            "3",
+            "cm2",
             AssayErrorModel::proportional(ErrorPoly::new(1.0, 0.1, 0.0, 0.0), 5.0),
         )?;
     EstimationProblem::nonparametric(eq, data, prior, error_models)?

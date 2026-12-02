@@ -6,10 +6,10 @@ fn main() -> Result<()> {
         params: [ka, ke0, kcp, kpc, vol, ske],
         covariates: [wt],
         states: [depot, central, peripheral, ke_latent],
-        outputs: [1],
+        outputs: [cp],
         particles: 100,
         routes: [
-            bolus(1) -> depot,
+            bolus(vancomycin) -> depot,
         ],
         drift: |x, _t, dx| {
             dx[ke_latent] = -x[ke_latent] + ke0;
@@ -25,7 +25,7 @@ fn main() -> Result<()> {
             x[ke_latent] = ke0;
         },
         out: |x, _t, y| {
-            y[1] = x[central] / (vol * wt);
+            y[cp] = x[central] / (vol * wt);
         },
     };
 
@@ -57,7 +57,7 @@ fn main() -> Result<()> {
         .add("ske", 0.0001, 0.2);
     let prior = Theta::sobol_default(&parameters)?;
     let error_models = AssayErrorModels::new().add(
-        "1",
+        "cp",
         AssayErrorModel::additive(ErrorPoly::new(0.00119, 0.20, 0.0, 0.0), 0.0),
     )?;
     EstimationProblem::nonparametric(sde, data, prior, error_models)?

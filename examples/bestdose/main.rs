@@ -7,18 +7,17 @@ use pmcore::prelude::*;
 /// The model, written in the pharmsol DSL and parsed/compiled at runtime.
 ///
 /// A one-compartment model with a bolus input: `C(t) = Dose * exp(-ke * t) / V`.
-/// The route is named `0` and the output `0` so that subjects built
-/// with the numeric input/output index `0` resolve to them.
+/// Doses are given on the `iv` route and concentrations are observed as `cp`.
 const MODEL_SOURCE: &str = r#"
 name = bestdose_one_compartment
 kind = ode
 
 params = ke, v
 states = central
-outputs = 0
+outputs = cp
 
-dx(central) = bolus(0) - ke * central
-out(0) = central / v
+dx(central) = bolus(iv) - ke * central
+out(cp) = central / v
 "#;
 
 fn main() -> Result<()> {
@@ -43,7 +42,7 @@ fn main() -> Result<()> {
         .add("v", 25.0, 250.0);
 
     let ems = AssayErrorModels::new().add(
-        0,
+        "cp",
         AssayErrorModel::additive(ErrorPoly::new(0.0, 0.20, 0.0, 0.0), 0.0),
     )?;
 
@@ -85,26 +84,26 @@ fn concentration_target<E: Equation + EquationMetadataSource + Send + 'static>(
 
     // Past data used to compute the patient-specific posterior.
     let past_data = Subject::builder("Nikola Tesla")
-        .bolus(0.0, 150.0, 0)
-        .observation(2.0, conc(2.0, 150.0), 0)
-        .observation(4.0, conc(4.0, 150.0), 0)
-        .observation(6.0, conc(6.0, 150.0), 0)
-        .bolus(12.0, 75.0, 0)
-        .observation(14.0, conc(2.0, 75.0) + conc(14.0, 150.0), 0)
-        .observation(16.0, conc(4.0, 75.0) + conc(16.0, 150.0), 0)
-        .observation(18.0, conc(6.0, 75.0) + conc(18.0, 150.0), 0)
+        .bolus(0.0, 150.0, "iv")
+        .observation(2.0, conc(2.0, 150.0), "cp")
+        .observation(4.0, conc(4.0, 150.0), "cp")
+        .observation(6.0, conc(6.0, 150.0), "cp")
+        .bolus(12.0, 75.0, "iv")
+        .observation(14.0, conc(2.0, 75.0) + conc(14.0, 150.0), "cp")
+        .observation(16.0, conc(4.0, 75.0) + conc(16.0, 150.0), "cp")
+        .observation(18.0, conc(6.0, 75.0) + conc(18.0, 150.0), "cp")
         .build();
 
     // Target profile: doses (set to 0) are optimized to hit the observations.
     let target_data = Subject::builder("Thomas Edison")
-        .bolus(0.0, 0.0, 0)
-        .observation(2.0, conc(2.0, 150.0), 0)
-        .observation(4.0, conc(4.0, 150.0), 0)
-        .observation(6.0, conc(6.0, 150.0), 0)
-        .bolus(12.0, 0.0, 0)
-        .observation(14.0, conc(2.0, 75.0) + conc(14.0, 150.0), 0)
-        .observation(16.0, conc(4.0, 75.0) + conc(16.0, 150.0), 0)
-        .observation(18.0, conc(6.0, 75.0) + conc(18.0, 150.0), 0)
+        .bolus(0.0, 0.0, "iv")
+        .observation(2.0, conc(2.0, 150.0), "cp")
+        .observation(4.0, conc(4.0, 150.0), "cp")
+        .observation(6.0, conc(6.0, 150.0), "cp")
+        .bolus(12.0, 0.0, "iv")
+        .observation(14.0, conc(2.0, 75.0) + conc(14.0, 150.0), "cp")
+        .observation(16.0, conc(4.0, 75.0) + conc(16.0, 150.0), "cp")
+        .observation(18.0, conc(6.0, 75.0) + conc(18.0, 150.0), "cp")
         .build();
 
     // Compute the patient-specific posterior over the population support points.
@@ -174,9 +173,9 @@ fn auc_from_zero_target<E: Equation>(eq: &E, theta: &Theta, weights: &Weights) -
     println!("Target AUCs: AUC(0-6h) = 50.0, AUC(0-12h) = 80.0 mg*h/L\n");
 
     let target_data = Subject::builder("AUC target")
-        .bolus(0.0, 0.0, 0) // Dose to be optimized
-        .observation(6.0, 50.0, 0) // Target AUC at 6h
-        .observation(12.0, 80.0, 0) // Target AUC at 12h
+        .bolus(0.0, 0.0, "iv") // Dose to be optimized
+        .observation(6.0, 50.0, "cp") // Target AUC at 6h
+        .observation(12.0, 80.0, "cp") // Target AUC at 12h
         .build();
 
     let problem = BestDoseProblem::new(eq.clone(), theta.clone(), weights.clone())?;
@@ -219,9 +218,9 @@ fn interval_auc_target<E: Equation>(eq: &E, theta: &Theta, weights: &Weights) ->
     println!("Target: AUC(12-24h) = 60.0 mg*h/L\n");
 
     let target_data = Subject::builder("Interval AUC target")
-        .bolus(0.0, 200.0, 0) // Loading dose (fixed)
-        .bolus(12.0, 0.0, 0) // Maintenance dose to be optimized
-        .observation(24.0, 60.0, 0) // Target: AUC from t=12 to t=24
+        .bolus(0.0, 200.0, "iv") // Loading dose (fixed)
+        .bolus(12.0, 0.0, "iv") // Maintenance dose to be optimized
+        .observation(24.0, 60.0, "cp") // Target: AUC from t=12 to t=24
         .build();
 
     let problem = BestDoseProblem::new(eq.clone(), theta.clone(), weights.clone())?;
