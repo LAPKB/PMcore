@@ -139,12 +139,9 @@ impl<E: Equation + EquationMetadataSource> ParametricBuilder<E> {
 
         let mut all_errors = ResidualErrorModels::new();
         for (name, error_model) in self.error_models {
-            let outeq = self
-                .model
-                .output_index(&name)
-                .ok_or_else(|| anyhow!("unknown equation output label: {name}"))?;
-
-            all_errors = all_errors.add(outeq, error_model);
+            // Residual error models are keyed by output label, matching the
+            // labels carried by observations and predictions.
+            all_errors = all_errors.add(name, error_model);
         }
 
         Ok(EstimationProblem {
@@ -259,30 +256,25 @@ fn validate_nonparametric_error_models<E: Equation + EquationMetadataSource>(
     data: &Data,
     error_models: &AssayErrorModels,
 ) -> Result<()> {
-    // Bind the (label-first) error models to the equation. This resolves and
-    // validates that every declared output label maps to a valid model output.
-    let bound = model
+    // Every error model must be keyed by one of the model's declared outputs.
+    model
         .equation
-        .bind_error_models(error_models)
+        .validate_error_models(error_models)
         .map_err(|e| anyhow!("invalid assay error model output(s): {e}"))?;
 
-    // Collect the set of model output indices that are actually observed in the
-    // data, resolving each observation's output label the same way the simulator
-    // does (exact name, then the `outeq_<N>` numeric alias).
-    let mut observed_outputs: BTreeSet<usize> = BTreeSet::new();
+    // Collect the output labels that are actually observed in the data, resolving
+    // each one the same way the simulator does (exact output name).
+    let mut observed_outputs: BTreeSet<String> = BTreeSet::new();
     let mut unresolved_labels: BTreeSet<String> = BTreeSet::new();
     for subject in data.subjects() {
         for occasion in subject.occasions() {
             for event in occasion.events() {
                 if let Event::Observation(obs) = event {
                     let label = obs.outeq().to_string();
-                    match resolve_output_index(model, &label) {
-                        Some(outeq) => {
-                            observed_outputs.insert(outeq);
-                        }
-                        None => {
-                            unresolved_labels.insert(label);
-                        }
+                    if model.output_index(&label).is_some() {
+                        observed_outputs.insert(label);
+                    } else {
+                        unresolved_labels.insert(label);
                     }
                 }
             }
@@ -301,42 +293,23 @@ fn validate_nonparametric_error_models<E: Equation + EquationMetadataSource>(
         anyhow::bail!("the data contains no observations to fit");
     }
 
-    // Every observed output must have a (non-`None`) assay error model.
-    for &outeq in &observed_outputs {
+    // Every observed output must have a (non-`None`) assay error model. Error
+    // models are looked up by the observation's output label.
+    for label in &observed_outputs {
         let has_model = matches!(
-            bound.error_model(outeq),
-            Ok(error_model) if *error_model != AssayErrorModel::None
+            error_models.get(label.as_str()),
+            Some(error_model) if *error_model != AssayErrorModel::None
         );
 
         if !has_model {
-            let label = model
-                .output_name(outeq)
-                .map(|name| name.to_string())
-                .unwrap_or_else(|| outeq.to_string());
             anyhow::bail!(
-                "no assay error model defined for output '{}' (index {}), which is observed in the data",
-                label,
-                outeq
+                "no assay error model defined for output '{}', which is observed in the data",
+                label
             );
         }
     }
 
     Ok(())
-}
-
-/// Resolves an observation output `label` to a model output index, mirroring the
-/// simulator: first by exact output name, then via the `outeq_<N>` numeric alias.
-fn resolve_output_index<E: Equation + EquationMetadataSource>(
-    model: &Model<E>,
-    label: &str,
-) -> Option<usize> {
-    model.output_index(label).or_else(|| {
-        if !label.is_empty() && label.bytes().all(|b| b.is_ascii_digit()) {
-            model.output_index(&format!("outeq_{label}"))
-        } else {
-            None
-        }
-    })
 }
 
 fn validate_parametric_error_models<E: Equation + EquationMetadataSource>(

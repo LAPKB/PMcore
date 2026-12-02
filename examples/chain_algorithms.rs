@@ -11,27 +11,27 @@ fn main() -> Result<()> {
         name: "chain_example",
         params: [ke, v],
         states: [central],
-        outputs: [outeq_1],
+        outputs: [cp],
         diffeq: |x, _t, dx| {
-            dx[central] = bolus[input_1] - ke * x[central];
+            dx[central] = bolus[iv] - ke * x[central];
         },
         out: |x, _t, y| {
-            y[outeq_1] = x[central] / v;
+            y[cp] = x[central] / v;
         },
     };
 
     let subject1 = Subject::builder("1")
-        .bolus(0.0, 100.0, 1)
-        .observation(1.0, 8.0, 1)
-        .observation(2.0, 5.0, 1)
-        .observation(4.0, 2.0, 1)
+        .bolus(0.0, 100.0, "iv")
+        .observation(1.0, 8.0, "cp")
+        .observation(2.0, 5.0, "cp")
+        .observation(4.0, 2.0, "cp")
         .build();
 
     let subject2 = Subject::builder("2")
-        .bolus(0.0, 80.0, 1)
-        .observation(1.0, 6.0, 1)
-        .observation(2.0, 4.0, 1)
-        .observation(4.0, 1.5, 1)
+        .bolus(0.0, 80.0, "iv")
+        .observation(1.0, 6.0, "cp")
+        .observation(2.0, 4.0, "cp")
+        .observation(4.0, 1.5, "cp")
         .build();
 
     let data = Data::new(vec![subject1, subject2]);
@@ -41,7 +41,7 @@ fn main() -> Result<()> {
         .add("v", 5.0, 50.0);
     let prior = Theta::sobol(&parameters, 100)?;
     let error_models = AssayErrorModels::new().add(
-        "outeq_1",
+        "cp",
         AssayErrorModel::additive(ErrorPoly::new(0.0, 0.5, 0.0, 0.0), 0.0),
     )?;
 
