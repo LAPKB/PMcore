@@ -72,11 +72,10 @@ impl<'a> SigmaCost<'a> {
     }
 }
 
-impl CostFunction for SigmaCost<'_> {
-    type Param = Vec<f64>;
-    type Output = f64;
-
-    fn cost(&self, sigma: &Self::Param) -> Result<Self::Output, Error> {
+impl SigmaCost<'_> {
+    /// Evaluate the cost using `sde`, which may be a reseeded copy of
+    /// `self.sde`.
+    fn cost_with(&self, sde: &SDE, sigma: &[f64]) -> Result<f64, Error> {
         if sigma.iter().any(|&s| s < 0.0) {
             return Ok(1e10);
         }
@@ -85,8 +84,7 @@ impl CostFunction for SigmaCost<'_> {
         let mut total_ll = 0.0f64;
 
         for subject in self.data.subjects().iter() {
-            let (_, likelihood) = self
-                .sde
+            let (_, likelihood) = sde
                 .simulate(subject, &full_params, Some(self.error_models))
                 .map_err(|e| Error::msg(e.to_string()))?;
 
@@ -104,15 +102,37 @@ impl CostFunction for SigmaCost<'_> {
     }
 }
 
-/// Wraps a [`SigmaCost`] and evaluates it `n` times per cost call, returning
-/// the mean. NelderMead makes decisions based on these averaged values,
+impl CostFunction for SigmaCost<'_> {
+    type Param = Vec<f64>;
+    type Output = f64;
+
+    fn cost(&self, sigma: &Self::Param) -> Result<Self::Output, Error> {
+        self.cost_with(self.sde, sigma)
+    }
+}
+
+/// Wraps a [`SigmaCost`] and evaluates it once per replica, returning the
+/// mean. NelderMead makes decisions based on these averaged values,
 /// preventing noise-triggered premature simplex collapse.
 ///
-/// Every vertex gets the same number of samples — this ensures unbiased
-/// comparisons within the simplex.
+/// SDE simulation is deterministic for a given seed, so each replica is a
+/// copy of the SDE with its own seed. The same replicas are used for every
+/// vertex, so all vertices are compared under the same particle noise.
 struct ResampledCost<'a> {
     inner: &'a SigmaCost<'a>,
-    samples: usize,
+    replicas: Vec<SDE>,
+}
+
+impl<'a> ResampledCost<'a> {
+    /// Build `samples` replicas seeded `seed, seed + 1, ...`, where `seed` is
+    /// the seed of the wrapped SDE.
+    fn new(inner: &'a SigmaCost<'a>, samples: usize) -> Self {
+        let base_seed = inner.sde.seed();
+        let replicas = (0..samples as u64)
+            .map(|k| inner.sde.clone().with_seed(base_seed.wrapping_add(k)))
+            .collect();
+        Self { inner, replicas }
+    }
 }
 
 impl CostFunction for ResampledCost<'_> {
@@ -120,10 +140,12 @@ impl CostFunction for ResampledCost<'_> {
     type Output = f64;
 
     fn cost(&self, sigma: &Self::Param) -> Result<Self::Output, Error> {
-        let sum: f64 = (0..self.samples)
-            .map(|_| self.inner.cost(sigma).unwrap_or(1e10))
+        let sum: f64 = self
+            .replicas
+            .iter()
+            .map(|sde| self.inner.cost_with(sde, sigma).unwrap_or(1e10))
             .sum();
-        Ok(sum / self.samples as f64)
+        Ok(sum / self.replicas.len() as f64)
     }
 }
 
@@ -144,10 +166,7 @@ pub(crate) fn optimize_sigma(
 ) -> OptimizationOutcome {
     let simplex = build_simplex(sigma_init, sigma_bounds, config.initial_perturbation);
 
-    let resampled = ResampledCost {
-        inner: &cost,
-        samples: config.resampling_samples,
-    };
+    let resampled = ResampledCost::new(&cost, config.resampling_samples);
 
     let solver: NelderMead<Vec<f64>, f64> = NelderMead::new(simplex)
         .with_sd_tolerance(config.sd_tolerance)
