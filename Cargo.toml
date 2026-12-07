@@ -47,7 +47,7 @@ opt-level = 3
 inherits = "release"
 
 [dev-dependencies]
-approx = "0.5.1"
+approx = "0.7.0"
 criterion = { version = "0.8" }
 faer = "0.24.0"
 
