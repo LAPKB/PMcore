@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.30.0](https://github.com/LAPKB/PMcore/compare/v0.29.0...v0.30.0) - 2026-12-10
+
+### Added
+
+- [**breaking**] update pharmsol to 0.31.0 ([#336](https://github.com/LAPKB/PMcore/pull/336))
+
+### Fixed
+
+- add assay error variance to pred.csv ([#339](https://github.com/LAPKB/PMcore/pull/339))
+- *(npod)* keep suggested support points inside the parameter bounds ([#332](https://github.com/LAPKB/PMcore/pull/332))
+
+### Other
+
+- Update approx requirement from 0.5.1 to 0.7.0 ([#338](https://github.com/LAPKB/PMcore/pull/338))
+- release v0.29.0 ([#329](https://github.com/LAPKB/PMcore/pull/329))
+
 ## [0.29.0](https://github.com/LAPKB/PMcore/compare/v0.28.0...v0.29.0) - 2026-09-15
 
 ### Other
