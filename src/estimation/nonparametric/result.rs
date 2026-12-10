@@ -452,17 +452,17 @@ mod tests {
             metadata::new("chain_test")
                 .parameters(["ke", "v"])
                 .states(["central"])
-                .outputs(["0"])
-                .route(pharmsol::equation::Route::bolus("0").to_state("central")),
+                .outputs(["cp"])
+                .route(pharmsol::equation::Route::bolus("iv").to_state("central")),
         )
         .expect("metadata should validate")
     }
 
     fn minimal_data() -> pharmsol::Data {
         let subject = pharmsol::Subject::builder("1")
-            .bolus(0.0, 100.0, 0)
-            .observation(1.0, 10.0, 0)
-            .observation(2.0, 8.0, 0)
+            .bolus(0.0, 100.0, "iv")
+            .observation(1.0, 10.0, "cp")
+            .observation(2.0, 8.0, "cp")
             .build();
         pharmsol::Data::new(vec![subject])
     }
@@ -477,7 +477,7 @@ mod tests {
         let prior = Theta::sobol_default(&params).unwrap();
         let err = AssayErrorModels::new()
             .add(
-                "0",
+                "cp",
                 AssayErrorModel::additive(ErrorPoly::new(0.0, 0.5, 0.0, 0.0), 0.0),
             )
             .unwrap();
@@ -508,7 +508,7 @@ mod tests {
         let prior = Theta::sobol_with_seed(&params, 5, 42).unwrap();
         let err = AssayErrorModels::new()
             .add(
-                "0",
+                "cp",
                 AssayErrorModel::additive(ErrorPoly::new(0.0, 0.5, 0.0, 0.0), 0.0),
             )
             .unwrap();
@@ -542,7 +542,7 @@ mod tests {
         let prior = Theta::sobol_with_seed(&params, 5, 42).unwrap();
         let err = AssayErrorModels::new()
             .add(
-                "0",
+                "cp",
                 AssayErrorModel::additive(ErrorPoly::new(0.0, 0.5, 0.0, 0.0), 0.0),
             )
             .unwrap();

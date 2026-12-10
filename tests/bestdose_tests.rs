@@ -17,12 +17,12 @@ fn bolus_model() -> ODE {
         name: "one_compartment_bolus",
         params: [ke, v],
         states: [central],
-        outputs: [outeq_0],
+        outputs: [cp],
         diffeq: |x, _t, dx| {
-            dx[central] = bolus[input_0] - ke * x[central];
+            dx[central] = bolus[iv] - ke * x[central];
         },
         out: |x, _t, y| {
-            y[outeq_0] = x[central] / v;
+            y[cp] = x[central] / v;
         },
     }
 }
@@ -33,12 +33,12 @@ fn infusion_model() -> ODE {
         name: "one_compartment_infusion",
         params: [ke, v],
         states: [central],
-        outputs: [outeq_0],
+        outputs: [cp],
         diffeq: |x, _t, dx| {
-            dx[central] = infusion[input_0] - ke * x[central];
+            dx[central] = infusion[iv] - ke * x[central];
         },
         out: |x, _t, y| {
-            y[outeq_0] = x[central] / v;
+            y[cp] = x[central] / v;
         },
     }
 }
@@ -52,7 +52,7 @@ fn parameter_space() -> ParameterSpace<BoundedParameter> {
 fn error_models() -> AssayErrorModels {
     AssayErrorModels::new()
         .add(
-            0,
+            "cp",
             AssayErrorModel::additive(ErrorPoly::new(0.0, 0.2, 0.0, 0.0), 0.0),
         )
         .unwrap()
@@ -101,8 +101,8 @@ fn concentration_single_point_hits_target() -> Result<()> {
 
     let target_conc = 2.0;
     let target = Subject::builder("p")
-        .bolus(0.0, 0.0, 0) // optimizable
-        .observation(2.0, target_conc, 0)
+        .bolus(0.0, 0.0, "iv") // optimizable
+        .observation(2.0, target_conc, "cp")
         .build();
 
     let result = problem.optimize(
@@ -133,9 +133,9 @@ fn fixed_doses_are_preserved() -> Result<()> {
     let problem = BestDoseProblem::new(bolus_model(), theta(&[[0.3, 50.0]]), Weights::uniform(1))?;
 
     let target = Subject::builder("p")
-        .bolus(0.0, 500.0, 0) // fixed
-        .bolus(12.0, 0.0, 0) // optimizable
-        .observation(14.0, 2.0, 0)
+        .bolus(0.0, 500.0, "iv") // fixed
+        .bolus(12.0, 0.0, "iv") // optimizable
+        .observation(14.0, 2.0, "cp")
         .build();
 
     let result = problem.optimize(
@@ -159,8 +159,8 @@ fn dose_range_is_respected() -> Result<()> {
 
     // The unconstrained optimum (~182 mg) lies above the allowed range.
     let target = Subject::builder("p")
-        .bolus(0.0, 0.0, 0)
-        .observation(2.0, 2.0, 0)
+        .bolus(0.0, 0.0, "iv")
+        .observation(2.0, 2.0, "cp")
         .build();
 
     let result = problem.optimize(
@@ -185,8 +185,8 @@ fn all_fixed_doses_return_unchanged() -> Result<()> {
     let problem = BestDoseProblem::new(bolus_model(), theta(&[[0.3, 50.0]]), Weights::uniform(1))?;
 
     let target = Subject::builder("p")
-        .bolus(0.0, 100.0, 0) // fixed, nothing to optimize
-        .observation(2.0, 1.0, 0)
+        .bolus(0.0, 100.0, "iv") // fixed, nothing to optimize
+        .observation(2.0, 1.0, "cp")
         .build();
 
     let result = problem.optimize(
@@ -209,8 +209,8 @@ fn infusions_are_optimizable() -> Result<()> {
         BestDoseProblem::new(infusion_model(), theta(&[[0.3, 50.0]]), Weights::uniform(1))?;
 
     let target = Subject::builder("p")
-        .infusion(0.0, 0.0, 0, 1.0) // optimizable one-hour infusion
-        .observation(2.0, 2.0, 0)
+        .infusion(0.0, 0.0, "iv", 1.0) // optimizable one-hour infusion
+        .observation(2.0, 2.0, "cp")
         .build();
 
     let result = problem.optimize(
@@ -232,10 +232,10 @@ fn achievements_cover_every_observation() -> Result<()> {
     let problem = BestDoseProblem::new(bolus_model(), theta(&[[0.3, 50.0]]), Weights::uniform(1))?;
 
     let target = Subject::builder("p")
-        .bolus(0.0, 0.0, 0)
-        .observation(2.0, 2.0, 0)
-        .observation(4.0, 1.5, 0)
-        .observation(6.0, 1.0, 0)
+        .bolus(0.0, 0.0, "iv")
+        .observation(2.0, 2.0, "cp")
+        .observation(4.0, 1.5, "cp")
+        .observation(6.0, 1.0, "cp")
         .build();
 
     let result = problem.optimize(
@@ -265,8 +265,8 @@ fn auc_from_zero_hits_target() -> Result<()> {
 
     let target_auc = 100.0;
     let target = Subject::builder("p")
-        .bolus(0.0, 0.0, 0)
-        .observation(12.0, target_auc, 0)
+        .bolus(0.0, 0.0, "iv")
+        .observation(12.0, target_auc, "cp")
         .build();
 
     let result = problem.optimize(
@@ -297,9 +297,9 @@ fn auc_from_last_dose_optimizes_maintenance_dose() -> Result<()> {
     let problem = BestDoseProblem::new(bolus_model(), theta(&[[0.3, 50.0]]), Weights::uniform(1))?;
 
     let target = Subject::builder("p")
-        .bolus(0.0, 200.0, 0) // fixed loading dose
-        .bolus(12.0, 0.0, 0) // optimizable maintenance dose
-        .observation(24.0, 40.0, 0) // target interval AUC (12–24 h)
+        .bolus(0.0, 200.0, "iv") // fixed loading dose
+        .bolus(12.0, 0.0, "iv") // optimizable maintenance dose
+        .observation(24.0, 40.0, "cp") // target interval AUC (12–24 h)
         .build();
 
     let result = problem.optimize(
@@ -329,10 +329,10 @@ fn auc_from_last_dose_optimizes_maintenance_dose() -> Result<()> {
 fn history_from(point: [f64; 2]) -> Subject {
     let [ke, v] = point;
     Subject::builder("history")
-        .bolus(0.0, 100.0, 0)
-        .observation(1.0, conc(100.0, ke, v, 1.0), 0)
-        .observation(3.0, conc(100.0, ke, v, 3.0), 0)
-        .observation(6.0, conc(100.0, ke, v, 6.0), 0)
+        .bolus(0.0, 100.0, "iv")
+        .observation(1.0, conc(100.0, ke, v, 1.0), "cp")
+        .observation(3.0, conc(100.0, ke, v, 3.0), "cp")
+        .observation(6.0, conc(100.0, ke, v, 6.0), "cp")
         .build()
 }
 
@@ -415,8 +415,8 @@ fn ncnpag_posterior_feeds_dose_optimization() -> Result<()> {
 
     // Target the same profile the matching patient produced at 150 mg.
     let target = Subject::builder("target")
-        .bolus(0.0, 0.0, 0)
-        .observation(2.0, conc(150.0, matching[0], matching[1], 2.0), 0)
+        .bolus(0.0, 0.0, "iv")
+        .observation(2.0, conc(150.0, matching[0], matching[1], 2.0), "cp")
         .build();
 
     let result = problem.optimize(

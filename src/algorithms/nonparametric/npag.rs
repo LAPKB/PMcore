@@ -460,17 +460,17 @@ mod tests {
             pharmsol::equation::metadata::new("npag_settings_test")
                 .parameters(["ke", "v"])
                 .states(["central"])
-                .outputs(["0"])
-                .route(pharmsol::equation::Route::bolus("0").to_state("central")),
+                .outputs(["cp"])
+                .route(pharmsol::equation::Route::bolus("iv").to_state("central")),
         )
         .expect("metadata attachment should validate")
     }
 
     fn simple_data() -> Data {
         let subject = Subject::builder("1")
-            .bolus(0.0, 100.0, 0)
-            .observation(1.0, 10.0, 0)
-            .observation(2.0, 8.0, 0)
+            .bolus(0.0, 100.0, "iv")
+            .observation(1.0, 10.0, "cp")
+            .observation(2.0, 8.0, "cp")
             .build();
 
         Data::new(vec![subject])
@@ -484,7 +484,7 @@ mod tests {
         let prior = Theta::sobol_default(&parameters).expect("Failed to build prior");
         let error_models = AssayErrorModels::new()
             .add(
-                "0",
+                "cp",
                 AssayErrorModel::additive(ErrorPoly::new(0.0, 0.5, 0.0, 0.0), 0.0),
             )
             .expect("Failed to build error models");
