@@ -161,6 +161,7 @@ impl<E: Equation> NonParametricResult<E> {
             &self.theta,
             &self.weights,
             posterior,
+            &self.error_models,
             idelta,
             tad,
         )
@@ -562,13 +563,22 @@ mod tests {
     }
 
     #[test]
-    fn predictions_include_weighted_variance_over_support_points() {
-        use crate::estimation::nonparametric::weighted_variance;
-        use pharmsol::prelude::simulator::Equation;
-        use pharmsol::Predictions as _;
+    fn predictions_include_assay_variance_at_each_prediction() {
+        use pharmsol::Censor;
 
         let ode = minimal_ode();
-        let data = minimal_data();
+        // The second observation carries its own error polynomial
+        let data = pharmsol::Data::new(vec![pharmsol::Subject::builder("1")
+            .bolus(0.0, 100.0, "iv")
+            .observation(1.0, 10.0, "cp")
+            .observation_with_error(
+                2.0,
+                8.0,
+                "cp",
+                ErrorPoly::new(1.0, 0.0, 0.0, 0.0),
+                Censor::None,
+            )
+            .build()]);
         let params = ParameterSpace::bounded()
             .add("ke", 0.001, 3.0)
             .add("v", 25.0, 250.0);
@@ -587,52 +597,44 @@ mod tests {
 
         let predictions = result.predictions(0.0, 0.0).unwrap();
         let rows = predictions.predictions();
-        assert!(!rows.is_empty());
+        assert_eq!(rows.len(), 2);
 
-        // Recompute the prediction at each observation for every support point
-        let posterior = result.posterior().unwrap();
-        let subject = &result.data().subjects()[0];
-        let per_spp: Vec<Vec<f64>> = result
-            .get_theta()
-            .matrix()
-            .row_iter()
-            .map(|spp| {
-                let spp: Vec<f64> = spp.iter().cloned().collect();
-                result
-                    .equation()
-                    .simulate(subject, &spp, None)
-                    .unwrap()
-                    .0
-                    .get_predictions()
-                    .iter()
-                    .map(|p| p.prediction())
-                    .collect()
-            })
-            .collect();
+        let close = |a: Option<f64>, b: f64| {
+            let a = a.expect("variance should be computed");
+            (a - b).abs() <= 1e-12 * b.max(1.0)
+        };
 
-        let pop_w = result.weights().to_vec();
-        let post_w: Vec<f64> = (0..per_spp.len())
-            .map(|i| posterior.matrix()[(0, i)])
-            .collect();
+        // First observation: the output's default error polynomial, evaluated
+        // at each summary prediction
+        let em = result.error_models();
+        let r = &rows[0];
+        assert!(close(
+            r.pop_mean_var(),
+            em.variance_from_value("cp", r.pop_mean()).unwrap()
+        ));
+        assert!(close(
+            r.pop_median_var(),
+            em.variance_from_value("cp", r.pop_median()).unwrap()
+        ));
+        assert!(close(
+            r.post_mean_var(),
+            em.variance_from_value("cp", r.post_mean()).unwrap()
+        ));
+        assert!(close(
+            r.post_median_var(),
+            em.variance_from_value("cp", r.post_median()).unwrap()
+        ));
+        assert!((r.post_mean_sd().unwrap() - r.post_mean_var().unwrap().sqrt()).abs() <= 1e-12);
 
-        for (j, row) in rows.iter().enumerate() {
-            let values: Vec<f64> = per_spp.iter().map(|p| p[j]).collect();
-
-            let pop_var = weighted_variance(&values, &pop_w, row.pop_mean());
-            let post_var = weighted_variance(&values, &post_w, row.post_mean());
-
-            assert!(row.pop_var().is_finite() && row.pop_var() >= 0.0);
-            assert!(row.post_var().is_finite() && row.post_var() >= 0.0);
-            assert!((row.pop_var() - pop_var).abs() <= 1e-10 * pop_var.max(1.0));
-            assert!((row.post_var() - post_var).abs() <= 1e-10 * post_var.max(1.0));
-            assert!((row.pop_sd() - pop_var.sqrt()).abs() <= 1e-10 * pop_var.sqrt().max(1.0));
-        }
-
-        // With several support points carrying weight, the population
-        // predictions should not all collapse onto a single value.
-        if pop_w.iter().filter(|&&w| w > 1e-6).count() > 1 {
-            assert!(rows.iter().any(|r| r.pop_var() > 0.0));
-        }
+        // Second observation: the observation's own polynomial (c0 = 1) is used,
+        // so sigma^2 = 1 + lambda^2 regardless of the prediction
+        let lambda = em.factor("cp").unwrap();
+        let expected = 1.0 + lambda.powi(2);
+        let r = &rows[1];
+        assert!(close(r.pop_mean_var(), expected));
+        assert!(close(r.pop_median_var(), expected));
+        assert!(close(r.post_mean_var(), expected));
+        assert!(close(r.post_median_var(), expected));
 
         // The new columns are written to pred.csv
         let dir = std::env::temp_dir().join(format!("pmcore_pred_var_{}", std::process::id()));
@@ -647,7 +649,8 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
         assert_eq!(
             header,
-            "id,time,outeq,block,obs,cens,pop_mean,pop_median,post_mean,post_median,pop_var,post_var"
+            "id,time,outeq,block,obs,cens,pop_mean,pop_median,post_mean,post_median,\
+             pop_mean_var,pop_median_var,post_mean_var,post_median_var"
         );
     }
 }
