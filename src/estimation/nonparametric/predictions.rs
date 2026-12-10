@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     estimation::nonparametric::{theta::Theta, weights::Weights},
-    estimation::nonparametric::{weighted_median, Posterior},
+    estimation::nonparametric::{weighted_median, weighted_variance, Posterior},
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -24,6 +24,12 @@ pub struct NPPredictionRow {
     pop_median: f64,
     post_mean: f64,
     post_median: f64,
+    /// Variance of the predictions over the support points, weighted by the
+    /// population weights.
+    pop_var: f64,
+    /// Variance of the predictions over the support points, weighted by the
+    /// subject's posterior probabilities.
+    post_var: f64,
 }
 
 impl NPPredictionRow {
@@ -53,6 +59,22 @@ impl NPPredictionRow {
     }
     pub fn post_median(&self) -> f64 {
         self.post_median
+    }
+    /// Variance of the population prediction over the support points.
+    pub fn pop_var(&self) -> f64 {
+        self.pop_var
+    }
+    /// Standard deviation of the population prediction over the support points.
+    pub fn pop_sd(&self) -> f64 {
+        self.pop_var.sqrt()
+    }
+    /// Variance of the posterior prediction over the support points.
+    pub fn post_var(&self) -> f64 {
+        self.post_var
+    }
+    /// Standard deviation of the posterior prediction over the support points.
+    pub fn post_sd(&self) -> f64 {
+        self.post_var.sqrt()
     }
 
     pub fn censoring(&self) -> Censor {
@@ -99,7 +121,12 @@ impl NPPredictions {
     ///
     /// The parent directory is created if it does not already exist. The header
     /// matches the fields of [`NPPredictionRow`]:
-    /// `id,time,outeq,block,obs,cens,pop_mean,pop_median,post_mean,post_median`.
+    /// `id,time,outeq,block,obs,cens,pop_mean,pop_median,post_mean,post_median,pop_var,post_var`.
+    ///
+    /// `pop_var` and `post_var` are the variances of the predictions over the
+    /// support points, weighted by the population weights and by the subject's
+    /// posterior probabilities respectively. They can be used to compute
+    /// weighted residuals.
     pub fn write(&self, path: &Path) -> Result<()> {
         tracing::debug!("Writing predictions...");
 
@@ -153,45 +180,34 @@ impl NPPredictions {
                 };
                 let n_points = first_spp_preds.len();
 
-                let mut pop_mean: Vec<f64> = vec![0.0; n_points];
-                for (i, outer_pred) in predictions.iter().enumerate() {
-                    for (j, pred) in outer_pred.iter().enumerate() {
-                        pop_mean[j] += pred.prediction() * w[i];
-                    }
-                }
+                let pop_weights: Vec<f64> = (0..predictions.len()).map(|i| w[i]).collect();
+                let post_weights: Vec<f64> = (0..predictions.len())
+                    .map(|i| posterior.matrix()[(subject_index, i)])
+                    .collect();
 
+                let mut pop_mean: Vec<f64> = Vec::with_capacity(n_points);
                 let mut pop_median: Vec<f64> = Vec::with_capacity(n_points);
-                for j in 0..n_points {
-                    let mut values: Vec<f64> = Vec::new();
-                    let mut weights: Vec<f64> = Vec::new();
-
-                    for (i, outer_pred) in predictions.iter().enumerate() {
-                        values.push(outer_pred[j].prediction());
-                        weights.push(w[i]);
-                    }
-
-                    pop_median.push(weighted_median(&values, &weights));
-                }
-
-                let mut posterior_mean: Vec<f64> = vec![0.0; n_points];
-                for (i, outer_pred) in predictions.iter().enumerate() {
-                    for (j, pred) in outer_pred.iter().enumerate() {
-                        posterior_mean[j] +=
-                            pred.prediction() * posterior.matrix()[(subject_index, i)];
-                    }
-                }
-
+                let mut pop_var: Vec<f64> = Vec::with_capacity(n_points);
+                let mut posterior_mean: Vec<f64> = Vec::with_capacity(n_points);
                 let mut posterior_median: Vec<f64> = Vec::with_capacity(n_points);
+                let mut posterior_var: Vec<f64> = Vec::with_capacity(n_points);
+
                 for j in 0..n_points {
-                    let mut values: Vec<f64> = Vec::new();
-                    let mut weights: Vec<f64> = Vec::new();
+                    // Prediction at time point `j` for every support point
+                    let values: Vec<f64> = predictions
+                        .iter()
+                        .map(|outer_pred| outer_pred[j].prediction())
+                        .collect();
 
-                    for (i, outer_pred) in predictions.iter().enumerate() {
-                        values.push(outer_pred[j].prediction());
-                        weights.push(posterior.matrix()[(subject_index, i)]);
-                    }
+                    let pm: f64 = values.iter().zip(&pop_weights).map(|(v, wi)| v * wi).sum();
+                    pop_mean.push(pm);
+                    pop_median.push(weighted_median(&values, &pop_weights));
+                    pop_var.push(weighted_variance(&values, &pop_weights, pm));
 
-                    posterior_median.push(weighted_median(&values, &weights));
+                    let qm: f64 = values.iter().zip(&post_weights).map(|(v, wi)| v * wi).sum();
+                    posterior_mean.push(qm);
+                    posterior_median.push(weighted_median(&values, &post_weights));
+                    posterior_var.push(weighted_variance(&values, &post_weights, qm));
                 }
 
                 Ok(first_spp_preds
@@ -208,6 +224,8 @@ impl NPPredictions {
                         pop_median: pop_median[j],
                         post_mean: posterior_mean[j],
                         post_median: posterior_median[j],
+                        pop_var: pop_var[j],
+                        post_var: posterior_var[j],
                     })
                     .collect())
             })

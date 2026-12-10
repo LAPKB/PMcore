@@ -22,7 +22,9 @@ pub use predictions::{NPPredictionRow, NPPredictions};
 pub(crate) use psi::calculate_psi;
 pub use psi::Psi;
 pub use result::NonParametricResult;
-pub use statistics::{median, population_mean_median, posterior_mean_median, weighted_median};
+pub use statistics::{
+    median, population_mean_median, posterior_mean_median, weighted_median, weighted_variance,
+};
 pub use summaries::{fit_summary, individual_summaries, population_summary};
 pub use theta::Theta;
 pub use weights::Weights;

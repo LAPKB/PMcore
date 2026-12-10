@@ -560,4 +560,94 @@ mod tests {
             "Chaining from unconverged result should succeed"
         );
     }
+
+    #[test]
+    fn predictions_include_weighted_variance_over_support_points() {
+        use crate::estimation::nonparametric::weighted_variance;
+        use pharmsol::prelude::simulator::Equation;
+        use pharmsol::Predictions as _;
+
+        let ode = minimal_ode();
+        let data = minimal_data();
+        let params = ParameterSpace::bounded()
+            .add("ke", 0.001, 3.0)
+            .add("v", 25.0, 250.0);
+        let prior = Theta::sobol_with_seed(&params, 20, 42).unwrap();
+        let err = AssayErrorModels::new()
+            .add(
+                "cp",
+                AssayErrorModel::additive(ErrorPoly::new(0.0, 0.5, 0.0, 0.0), 0.0),
+            )
+            .unwrap();
+
+        let result = EstimationProblem::nonparametric(ode, data, prior, err)
+            .unwrap()
+            .fit_with(NpagConfig::new().max_cycles(3))
+            .unwrap();
+
+        let predictions = result.predictions(0.0, 0.0).unwrap();
+        let rows = predictions.predictions();
+        assert!(!rows.is_empty());
+
+        // Recompute the prediction at each observation for every support point
+        let posterior = result.posterior().unwrap();
+        let subject = &result.data().subjects()[0];
+        let per_spp: Vec<Vec<f64>> = result
+            .get_theta()
+            .matrix()
+            .row_iter()
+            .map(|spp| {
+                let spp: Vec<f64> = spp.iter().cloned().collect();
+                result
+                    .equation()
+                    .simulate(subject, &spp, None)
+                    .unwrap()
+                    .0
+                    .get_predictions()
+                    .iter()
+                    .map(|p| p.prediction())
+                    .collect()
+            })
+            .collect();
+
+        let pop_w = result.weights().to_vec();
+        let post_w: Vec<f64> = (0..per_spp.len())
+            .map(|i| posterior.matrix()[(0, i)])
+            .collect();
+
+        for (j, row) in rows.iter().enumerate() {
+            let values: Vec<f64> = per_spp.iter().map(|p| p[j]).collect();
+
+            let pop_var = weighted_variance(&values, &pop_w, row.pop_mean());
+            let post_var = weighted_variance(&values, &post_w, row.post_mean());
+
+            assert!(row.pop_var().is_finite() && row.pop_var() >= 0.0);
+            assert!(row.post_var().is_finite() && row.post_var() >= 0.0);
+            assert!((row.pop_var() - pop_var).abs() <= 1e-10 * pop_var.max(1.0));
+            assert!((row.post_var() - post_var).abs() <= 1e-10 * post_var.max(1.0));
+            assert!((row.pop_sd() - pop_var.sqrt()).abs() <= 1e-10 * pop_var.sqrt().max(1.0));
+        }
+
+        // With several support points carrying weight, the population
+        // predictions should not all collapse onto a single value.
+        if pop_w.iter().filter(|&&w| w > 1e-6).count() > 1 {
+            assert!(rows.iter().any(|r| r.pop_var() > 0.0));
+        }
+
+        // The new columns are written to pred.csv
+        let dir = std::env::temp_dir().join(format!("pmcore_pred_var_{}", std::process::id()));
+        let path = dir.join("pred.csv");
+        predictions.write(&path).unwrap();
+        let header = std::fs::read_to_string(&path)
+            .unwrap()
+            .lines()
+            .next()
+            .unwrap()
+            .to_string();
+        std::fs::remove_dir_all(&dir).ok();
+        assert_eq!(
+            header,
+            "id,time,outeq,block,obs,cens,pop_mean,pop_median,post_mean,post_median,pop_var,post_var"
+        );
+    }
 }

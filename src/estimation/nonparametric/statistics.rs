@@ -56,6 +56,35 @@ pub fn weighted_median(data: &[f64], weights: &[f64]) -> f64 {
     unreachable!("The function should have returned a value before reaching this point.");
 }
 
+/// Weighted variance of `data` around the weighted mean `mean`.
+///
+/// The weights are normalised by their sum, so they need not sum to one. This is
+/// the population (not sample) variance of the discrete distribution defined by
+/// `data` and `weights`, which is what we want for the spread of predictions
+/// over the support points of a non-parametric distribution.
+///
+/// Returns `0.0` if the total weight is zero.
+pub fn weighted_variance(data: &[f64], weights: &[f64], mean: f64) -> f64 {
+    assert_eq!(
+        data.len(),
+        weights.len(),
+        "The length of data and weights must be the same"
+    );
+
+    let total_weight: f64 = weights.iter().sum();
+    if total_weight <= 0.0 {
+        return 0.0;
+    }
+
+    let ss: f64 = data
+        .iter()
+        .zip(weights.iter())
+        .map(|(&d, &w)| w * (d - mean).powi(2))
+        .sum();
+
+    (ss / total_weight).max(0.0)
+}
+
 pub fn population_mean_median(
     theta: &Array2<f64>,
     w: &Array1<f64>,
@@ -154,7 +183,7 @@ pub fn posterior_mean_median(
 
 #[cfg(test)]
 mod tests {
-    use super::{median, weighted_median};
+    use super::{median, weighted_median, weighted_variance};
 
     #[test]
     fn test_median_odd() {
@@ -234,5 +263,35 @@ mod tests {
         let data = vec![1.0, 2.0, 3.0, 4.0];
         let weights = vec![0.2, -0.5, 0.5, 0.8];
         assert_eq!(weighted_median(&data, &weights), 4.0);
+    }
+
+    #[test]
+    fn test_weighted_variance_uniform() {
+        let data = vec![1.0, 2.0, 3.0, 4.0];
+        let weights = vec![0.25; 4];
+        // Population variance of 1..=4 is 1.25
+        assert!((weighted_variance(&data, &weights, 2.5) - 1.25).abs() < 1e-12);
+    }
+
+    #[test]
+    fn test_weighted_variance_unnormalised_weights() {
+        let data = vec![0.0, 10.0];
+        let weights = vec![3.0, 1.0];
+        // Normalised weights 0.75/0.25, mean 2.5, variance 0.75*6.25 + 0.25*56.25 = 18.75
+        assert!((weighted_variance(&data, &weights, 2.5) - 18.75).abs() < 1e-12);
+    }
+
+    #[test]
+    fn test_weighted_variance_single_point_mass() {
+        let data = vec![1.0, 5.0, 9.0];
+        let weights = vec![0.0, 1.0, 0.0];
+        assert_eq!(weighted_variance(&data, &weights, 5.0), 0.0);
+    }
+
+    #[test]
+    fn test_weighted_variance_zero_weight() {
+        let data = vec![1.0, 2.0];
+        let weights = vec![0.0, 0.0];
+        assert_eq!(weighted_variance(&data, &weights, 0.0), 0.0);
     }
 }
