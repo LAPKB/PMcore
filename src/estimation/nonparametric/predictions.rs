@@ -2,7 +2,8 @@ use std::path::Path;
 
 use anyhow::{bail, Result};
 use pharmsol::{
-    prelude::simulator::Prediction, Censor, Data, OutputLabel, Predictions as PredTrait,
+    prelude::{data::AssayErrorModels, simulator::Prediction},
+    Censor, Data, OutputLabel, Predictions as PredTrait,
 };
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -24,6 +25,14 @@ pub struct NPPredictionRow {
     pop_median: f64,
     post_mean: f64,
     post_median: f64,
+    /// Assay error variance at `pop_mean`.
+    pop_mean_var: Option<f64>,
+    /// Assay error variance at `pop_median`.
+    pop_median_var: Option<f64>,
+    /// Assay error variance at `post_mean`.
+    post_mean_var: Option<f64>,
+    /// Assay error variance at `post_median`.
+    post_median_var: Option<f64>,
 }
 
 impl NPPredictionRow {
@@ -53,6 +62,38 @@ impl NPPredictionRow {
     }
     pub fn post_median(&self) -> f64 {
         self.post_median
+    }
+    /// Assay error variance evaluated at [`pop_mean`](Self::pop_mean).
+    pub fn pop_mean_var(&self) -> Option<f64> {
+        self.pop_mean_var
+    }
+    /// Assay error variance evaluated at [`pop_median`](Self::pop_median).
+    pub fn pop_median_var(&self) -> Option<f64> {
+        self.pop_median_var
+    }
+    /// Assay error variance evaluated at [`post_mean`](Self::post_mean).
+    pub fn post_mean_var(&self) -> Option<f64> {
+        self.post_mean_var
+    }
+    /// Assay error variance evaluated at [`post_median`](Self::post_median).
+    pub fn post_median_var(&self) -> Option<f64> {
+        self.post_median_var
+    }
+    /// Assay error standard deviation evaluated at [`pop_mean`](Self::pop_mean).
+    pub fn pop_mean_sd(&self) -> Option<f64> {
+        self.pop_mean_var.map(f64::sqrt)
+    }
+    /// Assay error standard deviation evaluated at [`pop_median`](Self::pop_median).
+    pub fn pop_median_sd(&self) -> Option<f64> {
+        self.pop_median_var.map(f64::sqrt)
+    }
+    /// Assay error standard deviation evaluated at [`post_mean`](Self::post_mean).
+    pub fn post_mean_sd(&self) -> Option<f64> {
+        self.post_mean_var.map(f64::sqrt)
+    }
+    /// Assay error standard deviation evaluated at [`post_median`](Self::post_median).
+    pub fn post_median_sd(&self) -> Option<f64> {
+        self.post_median_var.map(f64::sqrt)
     }
 
     pub fn censoring(&self) -> Censor {
@@ -99,7 +140,13 @@ impl NPPredictions {
     ///
     /// The parent directory is created if it does not already exist. The header
     /// matches the fields of [`NPPredictionRow`]:
-    /// `id,time,outeq,block,obs,cens,pop_mean,pop_median,post_mean,post_median`.
+    /// `id,time,outeq,block,obs,cens,pop_mean,pop_median,post_mean,post_median,`
+    /// `pop_mean_var,pop_median_var,post_mean_var,post_median_var`.
+    ///
+    /// The `*_var` columns hold the assay error variance evaluated at the
+    /// corresponding prediction, for use in weighted residuals. They are empty
+    /// when no variance can be computed, for example when the output has no
+    /// error model or the error model gives a zero standard deviation.
     pub fn write(&self, path: &Path) -> Result<()> {
         tracing::debug!("Writing predictions...");
 
@@ -117,12 +164,14 @@ impl NPPredictions {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn calculate(
         equation: &impl pharmsol::prelude::simulator::Equation,
         data: &Data,
         theta: &Theta,
         w: &Weights,
         posterior: &Posterior,
+        error_models: &AssayErrorModels,
         idelta: f64,
         tad: f64,
     ) -> Result<Self> {
@@ -153,45 +202,30 @@ impl NPPredictions {
                 };
                 let n_points = first_spp_preds.len();
 
-                let mut pop_mean: Vec<f64> = vec![0.0; n_points];
-                for (i, outer_pred) in predictions.iter().enumerate() {
-                    for (j, pred) in outer_pred.iter().enumerate() {
-                        pop_mean[j] += pred.prediction() * w[i];
-                    }
-                }
+                let pop_weights: Vec<f64> = (0..predictions.len()).map(|i| w[i]).collect();
+                let post_weights: Vec<f64> = (0..predictions.len())
+                    .map(|i| posterior.matrix()[(subject_index, i)])
+                    .collect();
 
+                let mut pop_mean: Vec<f64> = Vec::with_capacity(n_points);
                 let mut pop_median: Vec<f64> = Vec::with_capacity(n_points);
-                for j in 0..n_points {
-                    let mut values: Vec<f64> = Vec::new();
-                    let mut weights: Vec<f64> = Vec::new();
-
-                    for (i, outer_pred) in predictions.iter().enumerate() {
-                        values.push(outer_pred[j].prediction());
-                        weights.push(w[i]);
-                    }
-
-                    pop_median.push(weighted_median(&values, &weights));
-                }
-
-                let mut posterior_mean: Vec<f64> = vec![0.0; n_points];
-                for (i, outer_pred) in predictions.iter().enumerate() {
-                    for (j, pred) in outer_pred.iter().enumerate() {
-                        posterior_mean[j] +=
-                            pred.prediction() * posterior.matrix()[(subject_index, i)];
-                    }
-                }
-
+                let mut posterior_mean: Vec<f64> = Vec::with_capacity(n_points);
                 let mut posterior_median: Vec<f64> = Vec::with_capacity(n_points);
+
                 for j in 0..n_points {
-                    let mut values: Vec<f64> = Vec::new();
-                    let mut weights: Vec<f64> = Vec::new();
+                    // Prediction at time point `j` for every support point
+                    let values: Vec<f64> = predictions
+                        .iter()
+                        .map(|outer_pred| outer_pred[j].prediction())
+                        .collect();
 
-                    for (i, outer_pred) in predictions.iter().enumerate() {
-                        values.push(outer_pred[j].prediction());
-                        weights.push(posterior.matrix()[(subject_index, i)]);
-                    }
+                    let pm: f64 = values.iter().zip(&pop_weights).map(|(v, wi)| v * wi).sum();
+                    pop_mean.push(pm);
+                    pop_median.push(weighted_median(&values, &pop_weights));
 
-                    posterior_median.push(weighted_median(&values, &weights));
+                    let qm: f64 = values.iter().zip(&post_weights).map(|(v, wi)| v * wi).sum();
+                    posterior_mean.push(qm);
+                    posterior_median.push(weighted_median(&values, &post_weights));
                 }
 
                 Ok(first_spp_preds
@@ -208,6 +242,10 @@ impl NPPredictions {
                         pop_median: pop_median[j],
                         post_mean: posterior_mean[j],
                         post_median: posterior_median[j],
+                        pop_mean_var: assay_variance(error_models, p, pop_mean[j]),
+                        pop_median_var: assay_variance(error_models, p, pop_median[j]),
+                        post_mean_var: assay_variance(error_models, p, posterior_mean[j]),
+                        post_median_var: assay_variance(error_models, p, posterior_median[j]),
                     })
                     .collect())
             })
@@ -222,4 +260,27 @@ impl NPPredictions {
 
         Ok(container)
     }
+}
+
+/// Assay error variance for `prediction`'s output, evaluated at `value`.
+///
+/// Uses the error polynomial attached to the observation when there is one,
+/// and the output's default polynomial otherwise. Returns `None` when the
+/// output has no usable error model or the resulting variance is not valid
+/// (zero, negative or non-finite).
+fn assay_variance(
+    error_models: &AssayErrorModels,
+    prediction: &Prediction,
+    value: f64,
+) -> Option<f64> {
+    let model = error_models.get(prediction.outeq().as_str())?;
+    let variance = match prediction.errorpoly() {
+        Some(poly) => {
+            let mut model = model.clone();
+            model.set_errorpoly(poly);
+            model.variance_from_value(value)
+        }
+        None => model.variance_from_value(value),
+    };
+    variance.ok()
 }

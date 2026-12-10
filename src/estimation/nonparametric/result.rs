@@ -161,6 +161,7 @@ impl<E: Equation> NonParametricResult<E> {
             &self.theta,
             &self.weights,
             posterior,
+            &self.error_models,
             idelta,
             tad,
         )
@@ -558,6 +559,98 @@ mod tests {
         assert!(
             r2.is_ok(),
             "Chaining from unconverged result should succeed"
+        );
+    }
+
+    #[test]
+    fn predictions_include_assay_variance_at_each_prediction() {
+        use pharmsol::Censor;
+
+        let ode = minimal_ode();
+        // The second observation carries its own error polynomial
+        let data = pharmsol::Data::new(vec![pharmsol::Subject::builder("1")
+            .bolus(0.0, 100.0, "iv")
+            .observation(1.0, 10.0, "cp")
+            .observation_with_error(
+                2.0,
+                8.0,
+                "cp",
+                ErrorPoly::new(1.0, 0.0, 0.0, 0.0),
+                Censor::None,
+            )
+            .build()]);
+        let params = ParameterSpace::bounded()
+            .add("ke", 0.001, 3.0)
+            .add("v", 25.0, 250.0);
+        let prior = Theta::sobol_with_seed(&params, 20, 42).unwrap();
+        let err = AssayErrorModels::new()
+            .add(
+                "cp",
+                AssayErrorModel::additive(ErrorPoly::new(0.0, 0.5, 0.0, 0.0), 0.0),
+            )
+            .unwrap();
+
+        let result = EstimationProblem::nonparametric(ode, data, prior, err)
+            .unwrap()
+            .fit_with(NpagConfig::new().max_cycles(3))
+            .unwrap();
+
+        let predictions = result.predictions(0.0, 0.0).unwrap();
+        let rows = predictions.predictions();
+        assert_eq!(rows.len(), 2);
+
+        let close = |a: Option<f64>, b: f64| {
+            let a = a.expect("variance should be computed");
+            (a - b).abs() <= 1e-12 * b.max(1.0)
+        };
+
+        // First observation: the output's default error polynomial, evaluated
+        // at each summary prediction
+        let em = result.error_models();
+        let r = &rows[0];
+        assert!(close(
+            r.pop_mean_var(),
+            em.variance_from_value("cp", r.pop_mean()).unwrap()
+        ));
+        assert!(close(
+            r.pop_median_var(),
+            em.variance_from_value("cp", r.pop_median()).unwrap()
+        ));
+        assert!(close(
+            r.post_mean_var(),
+            em.variance_from_value("cp", r.post_mean()).unwrap()
+        ));
+        assert!(close(
+            r.post_median_var(),
+            em.variance_from_value("cp", r.post_median()).unwrap()
+        ));
+        assert!((r.post_mean_sd().unwrap() - r.post_mean_var().unwrap().sqrt()).abs() <= 1e-12);
+
+        // Second observation: the observation's own polynomial (c0 = 1) is used,
+        // so sigma^2 = 1 + lambda^2 regardless of the prediction
+        let lambda = em.factor("cp").unwrap();
+        let expected = 1.0 + lambda.powi(2);
+        let r = &rows[1];
+        assert!(close(r.pop_mean_var(), expected));
+        assert!(close(r.pop_median_var(), expected));
+        assert!(close(r.post_mean_var(), expected));
+        assert!(close(r.post_median_var(), expected));
+
+        // The new columns are written to pred.csv
+        let dir = std::env::temp_dir().join(format!("pmcore_pred_var_{}", std::process::id()));
+        let path = dir.join("pred.csv");
+        predictions.write(&path).unwrap();
+        let header = std::fs::read_to_string(&path)
+            .unwrap()
+            .lines()
+            .next()
+            .unwrap()
+            .to_string();
+        std::fs::remove_dir_all(&dir).ok();
+        assert_eq!(
+            header,
+            "id,time,outeq,block,obs,cens,pop_mean,pop_median,post_mean,post_median,\
+             pop_mean_var,pop_median_var,post_mean_var,post_median_var"
         );
     }
 }
