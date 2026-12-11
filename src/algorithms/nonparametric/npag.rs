@@ -1,31 +1,18 @@
-use crate::algorithms::{NonParametricRunner, Status, StopReason};
-use crate::estimation::nonparametric::{
-    calculate_psi, CycleLog, NPCycle, NonParametricResult, Psi, Theta, Weights,
-};
-
-pub(crate) use crate::estimation::nonparametric::ipm::burke;
-pub(crate) use crate::estimation::nonparametric::qr;
-
-use anyhow::bail;
 use anyhow::Result;
-use pharmsol::prelude::{
-    data::{AssayErrorModels, Data},
-    simulator::Equation,
-};
-
-use pharmsol::prelude::AssayErrorModel;
-
-use crate::estimation::nonparametric::adaptative_grid;
-
-use super::error_optim::{optimize_error_models, ErrorOptimConfig};
-
+use pharmsol::prelude::{data::AssayErrorModels, simulator::Equation};
 use serde::{Deserialize, Serialize};
+
+use super::error_optim::{ErrorModelOptimizer, ErrorOptimConfig};
+use super::fit::{FitState, Runner};
+use super::solution::Solution;
+use crate::estimation::nonparametric::{adaptative_grid, Psi, Theta, Weights};
 
 /// Configuration options for the Non-Parametric Adaptive Grid (NPAG) algorithm.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct NpagConfig {
     pub eps: f64,
     pub min_eps: f64,
+    /// The objective stalls once the log-likelihood changes by at most this much in a cycle.
     pub objective_tolerance: f64,
     pub pyl_tolerance: f64,
     pub prune_threshold: f64,
@@ -109,324 +96,86 @@ impl NpagConfig {
     }
 }
 
+/// NPAG's own state between cycles: its configuration, the adaptive grid resolution, and the
+/// bookkeeping for its convergence test.
 #[derive(Debug)]
-pub struct NPAG<E: Equation + Send + 'static> {
-    equation: E,
-    ranges: Vec<(f64, f64)>,
-    psi: Psi,
-    prior: Theta,
-    theta: Theta,
-    lambda: Weights,
-    w: Weights,
-    eps: f64,
-    last_objf: f64,
-    objf: f64,
-    f0: f64,
-    f1: f64,
-    cycle: usize,
-    gamma_delta: Vec<f64>,
-    error_models: AssayErrorModels,
-    status: Status,
-    cycle_log: CycleLog,
-    data: Data,
+pub(crate) struct Npag {
     config: NpagConfig,
+    /// Bounds of each parameter; the grid is refined within them.
+    ranges: Vec<(f64, f64)>,
+    /// Grid resolution, as a fraction of each parameter's range.
+    eps: f64,
+    /// `Σ ln(Ψ·w)` the last time `eps` was refined down to `min_eps`. NPAG has converged when
+    /// two such values in a row agree to within `pyl_tolerance`.
+    last_fine_objective: f64,
+    error_optimizer: ErrorModelOptimizer,
 }
 
-impl<E: Equation + Send + 'static> NPAG<E> {
-    /// Construct an `NPAG` instance from explicit parts.
-    ///
-    /// The `parameter_space` is used solely to derive the finite bounds for the
-    /// adaptive grid. Initial support points can be supplied separately via
-    /// [`NonParametricRunner::set_theta`].
-    pub(crate) fn from_parts(
-        equation: E,
-        data: Data,
-        error_models: AssayErrorModels,
-        theta: Theta,
-        config: NpagConfig,
-    ) -> Result<Self> {
-        let ranges = theta.parameters().finite_ranges();
-        let gamma_delta = vec![config.error_optim.step; error_models.len()];
-        let eps = config.eps;
-
-        Ok(Self {
-            equation,
-            ranges,
-            psi: Psi::new(),
-            prior: theta.clone(),
-            theta,
-            lambda: Weights::default(),
-            w: Weights::default(),
-            eps,
-            last_objf: -1e30,
-            objf: f64::NEG_INFINITY,
-            f0: -1e30,
-            f1: f64::default(),
-            cycle: 0,
-            gamma_delta,
-            error_models,
-            status: Status::Continue,
-            cycle_log: CycleLog::new(),
-            data,
+impl Npag {
+    pub(crate) fn new(config: NpagConfig, prior: &Theta, error_models: &AssayErrorModels) -> Self {
+        Self {
+            ranges: prior.parameters().finite_ranges(),
+            eps: config.eps,
+            last_fine_objective: -1e30,
+            error_optimizer: ErrorModelOptimizer::new(config.error_optim.clone(), error_models),
             config,
-        })
+        }
     }
 }
 
-impl<E: Equation + Send + 'static> NonParametricRunner<E> for NPAG<E> {
-    fn equation(&self) -> &E {
-        &self.equation
-    }
-
-    fn into_result(&self) -> Result<NonParametricResult<E>> {
-        NonParametricResult::new(
-            self.equation.clone(),
-            self.data.clone(),
-            self.error_models.clone(),
-            self.prior.clone(),
-            self.theta.clone(),
-            self.psi.clone(),
-            self.w.clone(),
-            -2. * self.objf,
-            self.cycle,
-            self.status.clone(),
-            self.cycle_log.clone(),
-        )
-    }
-
-    fn error_models(&self) -> &AssayErrorModels {
-        &self.error_models
-    }
-
-    fn data(&self) -> &Data {
-        &self.data
-    }
-
-    fn likelihood(&self) -> f64 {
-        self.objf
-    }
-
-    fn increment_cycle(&mut self) -> usize {
-        self.cycle += 1;
-        self.cycle
-    }
-
-    fn cycle(&self) -> usize {
-        self.cycle
-    }
-
-    fn set_theta(&mut self, theta: Theta) {
-        self.theta = theta;
-    }
-
-    fn theta(&self) -> &Theta {
-        &self.theta
-    }
-
-    fn psi(&self) -> &Psi {
-        &self.psi
-    }
-
-    fn evaluation(&mut self) -> Result<Status> {
-        tracing::info!("Objective function = {:.4}", -2.0 * self.objf);
-        tracing::debug!("Support points: {}", self.theta.nspp());
-
-        self.error_models.iter().for_each(|(outeq, em)| {
-            if AssayErrorModel::None == *em {
-                return;
+impl<E: Equation> Runner<E> for Npag {
+    fn step(&mut self, state: &mut FitState<E>) -> Result<Solution> {
+        let (theta, progress) = match state.solution() {
+            None => (state.prior().clone(), self.config.progress),
+            Some(previous) => {
+                let mut theta = previous.theta().clone();
+                adaptative_grid(
+                    &mut theta,
+                    self.eps,
+                    &self.ranges,
+                    self.config.grid_tolerance,
+                )?;
+                (theta, false)
             }
-            tracing::debug!(
-                "Error model for outeq {}: {:.2}",
-                outeq,
-                em.factor().unwrap_or_default()
-            );
-        });
+        };
 
+        let estimate = state.estimate(theta, progress)?;
+        let solution = state.condense(
+            estimate,
+            self.config.prune_threshold,
+            self.config.qr_tolerance,
+        )?;
+        self.error_optimizer.optimize(state, solution)
+    }
+
+    /// Whether the fit has converged.
+    ///
+    /// Every time the objective stalls, the grid is refined by halving `eps`. Once `eps`
+    /// reaches `min_eps`, the fit has converged if `Σ ln(Ψ·w)` ([`pyl_objective`]) matches its
+    /// value at the previous such point; otherwise `eps` is reset to start another round of
+    /// refinement.
+    fn converged(&mut self, state: &FitState<E>, solution: &Solution) -> bool {
         tracing::debug!("EPS = {:.4}", self.eps);
-        // Increasing objf signals instability or model misspecification.
-        if self.last_objf > self.objf + 1e-4 {
-            tracing::warn!(
-                "Objective function decreased from {:.4} to {:.4} (delta = {})",
-                -2.0 * self.last_objf,
-                -2.0 * self.objf,
-                -2.0 * self.last_objf - -2.0 * self.objf
-            );
+
+        let stalled = state
+            .log_likelihood_change(solution)
+            .is_some_and(|change| change <= self.config.objective_tolerance);
+        if !stalled || self.eps <= self.config.min_eps {
+            return false;
         }
 
-        if (self.last_objf - self.objf).abs() <= self.config.objective_tolerance
-            && self.eps > self.config.min_eps
-        {
-            self.eps /= 2.;
-            if self.eps <= self.config.min_eps {
-                self.f1 = pyl_objective(&self.psi, &self.w);
-                if (self.f1 - self.f0).abs() <= self.config.pyl_tolerance {
-                    tracing::info!("The model converged after {} cycles", self.cycle,);
-                    self.set_status(Status::Stop(StopReason::Converged));
-                    self.log_cycle_state();
-                    return Ok(self.status().clone());
-                } else {
-                    self.f0 = self.f1;
-                    self.eps = self.config.eps;
-                }
-            }
+        self.eps /= 2.0;
+        if self.eps > self.config.min_eps {
+            return false;
         }
 
-        // Stop if we have reached maximum number of cycles
-        if self.cycle >= self.config.max_cycles {
-            tracing::warn!("Maximum number of cycles reached");
-            self.set_status(Status::Stop(StopReason::MaxCycles));
-            self.log_cycle_state();
-            return Ok(self.status().clone());
+        let objective = pyl_objective(solution.psi(), solution.weights());
+        if (objective - self.last_fine_objective).abs() <= self.config.pyl_tolerance {
+            return true;
         }
-
-        // Stop if stopfile exists
-        if std::path::Path::new("stop").exists() {
-            tracing::warn!("Stopfile detected - breaking");
-            self.set_status(Status::Stop(StopReason::StopFile));
-            self.log_cycle_state();
-            return Ok(self.status().clone());
-        }
-
-        // Continue with normal operation
-        self.set_status(Status::Continue);
-        self.log_cycle_state();
-        Ok(self.status().clone())
-    }
-
-    fn estimation(&mut self) -> Result<()> {
-        self.psi = calculate_psi(
-            &self.equation,
-            &self.data,
-            &self.theta,
-            &self.error_models,
-            self.cycle == 1 && self.config.progress,
-        )?;
-
-        if let Err(err) = self.check_zero_probability_subjects() {
-            bail!(err);
-        }
-
-        (self.lambda, _) = match burke(&self.psi) {
-            Ok((lambda, objf)) => (lambda, objf),
-            Err(err) => {
-                bail!("Error in IPM during estimation: {:?}", err);
-            }
-        };
-        Ok(())
-    }
-
-    fn condensation(&mut self) -> Result<()> {
-        // Filter out the support points with lambda < max(lambda)/1000
-
-        let max_lambda = self
-            .lambda
-            .iter()
-            .fold(f64::NEG_INFINITY, |acc, x| x.max(acc));
-
-        let mut keep = Vec::<usize>::new();
-        for (index, lam) in self.lambda.iter().enumerate() {
-            if lam > max_lambda * self.config.prune_threshold {
-                keep.push(index);
-            }
-        }
-        if self.psi.matrix().ncols() != keep.len() {
-            tracing::debug!(
-                "Lambda (max/1000) dropped {} support point(s)",
-                self.psi.matrix().ncols() - keep.len(),
-            );
-        }
-
-        self.theta.filter_indices(keep.as_slice());
-        self.psi.filter_column_indices(keep.as_slice());
-
-        //Rank-Revealing Factorization
-        let (r, perm) = qr::qrd(&self.psi)?;
-
-        let mut keep = Vec::<usize>::new();
-
-        // The minimum between the number of subjects and the actual number of support points
-        let keep_n = self.psi.matrix().ncols().min(self.psi.matrix().nrows());
-        for i in 0..keep_n {
-            let test = r.col(i).norm_l2();
-            let r_diag_val = r.get(i, i);
-            let ratio = r_diag_val / test;
-            if ratio.abs() >= self.config.qr_tolerance {
-                keep.push(*perm.get(i).unwrap());
-            }
-        }
-
-        // If a support point is dropped, log it as a debug message
-        if self.psi.matrix().ncols() != keep.len() {
-            tracing::debug!(
-                "QR decomposition dropped {} support point(s)",
-                self.psi.matrix().ncols() - keep.len(),
-            );
-        }
-
-        // Filter to keep only the support points (rows) that are in the `keep` vector
-        self.theta.filter_indices(keep.as_slice());
-        // Filter to keep only the support points (columns) that are in the `keep` vector
-        self.psi.filter_column_indices(keep.as_slice());
-
-        self.check_zero_probability_subjects()?;
-        (self.lambda, self.objf) = match burke(&self.psi) {
-            Ok((lambda, objf)) => (lambda, objf),
-            Err(err) => {
-                return Err(anyhow::anyhow!(
-                    "Error in IPM during condensation: {:?}",
-                    err
-                ));
-            }
-        };
-        self.w = self.lambda.clone();
-        Ok(())
-    }
-
-    fn optimizations(&mut self) -> Result<()> {
-        optimize_error_models(
-            &self.equation,
-            &self.data,
-            &self.theta,
-            &mut self.error_models,
-            &mut self.gamma_delta,
-            &mut self.objf,
-            &mut self.lambda,
-            &mut self.psi,
-            &self.config.error_optim,
-        )
-    }
-
-    fn expansion(&mut self) -> Result<()> {
-        adaptative_grid(
-            &mut self.theta,
-            self.eps,
-            &self.ranges,
-            self.config.grid_tolerance,
-        )?;
-        Ok(())
-    }
-
-    fn set_status(&mut self, status: Status) {
-        self.status = status;
-    }
-
-    fn status(&self) -> &Status {
-        &self.status
-    }
-
-    fn log_cycle_state(&mut self) {
-        let state = NPCycle::new(
-            self.cycle,
-            -2. * self.objf,
-            self.error_models.clone(),
-            self.theta.clone(),
-            self.w.clone(),
-            self.theta.nspp(),
-            (self.last_objf - self.objf).abs(),
-            self.status.clone(),
-        );
-        self.cycle_log.push(state);
-        self.last_objf = self.objf;
+        self.last_fine_objective = objective;
+        self.eps = self.config.eps;
+        false
     }
 }
 
@@ -443,45 +192,14 @@ fn pyl_objective(psi: &Psi, w: &Weights) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::{pyl_objective, Psi, Weights};
+    use crate::algorithms::nonparametric::testing::{self, problem};
+    use crate::algorithms::{Status, StopReason};
     use crate::prelude::*;
 
-    use pharmsol::{fa, fetch_params, lag, Subject, SubjectBuilderExt};
-
-    fn simple_equation() -> pharmsol::equation::ODE {
-        pharmsol::equation::ODE::new(
-            |x, p, _t, dx, b, _rateiv, _cov| {
-                fetch_params!(p, ke);
-                dx[0] = -ke * x[0] + b[0];
-            },
-            |_p, _t, _cov| lag! {},
-            |_p, _t, _cov| fa! {},
-            |_p, _t, _cov, _x| {},
-            |x, p, _t, _cov, y| {
-                fetch_params!(p, v);
-                y[0] = x[0] / v;
-            },
-        )
-        .with_nstates(1)
-        .with_ndrugs(1)
-        .with_nout(1)
-        .with_metadata(
-            pharmsol::equation::metadata::new("npag_settings_test")
-                .parameters(["ke", "v"])
-                .states(["central"])
-                .outputs(["cp"])
-                .route(pharmsol::equation::Route::bolus("iv").to_state("central")),
-        )
-        .expect("metadata attachment should validate")
-    }
-
-    fn simple_data() -> Data {
-        let subject = Subject::builder("1")
-            .bolus(0.0, 100.0, "iv")
-            .observation(1.0, 10.0, "cp")
-            .observation(2.0, 8.0, "cp")
-            .build();
-
-        Data::new(vec![subject])
+    #[test]
+    fn npag_runs_without_error() -> anyhow::Result<()> {
+        problem()?.fit_with(NpagConfig::new().progress(false))?;
+        Ok(())
     }
 
     #[test]
@@ -522,27 +240,116 @@ mod tests {
     }
 
     #[test]
-    fn npag_runs_without_error() {
-        let parameters = ParameterSpace::bounded()
-            .add("ke", 0.001, 3.0)
-            .add("v", 25.0, 250.0);
-        let prior = Theta::sobol_default(&parameters).expect("Failed to build prior");
-        let error_models = AssayErrorModels::new()
-            .add(
-                "cp",
-                AssayErrorModel::additive(ErrorPoly::new(0.0, 0.5, 0.0, 0.0), 0.0),
-            )
-            .expect("Failed to build error models");
-        let problem =
-            EstimationProblem::nonparametric(simple_equation(), simple_data(), prior, error_models)
-                .expect("Failed to build problem");
+    fn controller_exposes_a_consistent_solution_between_steps() -> anyhow::Result<()> {
+        let mut controller = problem()?.fit_controller(NpagConfig::new().progress(false))?;
+        assert!(controller.theta().is_none());
+        assert!(controller.weights().is_none());
+        assert!(controller.psi().is_none());
+        assert_eq!(controller.log_likelihood(), None);
+        assert_eq!(controller.objf(), None);
 
-        let result = problem.fit_with(NonParametricAlgorithm::npag());
+        for _ in 0..3 {
+            controller.step()?;
+            let nspp = controller.theta().expect("set after a step").nspp();
+            assert_eq!(controller.weights().expect("set after a step").len(), nspp);
+            let psi = controller.psi().expect("set after a step");
+            assert_eq!(psi.matrix().ncols(), nspp);
+            let log_likelihood = controller.log_likelihood().expect("set after a step");
+            assert_eq!(controller.objf(), Some(-2.0 * log_likelihood));
+        }
+        assert_eq!(controller.cycle(), 3);
+        Ok(())
+    }
 
-        assert!(
-            result.is_ok(),
-            "NPAG algorithm should run without error, but got: {:?}",
-            result.err()
-        );
+    /// `delta_objf` is empty in the first cycle and afterwards measures the change in `objf`
+    /// (-2LL), not in log-likelihood.
+    #[test]
+    fn delta_objf_is_the_change_in_objf_and_empty_in_the_first_cycle() -> anyhow::Result<()> {
+        // A sparse prior on a population leaves the later cycles room to improve the objective.
+        let problem = EstimationProblem::nonparametric(
+            testing::equation(),
+            testing::population(),
+            Theta::sobol(&testing::parameters(), 3)?,
+            testing::error_models(),
+        )?;
+        let result = problem.fit_with(NpagConfig::new().progress(false).max_cycles(4))?;
+        let cycles = result.cycle_log().cycles();
+        assert_eq!(cycles.len(), 4);
+
+        assert_eq!(cycles[0].delta_objf(), None);
+        let mut changed = false;
+        for pair in cycles.windows(2) {
+            let expected = (pair[1].objf() - pair[0].objf()).abs();
+            let delta = pair[1].delta_objf().expect("set after the first cycle");
+            approx::assert_relative_eq!(delta, expected, epsilon = 1e-9, max_relative = 1e-12);
+            changed |= delta > 1e-3;
+        }
+        assert!(changed, "the objective should change after the first cycle");
+
+        let json = serde_json::to_value(result.cycle_log())?;
+        assert!(json["cycles"][0]["delta_objf"].is_null());
+        assert!(json["cycles"][1]["delta_objf"].is_f64());
+        Ok(())
+    }
+
+    #[test]
+    fn a_stopped_fit_stays_stopped() -> anyhow::Result<()> {
+        let mut controller = problem()?.fit_controller(NpagConfig::new().progress(false))?;
+        controller.step()?;
+        controller.request_stop();
+        let aborted = Status::Stop(StopReason::Aborted);
+
+        assert_eq!(controller.step()?, aborted);
+        assert_eq!(controller.cycle(), 1);
+
+        let result = controller.finish()?;
+        assert_eq!(result.cycles(), 1);
+        assert_eq!(result.cycle_log().cycles().len(), 1);
+        assert_eq!(result.stop_reason(), Some(&StopReason::Aborted));
+        Ok(())
+    }
+
+    #[test]
+    fn request_stop_keeps_the_reason_of_a_finished_fit() -> anyhow::Result<()> {
+        let mut controller =
+            problem()?.fit_controller(NpagConfig::new().progress(false).max_cycles(2))?;
+        while controller.step()?.is_continue() {}
+        controller.request_stop();
+
+        let result = controller.into_result()?;
+        assert_eq!(result.status(), &Status::Stop(StopReason::MaxCycles));
+        assert_eq!(result.cycles(), 2);
+        Ok(())
+    }
+
+    #[test]
+    fn run_until_sees_every_cycle_and_stops_when_asked() -> anyhow::Result<()> {
+        let mut seen = Vec::new();
+        let result = problem()?
+            .fit_controller(NpagConfig::new().progress(false))?
+            .run_until(|fit| {
+                seen.push(fit.cycle());
+                fit.cycle() >= 5
+            })?;
+
+        assert_eq!(seen, vec![1, 2, 3, 4, 5]);
+        assert_eq!(result.cycles(), 5);
+        assert_eq!(result.stop_reason(), Some(&StopReason::Aborted));
+        Ok(())
+    }
+
+    #[test]
+    fn run_until_ends_with_the_algorithms_own_reason() -> anyhow::Result<()> {
+        let mut calls = 0;
+        let result = problem()?
+            .fit_controller(NpagConfig::new().progress(false).max_cycles(3))?
+            .run_until(|_| {
+                calls += 1;
+                false
+            })?;
+
+        assert_eq!(calls, 3);
+        assert_eq!(result.stop_reason(), Some(&StopReason::MaxCycles));
+        Ok(())
     }
 }

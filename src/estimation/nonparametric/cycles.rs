@@ -18,7 +18,7 @@ pub struct NPCycle {
     theta: Theta,
     weights: Weights,
     nspp: usize,
-    delta_objf: f64,
+    delta_objf: Option<f64>,
     status: Status,
 }
 
@@ -30,7 +30,7 @@ impl NPCycle {
         theta: Theta,
         weights: Weights,
         nspp: usize,
-        delta_objf: f64,
+        delta_objf: Option<f64>,
         status: Status,
     ) -> Self {
         Self {
@@ -48,6 +48,7 @@ impl NPCycle {
     pub fn cycle(&self) -> usize {
         self.cycle
     }
+    /// The objective function at the end of this cycle, -2 × log-likelihood.
     pub fn objf(&self) -> f64 {
         self.objf
     }
@@ -63,7 +64,12 @@ impl NPCycle {
     pub fn nspp(&self) -> usize {
         self.nspp
     }
-    pub fn delta_objf(&self) -> f64 {
+    /// How much the objective function changed in this cycle, as the absolute difference
+    /// between this cycle's [`objf`](Self::objf) and the previous cycle's (-2 × log-likelihood).
+    ///
+    /// `None` in the first cycle, which has nothing to compare against. It is serialised as
+    /// `null`.
+    pub fn delta_objf(&self) -> Option<f64> {
         self.delta_objf
     }
     pub fn status(&self) -> &Status {
@@ -78,7 +84,7 @@ impl NPCycle {
             theta: Theta::new(),
             weights: Weights::default(),
             nspp: 0,
-            delta_objf: 0.0,
+            delta_objf: None,
             status: Status::Continue,
         }
     }
