@@ -99,7 +99,8 @@ impl<E: Equation> FitController<E> {
 
     /// Run the fit to completion and return the result.
     ///
-    /// Safe to call anytime: if the fit has already stopped, it just returns the result.
+    /// Safe to call anytime: if the fit has already stopped, it just returns the result. Fails
+    /// if the fit was stopped before its first cycle, as nothing has been evaluated yet.
     pub fn finish(mut self) -> Result<NonParametricResult<E>> {
         self.fit.run()?;
         self.fit.into_result()
@@ -137,6 +138,8 @@ impl<E: Equation> FitController<E> {
     }
 
     /// Turn the current state into a result as-is, without running more cycles.
+    ///
+    /// Fails before the first [`step`](Self::step), as nothing has been evaluated yet.
     pub fn into_result(self) -> Result<NonParametricResult<E>> {
         self.fit.into_result()
     }

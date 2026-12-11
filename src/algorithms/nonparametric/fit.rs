@@ -16,7 +16,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result};
+use anyhow::{bail, Context, Result};
 use pharmsol::prelude::{
     data::{AssayErrorModel, AssayErrorModels, Data},
     simulator::Equation,
@@ -211,6 +211,14 @@ impl<E: Equation> FitState<E> {
             .map(|(i, _)| i)
             .collect();
         retain_support_points(&mut theta, &mut psi, &keep, "Lambda pruning");
+        if theta.nspp() == 0 {
+            bail!(
+                "Lambda pruning removed every support point (prune_threshold = {prune_threshold})"
+            );
+        }
+        // Pruning can remove a subject's only support point. Catch that here, as the QR
+        // decomposition would otherwise fail on the empty row with a less useful error.
+        self.check_zero_probability_subjects(&theta, &psi)?;
 
         let (r, perm) = qr::qrd(&psi)?;
         let rank_bound = psi.matrix().ncols().min(psi.matrix().nrows());
@@ -219,6 +227,9 @@ impl<E: Equation> FitState<E> {
             .map(|i| perm[i])
             .collect();
         retain_support_points(&mut theta, &mut psi, &keep, "QR decomposition");
+        if theta.nspp() == 0 {
+            bail!("QR decomposition removed every support point (qr_tolerance = {qr_tolerance})");
+        }
 
         self.check_zero_probability_subjects(&theta, &psi)?;
         Solution::optimal(theta, psi).context("IPM failed during condensation")
@@ -271,7 +282,12 @@ impl<E: Equation> FitState<E> {
         self.previous_log_likelihood = Some(self.solution.log_likelihood());
     }
 
+    /// Fails if no cycle has completed: the prior support points have not been evaluated yet.
     fn into_result(self) -> Result<NonParametricResult<E>> {
+        // A cycle that fails still counts in `cycle`, but only completed ones are logged.
+        if self.cycle_log.cycles().is_empty() {
+            bail!("The fit stopped before its first cycle, so there is no result to return");
+        }
         let objf = self.objf();
         let (theta, psi, weights, _) = self.solution.into_parts();
         NonParametricResult::new(
@@ -541,6 +557,7 @@ mod tests {
     use crate::algorithms::nonparametric::{
         NcnpagConfig, NonParametricAlgorithm, NpagConfig, NpmapConfig, NpodConfig,
     };
+    use crate::estimation::nonparametric::Weights;
     use pharmsol::equation::ODE;
 
     /// A runner that never converges and leaves the state alone.
@@ -601,6 +618,68 @@ mod tests {
         fs::remove_file(&path)?;
         assert_eq!(status?, Status::Continue);
         assert!(still_there);
+        Ok(())
+    }
+
+    /// Pruning a support point can leave a subject with nothing: here subject 4 has likelihood
+    /// only at the second point, which carries negligible weight.
+    #[test]
+    fn pruning_away_a_subjects_only_support_is_a_zero_probability_error() -> Result<()> {
+        let state = FitState::new(testing::problem_with(testing::population())?);
+        let theta = Theta::sobol(&testing::parameters(), 2)?;
+        let psi = Psi::from(faer::mat![[1.0, 0.5], [1.0, 0.5], [1.0, 0.5], [0.0, 1.0]]);
+        let weights = Weights::from_vec(vec![1.0, 1e-6]);
+
+        let err = state
+            .condense(Solution::with_weights(theta, psi, weights), 1e-3, 1e-8)
+            .expect_err("subject 4 has no support left");
+        let zero = err
+            .downcast_ref::<ZeroProbabilityError>()
+            .unwrap_or_else(|| panic!("expected a ZeroProbabilityError, got: {err:#}"));
+        assert_eq!(zero.subjects(), &["4".to_string()]);
+        Ok(())
+    }
+
+    /// A fit stopped before its first cycle has evaluated nothing, so it has no result.
+    #[test]
+    fn a_fit_stopped_before_its_first_cycle_has_no_result() {
+        let mut fit = idle_fit();
+        fit.request_stop();
+        assert_eq!(fit.step().unwrap(), Status::Stop(StopReason::Aborted));
+        assert!(fit.into_result().is_err());
+
+        assert!(idle_fit().into_result().is_err());
+    }
+
+    /// A runner whose every cycle fails.
+    struct Failing;
+
+    impl<E: Equation> Runner<E> for Failing {
+        fn step(&mut self, _state: &mut FitState<E>) -> Result<CycleOutcome> {
+            anyhow::bail!("cycle failed")
+        }
+    }
+
+    #[test]
+    fn a_fit_whose_first_cycle_failed_has_no_result() {
+        let state = FitState::new(testing::problem().unwrap());
+        let mut fit = Fit::new(state, Box::new(Failing), 10);
+        assert!(fit.step().is_err());
+        assert!(fit.into_result().is_err());
+    }
+
+    #[test]
+    fn pruning_every_support_point_blames_the_threshold_not_the_subjects() -> Result<()> {
+        let state = FitState::new(testing::problem_with(testing::population())?);
+        let theta = Theta::sobol(&testing::parameters(), 2)?;
+        let psi = Psi::from(faer::mat![[1.0, 0.5], [1.0, 0.5], [1.0, 0.5], [0.5, 1.0]]);
+        let weights = Weights::from_vec(vec![0.5, 0.5]);
+
+        let err = state
+            .condense(Solution::with_weights(theta, psi, weights), 1.0, 1e-8)
+            .expect_err("a threshold of 1 drops every point");
+        assert!(err.downcast_ref::<ZeroProbabilityError>().is_none());
+        assert!(err.to_string().contains("prune_threshold"), "{err}");
         Ok(())
     }
 
