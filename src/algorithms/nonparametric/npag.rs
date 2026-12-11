@@ -253,15 +253,12 @@ impl<E: Equation + Send + 'static> NonParametricRunner<E> for NPAG<E> {
             );
         }
 
-        let psi = self.psi.matrix();
-        let w = &self.w;
         if (self.last_objf - self.objf).abs() <= self.config.objective_tolerance
             && self.eps > self.config.min_eps
         {
             self.eps /= 2.;
             if self.eps <= self.config.min_eps {
-                let pyl = psi * w.weights();
-                self.f1 = pyl.iter().map(|x| x.ln()).sum();
+                self.f1 = pyl_objective(&self.psi, &self.w);
                 if (self.f1 - self.f0).abs() <= self.config.pyl_tolerance {
                     tracing::info!("The model converged after {} cycles", self.cycle,);
                     self.set_status(Status::Stop(StopReason::Converged));
@@ -433,8 +430,19 @@ impl<E: Equation + Send + 'static> NonParametricRunner<E> for NPAG<E> {
     }
 }
 
+/// Σ ln(Ψ·w) on the original likelihood scale.
+///
+/// [Psi] stores each subject's likelihoods divided by that row's maximum, and
+/// those row scales change whenever the support points change. Adding
+/// [Psi::log_scale] back keeps the value comparable across cycles.
+fn pyl_objective(psi: &Psi, w: &Weights) -> f64 {
+    let pyl = psi.matrix() * w.weights();
+    pyl.iter().map(|x| x.ln()).sum::<f64>() + psi.log_scale()
+}
+
 #[cfg(test)]
 mod tests {
+    use super::{pyl_objective, Psi, Weights};
     use crate::prelude::*;
 
     use pharmsol::{fa, fetch_params, lag, Subject, SubjectBuilderExt};
@@ -474,6 +482,43 @@ mod tests {
             .build();
 
         Data::new(vec![subject])
+    }
+
+    #[test]
+    fn pyl_objective_is_invariant_to_row_scaling() {
+        let log_likelihoods =
+            ndarray::Array2::from_shape_vec((2, 3), vec![-1.0, -2.5, -0.5, -3.0, -1.0, -4.0])
+                .unwrap();
+        let w = Weights::from_vec(vec![0.2, 0.3, 0.5]);
+
+        // Unscaled likelihoods: log_scale() is zero.
+        let unscaled = Psi::from(&log_likelihoods.mapv(f64::exp));
+        // Same likelihoods, each row divided by its maximum.
+        let scaled = Psi::from_log_likelihoods(log_likelihoods.clone()).unwrap();
+        assert_ne!(scaled.log_scale(), 0.0);
+
+        let expected: f64 = log_likelihoods
+            .rows()
+            .into_iter()
+            .map(|row| {
+                row.iter()
+                    .zip([0.2, 0.3, 0.5])
+                    .map(|(l, w)| l.exp() * w)
+                    .sum::<f64>()
+                    .ln()
+            })
+            .sum();
+
+        assert!((pyl_objective(&unscaled, &w) - expected).abs() < 1e-12);
+        assert!((pyl_objective(&scaled, &w) - expected).abs() < 1e-12);
+
+        // Shifting a subject's log-likelihoods by a constant leaves the stored
+        // matrix unchanged, but the objective must move by exactly that constant.
+        let mut shifted_ll = log_likelihoods.clone();
+        shifted_ll.row_mut(0).mapv_inplace(|l| l - 1000.0);
+        let shifted = Psi::from_log_likelihoods(shifted_ll).unwrap();
+        assert_eq!(shifted.matrix(), scaled.matrix());
+        assert!((pyl_objective(&shifted, &w) - (expected - 1000.0)).abs() < 1e-9);
     }
 
     #[test]
