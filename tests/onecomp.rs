@@ -9,6 +9,30 @@ fn one_compartment_metadata() -> pharmsol::equation::ModelMetadata {
         .route(equation::Route::bolus("iv").to_state("central"))
 }
 
+/// The data are simulated without noise from three subjects, one per known
+/// support point, so the fit should put one support point near each of them
+/// with a third of the probability mass.
+#[track_caller]
+fn assert_recovers_support_points(theta: &Theta, weights: &Weights, expected: &[(f64, f64)]) {
+    let matrix = theta.matrix();
+    let found: Vec<(f64, f64)> = (0..matrix.nrows())
+        .map(|i| (matrix[(i, 0)], matrix[(i, 1)]))
+        .collect();
+    assert_eq!(found.len(), expected.len(), "support points: {found:?}");
+
+    for &(ke, v) in expected {
+        let i = found
+            .iter()
+            .position(|&(k, vol)| (k - ke).abs() < 0.01 && (vol - v).abs() < 0.1)
+            .unwrap_or_else(|| panic!("no support point near ke={ke}, v={v} in {found:?}"));
+        let w = weights[i];
+        assert!(
+            (w - 1.0 / 3.0).abs() < 0.01,
+            "weight {w} at ke={ke}, v={v} should be about 1/3"
+        );
+    }
+}
+
 #[test]
 fn test_one_compartment_npag() -> Result<()> {
     // Create a simple one-compartment model
@@ -21,7 +45,7 @@ fn test_one_compartment_npag() -> Result<()> {
         |_p, _t, _cov| fa! {},
         |_p, _t, _cov, _x| {},
         |x, p, _t, _cov, y| {
-            fetch_params!(p, v);
+            fetch_params!(p, _ke, v);
             y[0] = x[0] / v;
         },
     )
@@ -65,8 +89,9 @@ fn test_one_compartment_npag() -> Result<()> {
         .fit_with(NonParametricAlgorithm::npag())?;
 
     // Check the results
-    assert_eq!(result.cycles(), 31);
-    assert!(result.objf() - 565.7749 < 0.01);
+    assert_eq!(result.cycles(), 58);
+    assert!((result.objf() - (-3.2352)).abs() < 0.01);
+    assert_recovers_support_points(result.get_theta(), result.weights(), &spps);
 
     // The prior is preserved on the result and is distinct from the optimized
     // solution (which is condensed to far fewer support points).
@@ -88,7 +113,7 @@ fn test_one_compartment_npod() -> Result<()> {
         |_p, _t, _cov| fa! {},
         |_p, _t, _cov, _x| {},
         |x, p, _t, _cov, y| {
-            fetch_params!(p, v);
+            fetch_params!(p, _ke, v);
             y[0] = x[0] / v;
         },
     )
@@ -131,8 +156,9 @@ fn test_one_compartment_npod() -> Result<()> {
         .fit_with(NonParametricAlgorithm::npod())?;
 
     // Check the results
-    assert_eq!(result.cycles(), 6);
-    assert!(result.objf() - 565.7749 < 0.01);
+    assert_eq!(result.cycles(), 10);
+    assert!((result.objf() - (-3.2345)).abs() < 0.01);
+    assert_recovers_support_points(result.get_theta(), result.weights(), &spps);
 
     // Support points stay inside the parameter box
     let theta = result.get_theta().matrix();
@@ -157,7 +183,7 @@ fn test_one_compartment_postprob() -> Result<()> {
         |_p, _t, _cov| fa! {},
         |_p, _t, _cov, _x| {},
         |x, p, _t, _cov, y| {
-            fetch_params!(p, v);
+            fetch_params!(p, _ke, v);
             y[0] = x[0] / v;
         },
     )
