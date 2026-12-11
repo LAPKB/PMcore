@@ -79,8 +79,9 @@ impl ErrorModelOptimizer {
     ///
     /// Each factor is perturbed up and down, and the current support points are re-solved
     /// under both. The direction with the highest log-likelihood is adopted if it improves on
-    /// the current one. The step grows on improvement and shrinks every pass, resetting to
-    /// `config.step` once it falls to `config.min_step`.
+    /// the current one, together with its Ψ and the optimal weights for that Ψ. The step grows
+    /// on improvement and shrinks every pass, resetting to `config.step` once it falls to
+    /// `config.min_step`.
     ///
     /// An IPM failure in one direction is logged and that direction is skipped; if both fail
     /// the factor is left unchanged for this pass.
@@ -116,11 +117,7 @@ impl ErrorModelOptimizer {
                 });
 
             if let Some(best) = best {
-                let weights = state.solution().weights().clone();
-                state.adopt_error_models(
-                    best.error_models,
-                    best.solution.with_stale_weights(weights),
-                );
+                state.adopt_error_models(best.error_models, best.solution);
                 *step *= self.config.growth;
             }
             *step *= self.config.shrink;
@@ -166,5 +163,80 @@ fn evaluate_factor<E: Equation>(
             );
             Ok(None)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::algorithms::nonparametric::testing::{equation, parameters, population};
+    use crate::prelude::*;
+    use approx::assert_relative_eq;
+    use pharmsol::equation::ODE;
+
+    /// Two support points between the subjects of the shared test population, solved once
+    /// under an additive error model with λ = 2. The optimal weights split between the two
+    /// points, and the split depends on λ.
+    fn state() -> anyhow::Result<FitState<ODE>> {
+        let error_models = AssayErrorModels::new().add(
+            "cp",
+            AssayErrorModel::additive(ErrorPoly::new(0.0, 0.5, 0.0, 0.0), 2.0),
+        )?;
+        let points = [[0.35, 50.0], [0.6, 120.0]];
+        let matrix = faer::Mat::from_fn(2, 2, |i, j| points[i][j]);
+        let prior = Theta::from_parts(matrix, parameters())?;
+
+        let mut state = FitState::from_parts(equation(), population(), error_models, prior);
+        let theta = state.solution().theta().clone();
+        let psi = state.compute_psi(&theta, false)?;
+        state.set_solution(Solution::optimal(theta, psi)?);
+        Ok(state)
+    }
+
+    #[test]
+    fn adopted_error_model_comes_with_matching_weights() -> anyhow::Result<()> {
+        let mut state = state()?;
+        let before: Vec<f64> = state.solution().weights().iter().collect();
+        let mut optimizer = ErrorModelOptimizer::new(ErrorOptimConfig::new(), state.error_models());
+
+        optimizer.optimize(&mut state)?;
+
+        let lambda = state.error_models().factor("cp")?;
+        assert!(
+            lambda < 2.0,
+            "the optimizer should adopt a smaller λ, got {lambda}"
+        );
+
+        // Re-solve from scratch under the adopted error model: the state must hold the optimal
+        // weights for its Ψ, and the log-likelihood those weights give.
+        let solution = state.solution();
+        let theta = solution.theta().clone();
+        let psi = state.compute_psi(&theta, false)?;
+        let expected = Solution::optimal(theta.clone(), psi.clone())?;
+
+        // The new error model moves the optimal weights, so weights carried over from before
+        // it would fail the checks below.
+        let moved = before
+            .iter()
+            .zip(expected.weights().iter())
+            .any(|(old, new)| (old - new).abs() > 1e-2);
+        assert!(moved, "the optimal weights should depend on λ");
+
+        assert_eq!(solution.weights().len(), expected.weights().len());
+        for (actual, expected) in solution.weights().iter().zip(expected.weights().iter()) {
+            assert_relative_eq!(actual, expected, epsilon = 1e-8);
+        }
+        assert_relative_eq!(
+            solution.log_likelihood(),
+            expected.log_likelihood(),
+            epsilon = 1e-8
+        );
+        let with_its_weights = Solution::with_weights(theta, psi, solution.weights().clone());
+        assert_relative_eq!(
+            solution.log_likelihood(),
+            with_its_weights.log_likelihood(),
+            epsilon = 1e-6
+        );
+        Ok(())
     }
 }

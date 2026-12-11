@@ -9,9 +9,8 @@ use crate::estimation::nonparametric::{ipm::burke, Psi, Theta, Weights};
 /// Once evaluated, the four parts always describe the same fit. A `Solution` is built either by
 /// solving for the optimal weights ([`optimal`](Self::optimal)) or by computing the
 /// log-likelihood of given weights ([`with_weights`](Self::with_weights)), and the fit only ever
-/// replaces it as a whole. There are two exceptions: the [`unsolved`](Self::unsolved) starting
-/// point, which has the prior support points but no Ψ or weights yet, and the deliberate
-/// [`with_stale_weights`](Self::with_stale_weights).
+/// replaces it as a whole. The one exception is the [`unsolved`](Self::unsolved) starting point,
+/// which has the prior support points but no Ψ or weights yet.
 #[derive(Debug, Clone)]
 pub(crate) struct Solution {
     theta: Theta,
@@ -54,15 +53,6 @@ impl Solution {
             weights,
             log_likelihood,
         }
-    }
-
-    /// Replace the weights, keeping this solution's Ψ and log-likelihood.
-    ///
-    /// This breaks the invariant on purpose: the error-model optimization has always adopted a
-    /// better Ψ while keeping the weights from before it. Whether the weights should follow is
-    /// an open question (LAPKB/PMcore#334); dropping this call is all it takes to change that.
-    pub(crate) fn with_stale_weights(self, weights: Weights) -> Self {
-        Self { weights, ..self }
     }
 
     pub(crate) fn theta(&self) -> &Theta {
