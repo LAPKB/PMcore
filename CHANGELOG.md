@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.30.1](https://github.com/LAPKB/PMcore/compare/v0.30.0...v0.30.1) - 2026-12-11
+
+### Fixed
+
+- *(npag)* restore Psi row scales in the pyl convergence check ([#340](https://github.com/LAPKB/PMcore/pull/340))
+
 ## [0.30.0](https://github.com/LAPKB/PMcore/compare/v0.29.0...v0.30.0) - 2026-12-10
 
 ### Added
