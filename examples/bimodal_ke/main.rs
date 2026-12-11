@@ -8,12 +8,12 @@ fn main() -> Result<()> {
         name: "bimodal_ke",
         params: [ke, v],
         states: [central],
-        outputs: [1],
+        outputs: [cp],
         diffeq: |x, _t, dx| {
-            dx[central] = infusion[1] - ke * x[central];
+            dx[central] = infusion[iv] - ke * x[central];
         },
         out: |x, _t, y| {
-            y[1] = x[central] / v;
+            y[cp] = x[central] / v;
         },
     }
     .with_solver(OdeSolver::ExplicitRk(ExplicitRkTableau::Tsit45));
@@ -27,7 +27,7 @@ fn main() -> Result<()> {
     let prior = Theta::sobol_default(&parameters)?;
 
     let error_models = AssayErrorModels::new().add(
-        "1",
+        "cp",
         AssayErrorModel::additive(ErrorPoly::new(0.0, 0.5, 0.0, 0.0), 0.0),
     )?;
 

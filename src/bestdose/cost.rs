@@ -238,12 +238,12 @@ pub(crate) fn evaluate<E: Equation>(
         })
         .collect();
 
-    let obs_outeqs: Vec<usize> = target_subject
+    let obs_outeqs: Vec<OutputLabel> = target_subject
         .occasions()
         .iter()
         .flat_map(|occ| occ.events())
         .filter_map(|event| match event {
-            Event::Observation(obs) => Some(obs.outeq_index().unwrap_or(0)),
+            Event::Observation(obs) => Some(obs.outeq().clone()),
             _ => None,
         })
         .collect();
@@ -309,34 +309,27 @@ pub(crate) fn evaluate<E: Equation>(
                 }
 
                 // Collect observations with (time, outeq) pairs to preserve original order
-                let obs_time_outeq: Vec<(f64, usize)> = target_subject
+                let obs_time_outeq: Vec<(f64, OutputLabel)> = target_subject
                     .occasions()
                     .iter()
                     .flat_map(|occ| occ.events())
                     .filter_map(|event| match event {
-                        Event::Observation(obs) => Some(
-                            obs.outeq_index()
-                                .map(|outeq| (obs.time(), outeq))
-                                .ok_or_else(|| {
-                                    anyhow::anyhow!(
-                                        "BestDose AUC calculations require numeric observation output labels; got `{}`",
-                                        obs.outeq()
-                                    )
-                                }),
-                        ),
+                        Event::Observation(obs) => Some((obs.time(), obs.outeq().clone())),
                         _ => None,
                     })
-                    .collect::<Result<Vec<_>>>()?;
+                    .collect();
 
-                let mut unique_outeqs: Vec<usize> =
-                    obs_time_outeq.iter().map(|(_, outeq)| *outeq).collect();
+                let mut unique_outeqs: Vec<OutputLabel> = obs_time_outeq
+                    .iter()
+                    .map(|(_, outeq)| outeq.clone())
+                    .collect();
                 unique_outeqs.sort();
                 unique_outeqs.dedup();
 
                 // Add observations at dense times (with dummy values for timing only)
                 for outeq in unique_outeqs.iter() {
                     for &t in &dense_times {
-                        builder = builder.missing_observation(t, *outeq);
+                        builder = builder.missing_observation(t, outeq.as_str());
                     }
                 }
 
@@ -347,46 +340,40 @@ pub(crate) fn evaluate<E: Equation>(
                 let dense_predictions_with_outeq = pred.0.get_predictions();
 
                 // Group predictions by outeq using the Prediction struct
-                let mut outeq_predictions: std::collections::HashMap<usize, Vec<f64>> =
+                let mut outeq_predictions: std::collections::HashMap<OutputLabel, Vec<f64>> =
                     std::collections::HashMap::new();
 
                 for prediction in dense_predictions_with_outeq {
-                    let outeq = prediction.outeq().index().ok_or_else(|| {
-                        anyhow::anyhow!(
-                            "BestDose AUC calculations require numeric prediction output labels; got `{}`",
-                            prediction.outeq()
-                        )
-                    })?;
                     outeq_predictions
-                        .entry(outeq)
+                        .entry(prediction.outeq().clone())
                         .or_default()
                         .push(prediction.prediction());
                 }
 
                 // Calculate AUC for each outeq separately
-                let mut outeq_aucs: std::collections::HashMap<usize, Vec<f64>> =
+                let mut outeq_aucs: std::collections::HashMap<OutputLabel, Vec<f64>> =
                     std::collections::HashMap::new();
 
-                for &outeq in unique_outeqs.iter() {
-                    let outeq_preds = outeq_predictions.get(&outeq).ok_or_else(|| {
+                for outeq in unique_outeqs.iter() {
+                    let outeq_preds = outeq_predictions.get(outeq).ok_or_else(|| {
                         anyhow::anyhow!("Missing predictions for outeq {}", outeq)
                     })?;
 
                     // Get observation times for this outeq only
                     let outeq_obs_times: Vec<f64> = obs_time_outeq
                         .iter()
-                        .filter(|(_, o)| *o == outeq)
+                        .filter(|(_, o)| o == outeq)
                         .map(|(t, _)| *t)
                         .collect();
 
                     // Calculate AUC at observation times for this outeq
                     let aucs = calculate_auc_at_times(&dense_times, outeq_preds, &outeq_obs_times);
-                    outeq_aucs.insert(outeq, aucs);
+                    outeq_aucs.insert(outeq.clone(), aucs);
                 }
 
                 // Build final AUC vector in original observation order
                 let mut result_aucs = Vec::with_capacity(obs_time_outeq.len());
-                let mut outeq_counters: std::collections::HashMap<usize, usize> =
+                let mut outeq_counters: std::collections::HashMap<OutputLabel, usize> =
                     std::collections::HashMap::new();
 
                 for (_, outeq) in obs_time_outeq.iter() {
@@ -394,7 +381,7 @@ pub(crate) fn evaluate<E: Equation>(
                         .get(outeq)
                         .ok_or_else(|| anyhow::anyhow!("Missing AUC for outeq {}", outeq))?;
 
-                    let counter = outeq_counters.entry(*outeq).or_insert(0);
+                    let counter = outeq_counters.entry(outeq.clone()).or_insert(0);
                     if *counter < aucs.len() {
                         result_aucs.push(aucs[*counter]);
                         *counter += 1;
@@ -442,34 +429,27 @@ pub(crate) fn evaluate<E: Equation>(
                 }
 
                 // Collect observations with (time, outeq) pairs to preserve original order
-                let obs_time_outeq: Vec<(f64, usize)> = target_subject
+                let obs_time_outeq: Vec<(f64, OutputLabel)> = target_subject
                     .occasions()
                     .iter()
                     .flat_map(|occ| occ.events())
                     .filter_map(|event| match event {
-                        Event::Observation(obs) => Some(
-                            obs.outeq_index()
-                                .map(|outeq| (obs.time(), outeq))
-                                .ok_or_else(|| {
-                                    anyhow::anyhow!(
-                                        "BestDose AUC calculations require numeric observation output labels; got `{}`",
-                                        obs.outeq()
-                                    )
-                                }),
-                        ),
+                        Event::Observation(obs) => Some((obs.time(), obs.outeq().clone())),
                         _ => None,
                     })
-                    .collect::<Result<Vec<_>>>()?;
+                    .collect();
 
-                let mut unique_outeqs: Vec<usize> =
-                    obs_time_outeq.iter().map(|(_, outeq)| *outeq).collect();
+                let mut unique_outeqs: Vec<OutputLabel> = obs_time_outeq
+                    .iter()
+                    .map(|(_, outeq)| outeq.clone())
+                    .collect();
                 unique_outeqs.sort();
                 unique_outeqs.dedup();
 
                 // Add observations at dense times
                 for outeq in unique_outeqs.iter() {
                     for &t in &dense_times {
-                        builder = builder.missing_observation(t, *outeq);
+                        builder = builder.missing_observation(t, outeq.as_str());
                     }
                 }
 
@@ -480,35 +460,29 @@ pub(crate) fn evaluate<E: Equation>(
                 let dense_predictions_with_outeq = pred.0.get_predictions();
 
                 // Group predictions by outeq
-                let mut outeq_predictions: std::collections::HashMap<usize, Vec<f64>> =
+                let mut outeq_predictions: std::collections::HashMap<OutputLabel, Vec<f64>> =
                     std::collections::HashMap::new();
 
                 for prediction in dense_predictions_with_outeq {
-                    let outeq = prediction.outeq().index().ok_or_else(|| {
-                        anyhow::anyhow!(
-                            "BestDose AUC calculations require numeric prediction output labels; got `{}`",
-                            prediction.outeq()
-                        )
-                    })?;
                     outeq_predictions
-                        .entry(outeq)
+                        .entry(prediction.outeq().clone())
                         .or_default()
                         .push(prediction.prediction());
                 }
 
                 // Calculate interval AUC for each outeq separately
-                let mut outeq_aucs: std::collections::HashMap<usize, Vec<f64>> =
+                let mut outeq_aucs: std::collections::HashMap<OutputLabel, Vec<f64>> =
                     std::collections::HashMap::new();
 
-                for &outeq in unique_outeqs.iter() {
-                    let outeq_preds = outeq_predictions.get(&outeq).ok_or_else(|| {
+                for outeq in unique_outeqs.iter() {
+                    let outeq_preds = outeq_predictions.get(outeq).ok_or_else(|| {
                         anyhow::anyhow!("Missing predictions for outeq {}", outeq)
                     })?;
 
                     // Get observation times for this outeq only
                     let outeq_obs_times: Vec<f64> = obs_time_outeq
                         .iter()
-                        .filter(|(_, o)| *o == outeq)
+                        .filter(|(_, o)| o == outeq)
                         .map(|(t, _)| *t)
                         .collect();
 
@@ -519,12 +493,12 @@ pub(crate) fn evaluate<E: Equation>(
                         outeq_preds,
                         &outeq_obs_times,
                     );
-                    outeq_aucs.insert(outeq, aucs);
+                    outeq_aucs.insert(outeq.clone(), aucs);
                 }
 
                 // Build final AUC vector in original observation order
                 let mut result_aucs = Vec::with_capacity(obs_time_outeq.len());
-                let mut outeq_counters: std::collections::HashMap<usize, usize> =
+                let mut outeq_counters: std::collections::HashMap<OutputLabel, usize> =
                     std::collections::HashMap::new();
 
                 for (_, outeq) in obs_time_outeq.iter() {
@@ -532,7 +506,7 @@ pub(crate) fn evaluate<E: Equation>(
                         .get(outeq)
                         .ok_or_else(|| anyhow::anyhow!("Missing AUC for outeq {}", outeq))?;
 
-                    let counter = outeq_counters.entry(*outeq).or_insert(0);
+                    let counter = outeq_counters.entry(outeq.clone()).or_insert(0);
                     if *counter < aucs.len() {
                         result_aucs.push(aucs[*counter]);
                         *counter += 1;
@@ -586,9 +560,9 @@ pub(crate) fn evaluate<E: Equation>(
         .zip(obs_outeqs.iter())
         .zip(obs_vec.iter())
         .zip(y_bar.iter())
-        .map(|(((&time, &outeq), &target), &achieved)| Achievement {
+        .map(|(((&time, outeq), &target), &achieved)| Achievement {
             time,
-            outeq,
+            outeq: outeq.clone(),
             target,
             achieved,
         })
@@ -619,6 +593,17 @@ mod tests {
                 y[0] = x[0] / v;
             },
         )
+        .with_nstates(1)
+        .with_ndrugs(1)
+        .with_nout(1)
+        .with_metadata(
+            equation::metadata::new("bestdose_cost_test")
+                .parameters(["ke", "v"])
+                .states(["central"])
+                .outputs(["cp"])
+                .route(equation::Route::bolus("iv").to_state("central")),
+        )
+        .expect("metadata attachment should validate")
     }
 
     fn single_point_theta() -> Theta {
@@ -646,10 +631,10 @@ mod tests {
     fn dose_count_mismatch_is_rejected() {
         // Two optimizable doses, so a single candidate dose must be rejected.
         let target = Subject::builder("test_patient")
-            .bolus(0.0, 0.0, 0)
-            .bolus(6.0, 0.0, 0)
-            .observation(2.0, 5.0, 0)
-            .observation(8.0, 3.0, 0)
+            .bolus(0.0, 0.0, "iv")
+            .bolus(6.0, 0.0, "iv")
+            .observation(2.0, 5.0, "cp")
+            .observation(8.0, 3.0, "cp")
             .build();
         let problem = problem_with(target);
 
@@ -663,7 +648,9 @@ mod tests {
 
     #[test]
     fn empty_observations_are_rejected() {
-        let target = Subject::builder("test_patient").bolus(0.0, 0.0, 0).build();
+        let target = Subject::builder("test_patient")
+            .bolus(0.0, 0.0, "iv")
+            .build();
         let problem = problem_with(target);
 
         let result = calculate_cost(&problem, &[100.0]);

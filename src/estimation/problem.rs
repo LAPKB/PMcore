@@ -1,8 +1,5 @@
 use anyhow::{anyhow, Result};
-use pharmsol::{
-    AssayErrorModel, AssayErrorModels, Data, Equation, Event, ResidualErrorModel,
-    ResidualErrorModels,
-};
+use pharmsol::{AssayErrorModels, Data, Equation, Event, ResidualErrorModel, ResidualErrorModels};
 use std::collections::{BTreeSet, HashSet};
 
 use crate::estimation::nonparametric::Theta;
@@ -139,12 +136,9 @@ impl<E: Equation + EquationMetadataSource> ParametricBuilder<E> {
 
         let mut all_errors = ResidualErrorModels::new();
         for (name, error_model) in self.error_models {
-            let outeq = self
-                .model
-                .output_index(&name)
-                .ok_or_else(|| anyhow!("unknown equation output label: {name}"))?;
-
-            all_errors = all_errors.add(outeq, error_model);
+            // Residual error models are keyed by output label, matching the
+            // labels carried by observations and predictions.
+            all_errors = all_errors.add(name, error_model);
         }
 
         Ok(EstimationProblem {
@@ -259,30 +253,30 @@ fn validate_nonparametric_error_models<E: Equation + EquationMetadataSource>(
     data: &Data,
     error_models: &AssayErrorModels,
 ) -> Result<()> {
-    // Validate that every declared error-model label names a model output.
+    // Every error model must be keyed by one of the model's declared outputs.
     model
         .equation
         .validate_error_models(error_models)
         .map_err(|e| anyhow!("invalid assay error model output(s): {e}"))?;
 
-    // Collect the set of model output indices that are actually observed in the
-    // data, resolving each observation's output label the same way the simulator
-    // does (exact name match).
-    let mut observed_outputs: BTreeSet<usize> = BTreeSet::new();
+    // Collect the output labels that appear in the data, resolving each one the
+    // same way the simulator does (exact output name).
+    let mut observed_outputs: BTreeSet<String> = BTreeSet::new();
     let mut unresolved_labels: BTreeSet<String> = BTreeSet::new();
+    let mut fitted_observations = 0usize;
     for subject in data.subjects() {
         for occasion in subject.occasions() {
             for event in occasion.events() {
                 if let Event::Observation(obs) = event {
                     let label = obs.outeq().to_string();
-                    match model.output_index(&label) {
-                        Some(outeq) => {
-                            observed_outputs.insert(outeq);
-                        }
-                        None => {
-                            unresolved_labels.insert(label);
-                        }
+                    if model.output_index(&label).is_none() {
+                        unresolved_labels.insert(label);
+                        continue;
                     }
+                    if obs.value().is_some() && error_models.is_fitted(&label) {
+                        fitted_observations += 1;
+                    }
+                    observed_outputs.insert(label);
                 }
             }
         }
@@ -296,28 +290,38 @@ fn validate_nonparametric_error_models<E: Equation + EquationMetadataSource>(
         );
     }
 
-    if observed_outputs.is_empty() {
-        anyhow::bail!("the data contains no observations to fit");
+    // Every observed output needs an entry. An output marked
+    // `AssayErrorModel::None` is predicted but not fitted; an output with no
+    // entry at all is an error, so a misspelled label cannot silently drop out
+    // of the fit.
+    let unmodeled: Vec<&str> = observed_outputs
+        .iter()
+        .filter(|label| !error_models.contains(label.as_str()))
+        .map(String::as_str)
+        .collect();
+    if !unmodeled.is_empty() {
+        anyhow::bail!(
+            "no assay error model for observed output(s) {}; add one, or mark the output `AssayErrorModel::None` to predict it without fitting it",
+            unmodeled.join(", ")
+        );
     }
 
-    // Every observed output must have a (non-`None`) assay error model.
-    for &outeq in &observed_outputs {
-        let has_model = error_models.iter().any(|(label, error_model)| {
-            model.output_index(label.as_str()) == Some(outeq)
-                && *error_model != AssayErrorModel::None
-        });
+    if fitted_observations == 0 {
+        anyhow::bail!(
+            "the data contains no observations of an output with an assay error model, so there is nothing to fit"
+        );
+    }
 
-        if !has_model {
-            let label = model
-                .output_name(outeq)
-                .map(|name| name.to_string())
-                .unwrap_or_else(|| outeq.to_string());
-            anyhow::bail!(
-                "no assay error model defined for output '{}' (index {}), which is observed in the data",
-                label,
-                outeq
-            );
-        }
+    let unfitted: Vec<&str> = observed_outputs
+        .iter()
+        .filter(|label| !error_models.is_fitted(label.as_str()))
+        .map(String::as_str)
+        .collect();
+    if !unfitted.is_empty() {
+        tracing::info!(
+            "output(s) marked `AssayErrorModel::None` are predicted but not fitted: {}",
+            unfitted.join(", ")
+        );
     }
 
     Ok(())

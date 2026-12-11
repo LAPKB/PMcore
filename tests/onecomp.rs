@@ -5,8 +5,8 @@ fn one_compartment_metadata() -> pharmsol::equation::ModelMetadata {
     equation::metadata::new("one_compartment")
         .parameters(["ke", "v"])
         .states(["central"])
-        .outputs(["0"])
-        .route(equation::Route::bolus("0").to_state("central"))
+        .outputs(["cp"])
+        .route(equation::Route::bolus("iv").to_state("central"))
 }
 
 #[test]
@@ -40,11 +40,11 @@ fn test_one_compartment_npag() -> Result<()> {
         let ke = spp.0;
         let v = spp.1;
         let subject = Subject::builder(index.to_string())
-            .bolus(0.0, 100.0, 0)
-            .observation(1.0, (dose * f64::exp(-ke * 1.0)) / v, 0)
-            .observation(2.0, (dose * f64::exp(-ke * 2.0)) / v, 0)
-            .observation(4.0, (dose * f64::exp(-ke * 4.0)) / v, 0)
-            .observation(8.0, (dose * f64::exp(-ke * 8.0)) / v, 0)
+            .bolus(0.0, 100.0, "iv")
+            .observation(1.0, (dose * f64::exp(-ke * 1.0)) / v, "cp")
+            .observation(2.0, (dose * f64::exp(-ke * 2.0)) / v, "cp")
+            .observation(4.0, (dose * f64::exp(-ke * 4.0)) / v, "cp")
+            .observation(8.0, (dose * f64::exp(-ke * 8.0)) / v, "cp")
             .build();
 
         subjects.push(subject);
@@ -58,7 +58,7 @@ fn test_one_compartment_npag() -> Result<()> {
 
     let prior = Theta::sobol(&parameters, 100)?;
     let error_models = AssayErrorModels::new().add(
-        "0",
+        "cp",
         AssayErrorModel::additive(ErrorPoly::new(0.0, 0.10, 0.0, 0.0), 2.0),
     )?;
     let result = EstimationProblem::nonparametric(eq, data, prior, error_models)?
@@ -107,11 +107,11 @@ fn test_one_compartment_npod() -> Result<()> {
         let ke = spp.0;
         let v = spp.1;
         let subject = Subject::builder(index.to_string())
-            .bolus(0.0, 100.0, 0)
-            .observation(1.0, (dose * f64::exp(-ke * 1.0)) / v, 0)
-            .observation(2.0, (dose * f64::exp(-ke * 2.0)) / v, 0)
-            .observation(4.0, (dose * f64::exp(-ke * 4.0)) / v, 0)
-            .observation(8.0, (dose * f64::exp(-ke * 8.0)) / v, 0)
+            .bolus(0.0, 100.0, "iv")
+            .observation(1.0, (dose * f64::exp(-ke * 1.0)) / v, "cp")
+            .observation(2.0, (dose * f64::exp(-ke * 2.0)) / v, "cp")
+            .observation(4.0, (dose * f64::exp(-ke * 4.0)) / v, "cp")
+            .observation(8.0, (dose * f64::exp(-ke * 8.0)) / v, "cp")
             .build();
 
         subjects.push(subject);
@@ -124,15 +124,23 @@ fn test_one_compartment_npod() -> Result<()> {
         .add("v", 1.0, 20.0);
     let prior = Theta::sobol_default(&parameters)?;
     let error_models = AssayErrorModels::new().add(
-        "0",
+        "cp",
         AssayErrorModel::additive(ErrorPoly::new(0.0, 0.10, 0.0, 0.0), 2.0),
     )?;
     let result = EstimationProblem::nonparametric(eq, data, prior, error_models)?
         .fit_with(NpodConfig::new())?;
 
     // Check the results
-    assert_eq!(result.cycles(), 11);
+    assert_eq!(result.cycles(), 6);
     assert!(result.objf() - 565.7749 < 0.01);
+
+    // Support points stay inside the parameter box
+    let theta = result.theta().matrix();
+    for (j, (lower, upper)) in parameters.finite_ranges().into_iter().enumerate() {
+        for i in 0..theta.nrows() {
+            assert!((lower..=upper).contains(&theta[(i, j)]));
+        }
+    }
 
     Ok(())
 }
@@ -168,11 +176,11 @@ fn test_one_compartment_postprob() -> Result<()> {
         let ke = spp.0;
         let v = spp.1;
         let subject = Subject::builder(index.to_string())
-            .bolus(0.0, 100.0, 0)
-            .observation(1.0, (dose * f64::exp(-ke * 1.0)) / v, 0)
-            .observation(2.0, (dose * f64::exp(-ke * 2.0)) / v, 0)
-            .observation(4.0, (dose * f64::exp(-ke * 4.0)) / v, 0)
-            .observation(8.0, (dose * f64::exp(-ke * 8.0)) / v, 0)
+            .bolus(0.0, 100.0, "iv")
+            .observation(1.0, (dose * f64::exp(-ke * 1.0)) / v, "cp")
+            .observation(2.0, (dose * f64::exp(-ke * 2.0)) / v, "cp")
+            .observation(4.0, (dose * f64::exp(-ke * 4.0)) / v, "cp")
+            .observation(8.0, (dose * f64::exp(-ke * 8.0)) / v, "cp")
             .build();
 
         subjects.push(subject);
@@ -188,7 +196,7 @@ fn test_one_compartment_postprob() -> Result<()> {
     let theta = Theta::sobol(&parameters, 100)?;
 
     let error_models = AssayErrorModels::new().add(
-        "0",
+        "cp",
         AssayErrorModel::additive(ErrorPoly::new(0.0, 0.10, 0.0, 0.0), 2.0),
     )?;
     let result = EstimationProblem::nonparametric(eq, data, theta.clone(), error_models)?

@@ -5,10 +5,10 @@ fn main() -> Result<()> {
         name: "new_iov",
         params: [ke0, ske],
         states: [central, ke_latent],
-        outputs: [1],
+        outputs: [cp],
         particles: 11,
         routes: [
-            bolus(1) -> central,
+            bolus(iv) -> central,
         ],
         drift: |x, _t, dx| {
             dx[ke_latent] = -x[ke_latent] + ke0;
@@ -21,7 +21,7 @@ fn main() -> Result<()> {
             x[ke_latent] = ke0;
         },
         out: |x, _t, y| {
-            y[1] = x[central] / 50.0;
+            y[cp] = x[central] / 50.0;
         },
     };
 
@@ -31,7 +31,7 @@ fn main() -> Result<()> {
         .add("ske", 0.0001, 0.2);
     let prior = Theta::sobol_default(&parameters)?;
     let error_models = AssayErrorModels::new().add(
-        "1",
+        "cp",
         AssayErrorModel::additive(ErrorPoly::new(-0.00119, 0.44379, -0.45864, 0.16537), 0.0),
     )?;
     EstimationProblem::nonparametric(sde, data, prior, error_models)?.fit_with(NpagConfig::new())?;

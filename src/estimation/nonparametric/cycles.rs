@@ -2,7 +2,7 @@ use std::{fs::File, path::Path};
 
 use anyhow::Result;
 use csv::WriterBuilder;
-use pharmsol::{AssayErrorModel, AssayErrorModels, OutputLabel};
+use pharmsol::{AssayErrorModel, AssayErrorModels};
 use serde::Serialize;
 
 use crate::{
@@ -117,7 +117,7 @@ impl CycleLog {
         writer.write_field("nspp")?;
         if let Some(first_cycle) = self.cycles.first() {
             first_cycle.error_models.iter().try_for_each(
-                |(outeq, errmod): (&OutputLabel, &AssayErrorModel)| -> Result<(), csv::Error> {
+                |(outeq, errmod)| -> Result<(), csv::Error> {
                     match errmod {
                         AssayErrorModel::Additive { .. } => {
                             writer.write_field(format!("gamlam.{}", outeq))?;
@@ -155,8 +155,10 @@ impl CycleLog {
                 .write_field(format!("{}", cycle.theta.nspp()))
                 .unwrap();
 
-            cycle.error_models.iter().try_for_each(
-                |(_, errmod): (&OutputLabel, &AssayErrorModel)| -> Result<()> {
+            cycle
+                .error_models
+                .iter()
+                .try_for_each(|(_, errmod)| -> Result<()> {
                     match errmod {
                         AssayErrorModel::Additive { lambda: _, poly: _ } => {
                             writer.write_field(format!("{:.5}", errmod.factor()?))?;
@@ -167,8 +169,7 @@ impl CycleLog {
                         AssayErrorModel::None => {}
                     }
                     Ok(())
-                },
-            )?;
+                })?;
 
             for param in cycle.theta.matrix().col_iter() {
                 let param_values: Vec<f64> = param.iter().cloned().collect();

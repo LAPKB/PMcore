@@ -1,6 +1,6 @@
 [package]
 name = "pmcore"
-version = "0.29.0"
+version = "0.30.0"
 edition = "2021"
 authors = [
     "Julián D. Otálvaro <juliandavid347@gmail.com>",
@@ -28,7 +28,7 @@ tracing-subscriber = { version = "0.3.19", features = [
     "time",
 ] }
 faer = "0.24.0"
-pharmsol = { git = "https://github.com/LAPKB/pharmsol.git", branch = "fix/ode-newton-budget" }
+pharmsol = "0.31.0"
 anyhow = "1.0.100"
 rayon = "1.10.0"
 rand = "0.10.1"
@@ -47,7 +47,7 @@ opt-level = 3
 inherits = "release"
 
 [dev-dependencies]
-approx = "0.5.1"
+approx = "0.7.0"
 criterion = { version = "0.8" }
 faer = "0.24.0"
 
