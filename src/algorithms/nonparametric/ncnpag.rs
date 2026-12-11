@@ -258,6 +258,7 @@ mod tests {
             assert_eq!(result.cycles(), 1);
             assert_eq!(result.cycle_log().cycles().len(), 1);
             assert_eq!(result.cycle_log().cycles()[0].objf(), result.objf());
+            assert_eq!(result.cycle_log().cycles()[0].delta_objf(), None);
         }
         Ok(())
     }

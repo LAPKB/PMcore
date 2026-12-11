@@ -11,6 +11,7 @@ use crate::estimation::nonparametric::{adaptative_grid, Theta};
 pub struct NpagConfig {
     pub eps: f64,
     pub min_eps: f64,
+    /// The objective stalls once the log-likelihood changes by at most this much in a cycle.
     pub objective_tolerance: f64,
     pub pyl_tolerance: f64,
     pub prune_threshold: f64,
@@ -129,7 +130,7 @@ impl Npag {
         tracing::debug!("EPS = {:.4}", self.eps);
 
         let stalled = state
-            .objective_change()
+            .log_likelihood_change()
             .is_some_and(|change| change <= self.config.objective_tolerance);
         if !stalled || self.eps <= self.config.min_eps {
             return false;
@@ -183,7 +184,7 @@ impl<E: Equation> Runner<E> for Npag {
 
 #[cfg(test)]
 mod tests {
-    use crate::algorithms::nonparametric::testing::problem;
+    use crate::algorithms::nonparametric::testing::{self, problem};
     use crate::algorithms::{Status, StopReason};
     use crate::prelude::*;
 
@@ -204,6 +205,37 @@ mod tests {
             assert_eq!(controller.objf(), -2.0 * controller.log_likelihood());
         }
         assert_eq!(controller.cycle(), 3);
+        Ok(())
+    }
+
+    /// `delta_objf` is empty in the first cycle and afterwards measures the change in `objf`
+    /// (-2LL), not in log-likelihood.
+    #[test]
+    fn delta_objf_is_the_change_in_objf_and_empty_in_the_first_cycle() -> anyhow::Result<()> {
+        // A sparse prior on a population leaves the later cycles room to improve the objective.
+        let problem = EstimationProblem::nonparametric(
+            testing::equation(),
+            testing::population(),
+            Theta::sobol(&testing::parameters(), 3)?,
+            testing::error_models(),
+        )?;
+        let result = problem.fit_with(NpagConfig::new().progress(false).max_cycles(4))?;
+        let cycles = result.cycle_log().cycles();
+        assert_eq!(cycles.len(), 4);
+
+        assert_eq!(cycles[0].delta_objf(), None);
+        let mut changed = false;
+        for pair in cycles.windows(2) {
+            let expected = (pair[1].objf() - pair[0].objf()).abs();
+            let delta = pair[1].delta_objf().expect("set after the first cycle");
+            approx::assert_relative_eq!(delta, expected, epsilon = 1e-9, max_relative = 1e-12);
+            changed |= delta > 1e-3;
+        }
+        assert!(changed, "the objective should change after the first cycle");
+
+        let json = serde_json::to_value(result.cycle_log())?;
+        assert!(json["cycles"][0]["delta_objf"].is_null());
+        assert!(json["cycles"][1]["delta_objf"].is_f64());
         Ok(())
     }
 

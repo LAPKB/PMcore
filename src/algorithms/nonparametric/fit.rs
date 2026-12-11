@@ -151,7 +151,10 @@ impl<E: Equation> FitState<E> {
     }
 
     /// Absolute change in log-likelihood since the previous cycle (`None` in the first cycle).
-    pub(crate) fn objective_change(&self) -> Option<f64> {
+    ///
+    /// The convergence tolerances compare against this. The cycle log reports the same change
+    /// in objective-function units (-2 × log-likelihood), twice this value.
+    pub(crate) fn log_likelihood_change(&self) -> Option<f64> {
         self.previous_log_likelihood
             .map(|previous| (previous - self.solution.log_likelihood()).abs())
     }
@@ -252,7 +255,8 @@ impl<E: Equation> FitState<E> {
 
     /// Append the current cycle to the cycle log.
     fn record_cycle(&mut self) {
-        let delta = self.objective_change().unwrap_or(f64::INFINITY);
+        // The objective function is -2 × log-likelihood, so it changes by twice as much.
+        let delta_objf = self.log_likelihood_change().map(|change| 2.0 * change);
         let theta = self.solution.theta();
         self.cycle_log.push(NPCycle::new(
             self.cycle,
@@ -261,7 +265,7 @@ impl<E: Equation> FitState<E> {
             theta.clone(),
             self.solution.weights().clone(),
             theta.nspp(),
-            delta,
+            delta_objf,
             self.status.clone(),
         ));
         self.previous_log_likelihood = Some(self.solution.log_likelihood());
