@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use super::error_optim::{ErrorModelOptimizer, ErrorOptimConfig};
 use super::fit::{CycleOutcome, FitState, Runner};
-use crate::estimation::nonparametric::{adaptative_grid, Theta};
+use crate::estimation::nonparametric::{adaptative_grid, Psi, Theta, Weights};
 
 /// Configuration options for the Non-Parametric Adaptive Grid (NPAG) algorithm.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -124,8 +124,9 @@ impl Npag {
     /// Whether the fit has converged.
     ///
     /// Every time the objective stalls, the grid is refined by halving `eps`. Once `eps`
-    /// reaches `min_eps`, the fit has converged if `Σ ln(Ψ·w)` matches its value at the
-    /// previous such point; otherwise `eps` is reset to start another round of refinement.
+    /// reaches `min_eps`, the fit has converged if `Σ ln(Ψ·w)` ([`pyl_objective`]) matches its
+    /// value at the previous such point; otherwise `eps` is reset to start another round of
+    /// refinement.
     fn converged<E: Equation>(&mut self, state: &FitState<E>) -> bool {
         tracing::debug!("EPS = {:.4}", self.eps);
 
@@ -142,8 +143,7 @@ impl Npag {
         }
 
         let solution = state.solution();
-        let pyl = solution.psi().matrix() * solution.weights().weights();
-        let objective: f64 = pyl.iter().map(|x| x.ln()).sum();
+        let objective = pyl_objective(solution.psi(), solution.weights());
         if (objective - self.last_fine_objective).abs() <= self.config.pyl_tolerance {
             return true;
         }
@@ -182,8 +182,19 @@ impl<E: Equation> Runner<E> for Npag {
     }
 }
 
+/// Σ ln(Ψ·w) on the original likelihood scale.
+///
+/// [Psi] stores each subject's likelihoods divided by that row's maximum, and
+/// those row scales change whenever the support points change. Adding
+/// [Psi::log_scale] back keeps the value comparable across cycles.
+fn pyl_objective(psi: &Psi, w: &Weights) -> f64 {
+    let pyl = psi.matrix() * w.weights();
+    pyl.iter().map(|x| x.ln()).sum::<f64>() + psi.log_scale()
+}
+
 #[cfg(test)]
 mod tests {
+    use super::{pyl_objective, Psi, Weights};
     use crate::algorithms::nonparametric::testing::{self, problem};
     use crate::algorithms::{Status, StopReason};
     use crate::prelude::*;
@@ -192,6 +203,43 @@ mod tests {
     fn npag_runs_without_error() -> anyhow::Result<()> {
         problem()?.fit_with(NpagConfig::new().progress(false))?;
         Ok(())
+    }
+
+    #[test]
+    fn pyl_objective_is_invariant_to_row_scaling() {
+        let log_likelihoods =
+            ndarray::Array2::from_shape_vec((2, 3), vec![-1.0, -2.5, -0.5, -3.0, -1.0, -4.0])
+                .unwrap();
+        let w = Weights::from_vec(vec![0.2, 0.3, 0.5]);
+
+        // Unscaled likelihoods: log_scale() is zero.
+        let unscaled = Psi::from(&log_likelihoods.mapv(f64::exp));
+        // Same likelihoods, each row divided by its maximum.
+        let scaled = Psi::from_log_likelihoods(log_likelihoods.clone()).unwrap();
+        assert_ne!(scaled.log_scale(), 0.0);
+
+        let expected: f64 = log_likelihoods
+            .rows()
+            .into_iter()
+            .map(|row| {
+                row.iter()
+                    .zip([0.2, 0.3, 0.5])
+                    .map(|(l, w)| l.exp() * w)
+                    .sum::<f64>()
+                    .ln()
+            })
+            .sum();
+
+        assert!((pyl_objective(&unscaled, &w) - expected).abs() < 1e-12);
+        assert!((pyl_objective(&scaled, &w) - expected).abs() < 1e-12);
+
+        // Shifting a subject's log-likelihoods by a constant leaves the stored
+        // matrix unchanged, but the objective must move by exactly that constant.
+        let mut shifted_ll = log_likelihoods.clone();
+        shifted_ll.row_mut(0).mapv_inplace(|l| l - 1000.0);
+        let shifted = Psi::from_log_likelihoods(shifted_ll).unwrap();
+        assert_eq!(shifted.matrix(), scaled.matrix());
+        assert!((pyl_objective(&shifted, &w) - (expected - 1000.0)).abs() < 1e-9);
     }
 
     #[test]
