@@ -62,12 +62,14 @@ impl Psi {
         })
     }
 
+    /// The number of support points: the columns of the matrix.
     pub fn nspp(&self) -> usize {
-        self.matrix.nrows()
+        self.matrix.ncols()
     }
 
+    /// The number of subjects: the rows of the matrix.
     pub fn nsub(&self) -> usize {
-        self.matrix.ncols()
+        self.matrix.nrows()
     }
 
     pub fn to_ndarray(&self) -> Array2<f64> {
@@ -383,8 +385,8 @@ mod tests {
 
         let psi = Psi::from(array.clone());
 
-        assert_eq!(psi.nspp(), 2);
-        assert_eq!(psi.nsub(), 3);
+        assert_eq!(psi.nsub(), 2);
+        assert_eq!(psi.nspp(), 3);
 
         let m = psi.matrix();
         for i in 0..2 {
@@ -401,8 +403,8 @@ mod tests {
 
         let psi = Psi::from(&array);
 
-        assert_eq!(psi.nspp(), 3);
-        assert_eq!(psi.nsub(), 2);
+        assert_eq!(psi.nsub(), 3);
+        assert_eq!(psi.nspp(), 2);
 
         let m = psi.matrix();
         for i in 0..3 {
@@ -413,30 +415,30 @@ mod tests {
     }
 
     #[test]
-    fn test_nspp() {
+    fn test_nsub() {
         let array =
             Array2::from_shape_vec((4, 2), vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0]).unwrap();
         let psi = Psi::from(array);
 
-        assert_eq!(psi.nspp(), 4);
+        assert_eq!(psi.nsub(), 4);
     }
 
     #[test]
-    fn test_nspp_empty() {
+    fn test_nsub_empty() {
         let psi = Psi::new();
-        assert_eq!(psi.nspp(), 0);
+        assert_eq!(psi.nsub(), 0);
     }
 
     #[test]
-    fn test_nspp_single_row() {
+    fn test_nsub_single_row() {
         let array = Array2::from_shape_vec((1, 3), vec![1.0, 2.0, 3.0]).unwrap();
         let psi = Psi::from(array);
 
-        assert_eq!(psi.nspp(), 1);
+        assert_eq!(psi.nsub(), 1);
     }
 
     #[test]
-    fn test_nsub() {
+    fn test_nspp() {
         let array = Array2::from_shape_vec(
             (2, 5),
             vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0],
@@ -444,12 +446,12 @@ mod tests {
         .unwrap();
         let psi = Psi::from(array);
 
-        assert_eq!(psi.nsub(), 5);
+        assert_eq!(psi.nspp(), 5);
     }
 
     #[test]
-    fn test_nsub_empty() {
+    fn test_nspp_empty() {
         let psi = Psi::new();
-        assert_eq!(psi.nsub(), 0);
+        assert_eq!(psi.nspp(), 0);
     }
 }

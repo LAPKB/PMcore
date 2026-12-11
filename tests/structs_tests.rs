@@ -7,8 +7,8 @@ use std::io::Cursor;
 #[test]
 fn test_psi_creation() {
     let psi = Psi::new();
-    assert_eq!(psi.nspp(), 0);
     assert_eq!(psi.nsub(), 0);
+    assert_eq!(psi.nspp(), 0);
 }
 
 /// Test Psi from Mat
@@ -17,8 +17,8 @@ fn test_psi_from_mat() {
     let mat = Mat::from_fn(3, 4, |i, j| (i * 4 + j) as f64);
     let psi = Psi::from(mat);
 
-    assert_eq!(psi.nspp(), 3);
-    assert_eq!(psi.nsub(), 4);
+    assert_eq!(psi.nsub(), 3);
+    assert_eq!(psi.nspp(), 4);
 }
 
 /// Test Psi CSV serialization and deserialization
@@ -64,8 +64,8 @@ fn test_psi_csv_roundtrip() -> Result<()> {
     let psi_restored = Psi::from(mat_restored);
 
     // Check dimensions
-    assert_eq!(psi_restored.nspp(), 2); // nrows
-    assert_eq!(psi_restored.nsub(), 3); // ncols
+    assert_eq!(psi_restored.nsub(), 2); // nrows
+    assert_eq!(psi_restored.nspp(), 3); // ncols
 
     // Check values
     assert_eq!(*psi_restored.matrix().get(0, 0), 1.0);
