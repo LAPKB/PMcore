@@ -663,3 +663,29 @@ mod tests {
         );
     }
 }
+#[cfg(test)]
+mod prediction_grid_tests {
+    use crate::algorithms::nonparametric::testing::problem;
+    use crate::prelude::*;
+
+    #[test]
+    fn prediction_grid_adds_times_every_idelta_up_to_tad_after_the_last_dose() -> anyhow::Result<()>
+    {
+        let result = problem()?.fit_with(NpagConfig::new().progress(false).max_cycles(3))?;
+        let times = |grid: PredictionGrid| -> anyhow::Result<Vec<f64>> {
+            Ok(result
+                .predictions(grid)?
+                .predictions()
+                .iter()
+                .map(|row| row.time())
+                .collect())
+        };
+
+        // The fixture's subject has a dose at 0 and observations at 1 and 2.
+        assert_eq!(times(PredictionGrid::new())?, [1.0, 2.0]);
+        let grid = times(PredictionGrid::new().idelta(0.5).tad(12.0))?;
+        let expected: Vec<f64> = (0..=24).map(|i| i as f64 * 0.5).collect();
+        assert_eq!(grid, expected);
+        Ok(())
+    }
+}

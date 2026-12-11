@@ -183,71 +183,14 @@ impl<E: Equation> Runner<E> for Npag {
 
 #[cfg(test)]
 mod tests {
+    use crate::algorithms::nonparametric::testing::problem;
     use crate::algorithms::{Status, StopReason};
     use crate::prelude::*;
 
-    use pharmsol::{fa, fetch_params, lag, Subject, SubjectBuilderExt};
-
-    fn simple_equation() -> pharmsol::equation::ODE {
-        pharmsol::equation::ODE::new(
-            |x, p, _t, dx, b, _rateiv, _cov| {
-                fetch_params!(p, ke);
-                dx[0] = -ke * x[0] + b[0];
-            },
-            |_p, _t, _cov| lag! {},
-            |_p, _t, _cov| fa! {},
-            |_p, _t, _cov, _x| {},
-            |x, p, _t, _cov, y| {
-                fetch_params!(p, v);
-                y[0] = x[0] / v;
-            },
-        )
-        .with_nstates(1)
-        .with_ndrugs(1)
-        .with_nout(1)
-        .with_metadata(
-            pharmsol::equation::metadata::new("npag_settings_test")
-                .parameters(["ke", "v"])
-                .states(["central"])
-                .outputs(["cp"])
-                .route(pharmsol::equation::Route::bolus("iv").to_state("central")),
-        )
-        .expect("metadata attachment should validate")
-    }
-
-    fn simple_data() -> Data {
-        let subject = Subject::builder("1")
-            .bolus(0.0, 100.0, "iv")
-            .observation(1.0, 10.0, "cp")
-            .observation(2.0, 8.0, "cp")
-            .build();
-
-        Data::new(vec![subject])
-    }
-
     #[test]
-    fn npag_runs_without_error() {
-        let parameters = ParameterSpace::bounded()
-            .add("ke", 0.001, 3.0)
-            .add("v", 25.0, 250.0);
-        let prior = Theta::sobol_default(&parameters).expect("Failed to build prior");
-        let error_models = AssayErrorModels::new()
-            .add(
-                "cp",
-                AssayErrorModel::additive(ErrorPoly::new(0.0, 0.5, 0.0, 0.0), 0.0),
-            )
-            .expect("Failed to build error models");
-        let problem =
-            EstimationProblem::nonparametric(simple_equation(), simple_data(), prior, error_models)
-                .expect("Failed to build problem");
-
-        let result = problem.fit_with(NpagConfig::new());
-
-        assert!(
-            result.is_ok(),
-            "NPAG algorithm should run without error, but got: {:?}",
-            result.err()
-        );
+    fn npag_runs_without_error() -> anyhow::Result<()> {
+        problem()?.fit_with(NpagConfig::new().progress(false))?;
+        Ok(())
     }
 
     #[test]
@@ -262,22 +205,6 @@ mod tests {
         }
         assert_eq!(controller.cycle(), 3);
         Ok(())
-    }
-
-    fn problem() -> anyhow::Result<EstimationProblem<pharmsol::equation::ODE, NonParametric>> {
-        let parameters = ParameterSpace::bounded()
-            .add("ke", 0.001, 3.0)
-            .add("v", 25.0, 250.0);
-        let error_models = AssayErrorModels::new().add(
-            "cp",
-            AssayErrorModel::additive(ErrorPoly::new(0.0, 0.5, 0.0, 0.0), 0.0),
-        )?;
-        EstimationProblem::nonparametric(
-            simple_equation(),
-            simple_data(),
-            Theta::sobol_default(&parameters)?,
-            error_models,
-        )
     }
 
     #[test]

@@ -14,7 +14,7 @@
 //! [`FitController`](super::FitController) are thin wrappers around it.
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use pharmsol::prelude::{
@@ -207,7 +207,7 @@ impl<E: Equation> FitState<E> {
             .filter(|&(_, lam)| lam > max_lambda * prune_threshold)
             .map(|(i, _)| i)
             .collect();
-        retain_support_points(&mut theta, &mut psi, &keep, "Lambda (max/1000)");
+        retain_support_points(&mut theta, &mut psi, &keep, "Lambda pruning");
 
         let (r, perm) = qr::qrd(&psi)?;
         let rank_bound = psi.matrix().ncols().min(psi.matrix().nrows());
@@ -401,7 +401,10 @@ impl<E: Equation> FitState<E> {
             );
             tracing::debug!(
                 "\t\tOuteqs: {:?}",
-                preds.iter().map(|x| x.outeq()).collect::<Vec<_>>()
+                preds
+                    .iter()
+                    .map(|x| x.outeq().as_str())
+                    .collect::<Vec<&str>>()
             );
             tracing::debug!(
                 "\t\tStates: {:?}",
@@ -430,7 +433,8 @@ pub(crate) struct Fit<E: Equation> {
     state: FitState<E>,
     runner: Box<dyn Runner<E>>,
     max_cycles: usize,
-    watch_stop_file: bool,
+    /// The stop file this fit watches, if any.
+    stop_file: Option<PathBuf>,
 }
 
 impl<E: Equation> Fit<E> {
@@ -440,7 +444,7 @@ impl<E: Equation> Fit<E> {
             state,
             runner,
             max_cycles,
-            watch_stop_file: false,
+            stop_file: None,
         }
     }
 
@@ -448,12 +452,18 @@ impl<E: Equation> Fit<E> {
     ///
     /// A stop file left over from an earlier run is removed now, so it can't end this one
     /// before it starts.
-    pub(crate) fn watch_stop_file(mut self) -> Result<Self> {
-        if Path::new(STOP_FILE).exists() {
+    pub(crate) fn watch_stop_file(self) -> Result<Self> {
+        self.watch_stop_file_at(STOP_FILE)
+    }
+
+    /// Like [`watch_stop_file`](Self::watch_stop_file), but for a stop file at `path`.
+    fn watch_stop_file_at(mut self, path: impl Into<PathBuf>) -> Result<Self> {
+        let path = path.into();
+        if path.exists() {
             tracing::info!("Removing existing stop file prior to run");
-            fs::remove_file(STOP_FILE).context("Unable to remove previous stop file")?;
+            fs::remove_file(&path).context("Unable to remove previous stop file")?;
         }
-        self.watch_stop_file = true;
+        self.stop_file = Some(path);
         Ok(self)
     }
 
@@ -492,7 +502,7 @@ impl<E: Equation> Fit<E> {
             tracing::warn!("Maximum number of cycles reached");
             return Some(StopReason::MaxCycles);
         }
-        if self.watch_stop_file && Path::new(STOP_FILE).exists() {
+        if self.stop_file.as_deref().is_some_and(Path::exists) {
             tracing::warn!("Stopfile detected - breaking");
             return Some(StopReason::StopFile);
         }
@@ -517,5 +527,88 @@ impl<E: Equation> Fit<E> {
 
     pub(crate) fn into_result(self) -> Result<NonParametricResult<E>> {
         self.state.into_result()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::algorithms::nonparametric::testing;
+    use crate::algorithms::nonparametric::{
+        NcnpagConfig, NonParametricAlgorithm, NpagConfig, NpmapConfig, NpodConfig,
+    };
+    use pharmsol::equation::ODE;
+
+    /// A runner that never converges and leaves the state alone.
+    struct Idle;
+
+    impl<E: Equation> Runner<E> for Idle {
+        fn step(&mut self, _state: &mut FitState<E>) -> Result<CycleOutcome> {
+            Ok(CycleOutcome::Continue)
+        }
+    }
+
+    fn idle_fit() -> Fit<ODE> {
+        let state = FitState::new(testing::problem().unwrap());
+        Fit::new(state, Box::new(Idle), 10)
+    }
+
+    /// A stop-file path unique to one test, so tests running in parallel can't see each other's.
+    fn stop_file(test: &str) -> PathBuf {
+        let path =
+            std::env::temp_dir().join(format!("pmcore-stop-{}-{}", std::process::id(), test));
+        let _ = fs::remove_file(&path);
+        path
+    }
+
+    #[test]
+    fn a_watched_fit_stops_once_the_stop_file_appears() -> Result<()> {
+        let path = stop_file("appears");
+        let mut fit = idle_fit().watch_stop_file_at(&path)?;
+        assert_eq!(fit.step()?, Status::Continue);
+
+        fs::write(&path, "")?;
+        let status = fit.step();
+        fs::remove_file(&path)?;
+        assert_eq!(status?, Status::Stop(StopReason::StopFile));
+        Ok(())
+    }
+
+    #[test]
+    fn watching_removes_a_stale_stop_file() -> Result<()> {
+        let path = stop_file("stale");
+        fs::write(&path, "")?;
+
+        let mut fit = idle_fit().watch_stop_file_at(&path)?;
+        assert!(!path.exists());
+        assert_eq!(fit.step()?, Status::Continue);
+        Ok(())
+    }
+
+    #[test]
+    fn an_unwatched_fit_ignores_the_stop_file() -> Result<()> {
+        // NCNPAG runs its nested NPAG fits like this.
+        let path = stop_file("unwatched");
+        fs::write(&path, "")?;
+
+        let mut fit = idle_fit();
+        let status = fit.step();
+        let still_there = path.exists();
+        fs::remove_file(&path)?;
+        assert_eq!(status?, Status::Continue);
+        assert!(still_there);
+        Ok(())
+    }
+
+    #[test]
+    fn only_the_iterative_algorithms_watch_the_stop_file() -> Result<()> {
+        let watches = |algorithm: NonParametricAlgorithm| -> Result<bool> {
+            Ok(algorithm.start(testing::problem()?)?.stop_file.is_some())
+        };
+        assert!(watches(NpagConfig::new().into())?);
+        assert!(watches(NpodConfig::new().into())?);
+        assert!(!watches(NpmapConfig::new().into())?);
+        assert!(!watches(NcnpagConfig::new().into())?);
+        Ok(())
     }
 }

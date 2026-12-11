@@ -6,10 +6,12 @@ use crate::estimation::nonparametric::{ipm::burke, Psi, Theta, Weights};
 
 /// Support points with their likelihoods, weights, and the log-likelihood those give.
 ///
-/// The four parts always describe the same fit. A `Solution` is built either by solving for the
-/// optimal weights ([`optimal`](Self::optimal)) or by computing the log-likelihood of given
-/// weights ([`with_weights`](Self::with_weights)), and the fit only ever replaces it as a whole.
-/// The one deliberate exception is [`with_stale_weights`](Self::with_stale_weights).
+/// Once evaluated, the four parts always describe the same fit. A `Solution` is built either by
+/// solving for the optimal weights ([`optimal`](Self::optimal)) or by computing the
+/// log-likelihood of given weights ([`with_weights`](Self::with_weights)), and the fit only ever
+/// replaces it as a whole. There are two exceptions: the [`unsolved`](Self::unsolved) starting
+/// point, which has the prior support points but no Ψ or weights yet, and the deliberate
+/// [`with_stale_weights`](Self::with_stale_weights).
 #[derive(Debug, Clone)]
 pub(crate) struct Solution {
     theta: Theta,

@@ -257,8 +257,9 @@ impl<'de> Deserialize<'de> for Psi {
     }
 }
 
-/// Some subjects have zero probability given the model: their likelihood is zero (or not a
-/// number) at every support point, so no weighting of the support points can explain their data.
+/// Some subjects have zero or non-finite probability given the model: their likelihood is zero
+/// at every support point, or not a number at some support point, so no weighting of the
+/// support points can explain their data.
 ///
 /// Fits return this inside an [`anyhow::Error`]; recover it with
 /// [`downcast_ref`](anyhow::Error::downcast_ref) to see which subjects are affected.

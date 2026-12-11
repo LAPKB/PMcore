@@ -28,7 +28,8 @@
 //! [`fit_controller`](crate::estimation::EstimationProblem::fit_controller) stops after
 //! the current cycle if a file named `stop` appears in the working directory, with
 //! [`StopReason::StopFile`](crate::algorithms::StopReason::StopFile). A `stop` file left over
-//! from an earlier run is removed when the fit starts.
+//! from an earlier run is removed when the fit starts. This applies to the iterative algorithms
+//! (NPAG and NPOD); NPMAP and NCNPAG run a single pass and neither watch nor remove the file.
 
 // Shared error-model factor optimization
 pub mod error_optim;
@@ -36,6 +37,8 @@ pub mod error_optim;
 // The engine every algorithm runs on.
 mod fit;
 mod solution;
+#[cfg(test)]
+pub(crate) mod testing;
 
 // Algorithm implementations
 pub mod ncnpag;
@@ -43,7 +46,7 @@ pub mod npag;
 pub mod npmap;
 pub mod npod;
 
-// Incremental, observable fitting (stepping handle + per-cycle observers).
+// Incremental fitting: step a fit cycle by cycle, or run it until a condition holds.
 pub mod controller;
 
 // Re-export per-algorithm configuration structs
@@ -164,32 +167,38 @@ impl NonParametricAlgorithm {
 
     /// Set up a fit of `problem` with this algorithm, ready to run its first cycle.
     ///
-    /// Both [`fit`](Algorithm::fit) and the stepping
-    /// [`FitController`](crate::algorithms::nonparametric::controller::FitController)
-    /// build on this.
+    /// Both [`fit`](Algorithm::fit) and the stepping [`FitController`] build on this.
     pub(crate) fn start<E: Equation>(
         self,
         problem: EstimationProblem<E, NonParametric>,
     ) -> Result<Fit<E>> {
         let state = FitState::new(problem);
-        let (runner, max_cycles): (Box<dyn Runner<E>>, usize) = match self {
+        // Only the iterative algorithms watch the stop file: a single pass can't be stopped
+        // early, so it shouldn't remove a file meant for another fit either.
+        let (runner, max_cycles, iterative): (Box<dyn Runner<E>>, usize, bool) = match self {
             Self::Npag(config) => {
                 let max_cycles = config.max_cycles;
                 let runner = Npag::new(config, state.solution().theta(), state.error_models());
-                (Box::new(runner), max_cycles)
+                (Box::new(runner), max_cycles, true)
             }
             Self::Npod(config) => {
                 let max_cycles = config.max_cycles;
                 (
                     Box::new(Npod::new(config, state.error_models())),
                     max_cycles,
+                    true,
                 )
             }
             // Single-pass algorithms.
-            Self::Npmap(_) => (Box::new(Npmap), 1),
-            Self::Ncnpag(config) => (Box::new(Ncnpag::new(config)), 1),
+            Self::Npmap(_) => (Box::new(Npmap), 1, false),
+            Self::Ncnpag(config) => (Box::new(Ncnpag::new(config)), 1, false),
         };
-        Fit::new(state, runner, max_cycles).watch_stop_file()
+        let fit = Fit::new(state, runner, max_cycles);
+        if iterative {
+            fit.watch_stop_file()
+        } else {
+            Ok(fit)
+        }
     }
 }
 

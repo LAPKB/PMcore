@@ -20,7 +20,9 @@ use super::NonParametricAlgorithm;
 /// A running fit that you advance one cycle at a time.
 ///
 /// It's ready to go as soon as it's built, so the first [`step`](Self::step) runs cycle 1.
-/// The accessors read the current state between steps. Once the fit has stopped, whether on
+/// The accessors read the current state between steps. Before the first step,
+/// [`theta`](Self::theta) holds the prior support points, [`psi`](Self::psi) and
+/// [`weights`](Self::weights) are empty, and [`objf`](Self::objf) is `+inf`. Once the fit has stopped, whether on
 /// its own or through [`request_stop`](Self::request_stop), it stays stopped: further steps do
 /// nothing. [`finish`](Self::finish), [`run_until`](Self::run_until) and
 /// [`into_result`](Self::into_result) turn it into a result.

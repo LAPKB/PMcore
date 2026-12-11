@@ -62,7 +62,8 @@ impl NcnpagConfig {
 ///    point, preserving its filter weight. Points whose refinement fails or
 ///    yields nothing are kept at their original location.
 ///
-/// The result is returned as a standard [`NonParametricResult`], so the
+/// The fit produces a standard
+/// [`NonParametricResult`](crate::estimation::nonparametric::NonParametricResult), so the
 /// `(theta, weights)` can be consumed exactly like any other fit.
 #[derive(Debug)]
 pub(crate) struct Ncnpag {
@@ -231,5 +232,33 @@ impl<E: Equation> Runner<E> for Ncnpag {
         let psi = state.compute_psi(&theta, false)?;
         state.set_solution(Solution::with_weights(theta, psi, weights));
         Ok(CycleOutcome::Converged)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::solution::Solution;
+    use crate::algorithms::nonparametric::testing::problem;
+    use crate::prelude::*;
+
+    /// NCNPAG reports a single cycle whose objective is -2LL of the weights it returns, whether
+    /// or not it refines the points with nested NPAG runs.
+    #[test]
+    fn ncnpag_reports_one_cycle_with_neg2ll() -> anyhow::Result<()> {
+        for cycles in [0, 2] {
+            let result = problem()?.fit_with(NcnpagConfig::new().cycles(cycles).progress(false))?;
+
+            let log_likelihood = Solution::with_weights(
+                result.theta().clone(),
+                result.psi().clone(),
+                result.weights().clone(),
+            )
+            .log_likelihood();
+            approx::assert_relative_eq!(result.objf(), -2.0 * log_likelihood, epsilon = 1e-10);
+            assert_eq!(result.cycles(), 1);
+            assert_eq!(result.cycle_log().cycles().len(), 1);
+            assert_eq!(result.cycle_log().cycles()[0].objf(), result.objf());
+        }
+        Ok(())
     }
 }

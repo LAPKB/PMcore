@@ -201,7 +201,6 @@ impl NPPredictions {
         Ok(())
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub fn calculate(
         equation: &impl pharmsol::prelude::simulator::Equation,
         data: &Data,

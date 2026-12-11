@@ -164,6 +164,42 @@ fn expand<E: Equation>(state: &FitState<E>, min_distance: f64) -> Result<Theta> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::algorithms::nonparametric::testing::{population, problem, problem_with};
+    use crate::algorithms::StopReason;
+
+    #[test]
+    fn objective_tolerance_decides_convergence() -> anyhow::Result<()> {
+        // The objective can't change in the first cycle, so the earliest NPOD can converge is
+        // the second.
+        let config = NpodConfig::new()
+            .progress(false)
+            .objective_tolerance(f64::INFINITY);
+        let result = problem()?.fit_with(config)?;
+
+        assert_eq!(result.cycles(), 2);
+        assert_eq!(result.stop_reason(), Some(&StopReason::Converged));
+        Ok(())
+    }
+
+    /// The number of support points left after one NPOD cycle on a small population.
+    fn support_points_after_one_cycle(config: NpodConfig) -> anyhow::Result<usize> {
+        let config = config.progress(false).max_cycles(1);
+        let result = problem_with(population())?.fit_with(config)?;
+        Ok(result.theta().nspp())
+    }
+
+    #[test]
+    fn prune_threshold_and_qr_tolerance_decide_which_points_survive() -> anyhow::Result<()> {
+        let unpruned = support_points_after_one_cycle(NpodConfig::new().prune_threshold(0.0))?;
+        let pruned = support_points_after_one_cycle(NpodConfig::new())?;
+        let coarse_qr = support_points_after_one_cycle(
+            NpodConfig::new().prune_threshold(0.0).qr_tolerance(0.5),
+        )?;
+
+        assert!(pruned < unpruned, "{pruned} < {unpruned}");
+        assert!(coarse_qr < unpruned, "{coarse_qr} < {unpruned}");
+        Ok(())
+    }
 
     #[test]
     fn config_without_the_newer_fields_still_deserializes() -> anyhow::Result<()> {
