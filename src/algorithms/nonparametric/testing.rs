@@ -17,7 +17,8 @@ pub(crate) fn equation() -> ODE {
         |_p, _t, _cov| fa! {},
         |_p, _t, _cov, _x| {},
         |x, p, _t, _cov, y| {
-            fetch_params!(p, v);
+            // `fetch_params!` binds by position, so `ke` must be named to reach `v`.
+            fetch_params!(p, _ke, v);
             y[0] = x[0] / v;
         },
     )

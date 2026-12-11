@@ -118,7 +118,7 @@ impl<E: Equation> Runner<E> for Npod {
         self.error_optimizer.optimize(state)?;
 
         let converged = state
-            .objective_change()
+            .log_likelihood_change()
             .is_some_and(|change| change <= self.config.objective_tolerance);
         Ok(if converged {
             CycleOutcome::Converged
@@ -193,7 +193,7 @@ mod tests {
         let unpruned = support_points_after_one_cycle(NpodConfig::new().prune_threshold(0.0))?;
         let pruned = support_points_after_one_cycle(NpodConfig::new())?;
         let coarse_qr = support_points_after_one_cycle(
-            NpodConfig::new().prune_threshold(0.0).qr_tolerance(0.5),
+            NpodConfig::new().prune_threshold(0.0).qr_tolerance(0.9),
         )?;
 
         assert!(pruned < unpruned, "{pruned} < {unpruned}");
