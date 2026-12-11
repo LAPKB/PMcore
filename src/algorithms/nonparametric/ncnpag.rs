@@ -3,7 +3,7 @@ use faer::Mat;
 use pharmsol::prelude::simulator::Equation;
 use serde::{Deserialize, Serialize};
 
-use super::fit::{CycleOutcome, Fit, FitState, Runner};
+use super::fit::{Fit, FitState, Runner};
 use super::npag::{Npag, NpagConfig};
 use super::solution::Solution;
 use crate::estimation::nonparametric::{Theta, Weights};
@@ -111,13 +111,15 @@ fn refine_points<E: Equation>(
         let mut fit = Fit::new(nested, Box::new(npag), cycles);
         let run = fit.run().map(|()| fit);
 
-        match run {
-            Ok(fit) if fit.state().solution().theta().nspp() > 0 => {
-                let theta = fit.state().solution().theta();
-                let refined: Vec<f64> = theta.matrix().row(0).iter().copied().collect();
-                refined_points.push(refined);
-            }
-            Ok(_) => {
+        let refined = run.map(|fit| {
+            fit.state()
+                .solution()
+                .filter(|solution| solution.theta().nspp() > 0)
+                .map(|solution| solution.theta().matrix().row(0).iter().copied().collect())
+        });
+        match refined {
+            Ok(Some(refined)) => refined_points.push(refined),
+            Ok(None) => {
                 tracing::warn!(
                     "NCNPAG: refinement produced no points for support point {} — keeping original",
                     i + 1
@@ -151,9 +153,9 @@ fn refine_points<E: Equation>(
 }
 
 impl<E: Equation> Runner<E> for Ncnpag {
-    fn step(&mut self, state: &mut FitState<E>) -> Result<CycleOutcome> {
+    fn step(&mut self, state: &mut FitState<E>) -> Result<Solution> {
         // Likelihood of each fixed support point for the data.
-        let mut theta = state.solution().theta().clone();
+        let mut theta = state.prior().clone();
         let psi = state.compute_psi(&theta, false)?;
 
         // Flat (uniform) prior: postⱼ ∝ ∏ᵢ P(dataᵢ | θⱼ). Accumulate in log space.
@@ -230,8 +232,12 @@ impl<E: Equation> Runner<E> for Ncnpag {
 
         // Recompute psi over the final support points so psi/weights stay aligned.
         let psi = state.compute_psi(&theta, false)?;
-        state.set_solution(Solution::with_weights(theta, psi, weights));
-        Ok(CycleOutcome::Converged)
+        Ok(Solution::with_weights(theta, psi, weights))
+    }
+
+    /// A single pass: done after one cycle.
+    fn converged(&mut self, _state: &FitState<E>, _solution: &Solution) -> bool {
+        true
     }
 }
 

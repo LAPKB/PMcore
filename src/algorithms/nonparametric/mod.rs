@@ -178,7 +178,7 @@ impl NonParametricAlgorithm {
         let (runner, max_cycles, iterative): (Box<dyn Runner<E>>, usize, bool) = match self {
             Self::Npag(config) => {
                 let max_cycles = config.max_cycles;
-                let runner = Npag::new(config, state.solution().theta(), state.error_models());
+                let runner = Npag::new(config, state.prior(), state.error_models());
                 (Box::new(runner), max_cycles, true)
             }
             Self::Npod(config) => {

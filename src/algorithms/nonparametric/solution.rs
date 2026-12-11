@@ -6,11 +6,10 @@ use crate::estimation::nonparametric::{ipm::burke, Psi, Theta, Weights};
 
 /// Support points with their likelihoods, weights, and the log-likelihood those give.
 ///
-/// Once evaluated, the four parts always describe the same fit. A `Solution` is built either by
+/// The four parts always describe the same fit. A `Solution` is built either by
 /// solving for the optimal weights ([`optimal`](Self::optimal)) or by computing the
 /// log-likelihood of given weights ([`with_weights`](Self::with_weights)), and the fit only ever
-/// replaces it as a whole. There are two exceptions: the [`unsolved`](Self::unsolved) starting
-/// point, which has the prior support points but no Ψ or weights yet, and the deliberate
+/// replaces it as a whole. The one exception is the deliberate
 /// [`with_stale_weights`](Self::with_stale_weights).
 #[derive(Debug, Clone)]
 pub(crate) struct Solution {
@@ -24,16 +23,6 @@ pub(crate) struct Solution {
 }
 
 impl Solution {
-    /// The starting point of a fit: the prior support points, not yet evaluated.
-    pub(crate) fn unsolved(prior: Theta) -> Self {
-        Self {
-            theta: prior,
-            psi: Psi::new(),
-            weights: Weights::default(),
-            log_likelihood: f64::NEG_INFINITY,
-        }
-    }
-
     /// Solve for the weights that maximize the likelihood, using Burke's interior point method.
     pub(crate) fn optimal(theta: Theta, psi: Psi) -> Result<Self> {
         let (weights, log_likelihood) = burke(&psi)?;
@@ -79,6 +68,11 @@ impl Solution {
 
     pub(crate) fn log_likelihood(&self) -> f64 {
         self.log_likelihood
+    }
+
+    /// The objective function, -2 × log-likelihood.
+    pub(crate) fn objf(&self) -> f64 {
+        -2.0 * self.log_likelihood
     }
 
     pub(crate) fn into_parts(self) -> (Theta, Psi, Weights, f64) {

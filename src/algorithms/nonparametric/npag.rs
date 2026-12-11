@@ -3,7 +3,8 @@ use pharmsol::prelude::{data::AssayErrorModels, simulator::Equation};
 use serde::{Deserialize, Serialize};
 
 use super::error_optim::{ErrorModelOptimizer, ErrorOptimConfig};
-use super::fit::{CycleOutcome, FitState, Runner};
+use super::fit::{FitState, Runner};
+use super::solution::Solution;
 use crate::estimation::nonparametric::{adaptative_grid, Psi, Theta, Weights};
 
 /// Configuration options for the Non-Parametric Adaptive Grid (NPAG) algorithm.
@@ -120,6 +121,32 @@ impl Npag {
             config,
         }
     }
+}
+
+impl<E: Equation> Runner<E> for Npag {
+    fn step(&mut self, state: &mut FitState<E>) -> Result<Solution> {
+        let (theta, progress) = match state.solution() {
+            None => (state.prior().clone(), self.config.progress),
+            Some(previous) => {
+                let mut theta = previous.theta().clone();
+                adaptative_grid(
+                    &mut theta,
+                    self.eps,
+                    &self.ranges,
+                    self.config.grid_tolerance,
+                )?;
+                (theta, false)
+            }
+        };
+
+        let estimate = state.estimate(theta, progress)?;
+        let solution = state.condense(
+            estimate,
+            self.config.prune_threshold,
+            self.config.qr_tolerance,
+        )?;
+        self.error_optimizer.optimize(state, solution)
+    }
 
     /// Whether the fit has converged.
     ///
@@ -127,11 +154,11 @@ impl Npag {
     /// reaches `min_eps`, the fit has converged if `Σ ln(Ψ·w)` ([`pyl_objective`]) matches its
     /// value at the previous such point; otherwise `eps` is reset to start another round of
     /// refinement.
-    fn converged<E: Equation>(&mut self, state: &FitState<E>) -> bool {
+    fn converged(&mut self, state: &FitState<E>, solution: &Solution) -> bool {
         tracing::debug!("EPS = {:.4}", self.eps);
 
         let stalled = state
-            .log_likelihood_change()
+            .log_likelihood_change(solution)
             .is_some_and(|change| change <= self.config.objective_tolerance);
         if !stalled || self.eps <= self.config.min_eps {
             return false;
@@ -142,7 +169,6 @@ impl Npag {
             return false;
         }
 
-        let solution = state.solution();
         let objective = pyl_objective(solution.psi(), solution.weights());
         if (objective - self.last_fine_objective).abs() <= self.config.pyl_tolerance {
             return true;
@@ -150,35 +176,6 @@ impl Npag {
         self.last_fine_objective = objective;
         self.eps = self.config.eps;
         false
-    }
-}
-
-impl<E: Equation> Runner<E> for Npag {
-    fn step(&mut self, state: &mut FitState<E>) -> Result<CycleOutcome> {
-        let mut theta = state.solution().theta().clone();
-        if !state.is_first_cycle() {
-            adaptative_grid(
-                &mut theta,
-                self.eps,
-                &self.ranges,
-                self.config.grid_tolerance,
-            )?;
-        }
-
-        let estimate = state.estimate(theta, self.config.progress && state.is_first_cycle())?;
-        let solution = state.condense(
-            estimate,
-            self.config.prune_threshold,
-            self.config.qr_tolerance,
-        )?;
-        state.set_solution(solution);
-        self.error_optimizer.optimize(state)?;
-
-        Ok(if self.converged(state) {
-            CycleOutcome::Converged
-        } else {
-            CycleOutcome::Continue
-        })
     }
 }
 
@@ -245,12 +242,20 @@ mod tests {
     #[test]
     fn controller_exposes_a_consistent_solution_between_steps() -> anyhow::Result<()> {
         let mut controller = problem()?.fit_controller(NpagConfig::new().progress(false))?;
+        assert!(controller.theta().is_none());
+        assert!(controller.weights().is_none());
+        assert!(controller.psi().is_none());
+        assert_eq!(controller.log_likelihood(), None);
+        assert_eq!(controller.objf(), None);
+
         for _ in 0..3 {
             controller.step()?;
-            let nspp = controller.theta().nspp();
-            assert_eq!(controller.weights().len(), nspp);
-            assert_eq!(controller.psi().matrix().ncols(), nspp);
-            assert_eq!(controller.objf(), -2.0 * controller.log_likelihood());
+            let nspp = controller.theta().expect("set after a step").nspp();
+            assert_eq!(controller.weights().expect("set after a step").len(), nspp);
+            let psi = controller.psi().expect("set after a step");
+            assert_eq!(psi.matrix().ncols(), nspp);
+            let log_likelihood = controller.log_likelihood().expect("set after a step");
+            assert_eq!(controller.objf(), Some(-2.0 * log_likelihood));
         }
         assert_eq!(controller.cycle(), 3);
         Ok(())

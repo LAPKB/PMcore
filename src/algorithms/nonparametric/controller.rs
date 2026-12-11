@@ -15,16 +15,22 @@ use crate::estimation::nonparametric::{NonParametricResult, Psi, Theta, Weights}
 use crate::estimation::{EstimationProblem, NonParametric};
 
 use super::fit::Fit;
+use super::solution::Solution;
 use super::NonParametricAlgorithm;
 
 /// A running fit that you advance one cycle at a time.
 ///
 /// It's ready to go as soon as it's built, so the first [`step`](Self::step) runs cycle 1.
-/// The accessors read the current state between steps. Before the first step,
-/// [`theta`](Self::theta) holds the prior support points, [`psi`](Self::psi) and
-/// [`weights`](Self::weights) are empty, and [`objf`](Self::objf) is `+inf`. Once the fit has stopped, whether on
-/// its own or through [`request_stop`](Self::request_stop), it stays stopped: further steps do
-/// nothing. [`finish`](Self::finish), [`run_until`](Self::run_until) and
+/// The accessors read the state after the last completed cycle. Until a cycle has completed,
+/// nothing has been evaluated, so the solution accessors ([`theta`](Self::theta),
+/// [`weights`](Self::weights), [`psi`](Self::psi), [`log_likelihood`](Self::log_likelihood)
+/// and [`objf`](Self::objf)) return `None`; after a completed cycle they always return `Some`.
+/// A step that fails leaves the fit at the last completed cycle, and stepping again retries
+/// from there.
+///
+/// Once the fit has stopped, whether on its own or through
+/// [`request_stop`](Self::request_stop), it stays stopped: further steps do nothing.
+/// [`finish`](Self::finish), [`run_until`](Self::run_until) and
 /// [`into_result`](Self::into_result) turn it into a result.
 pub struct FitController<E: Equation> {
     fit: Fit<E>,
@@ -66,30 +72,31 @@ impl<E: Equation> FitController<E> {
         self.fit.state().status()
     }
 
-    /// The current support points.
-    pub fn theta(&self) -> &Theta {
-        self.fit.state().solution().theta()
+    /// The current support points (`None` until a cycle has completed).
+    pub fn theta(&self) -> Option<&Theta> {
+        self.fit.state().solution().map(Solution::theta)
     }
 
-    /// The current weight of each support point in [`theta`](Self::theta).
-    pub fn weights(&self) -> &Weights {
-        self.fit.state().solution().weights()
+    /// The current weight of each support point in [`theta`](Self::theta) (`None` until a
+    /// cycle has completed).
+    pub fn weights(&self) -> Option<&Weights> {
+        self.fit.state().solution().map(Solution::weights)
     }
 
-    /// The current likelihood matrix.
-    pub fn psi(&self) -> &Psi {
-        self.fit.state().solution().psi()
+    /// The current likelihood matrix (`None` until a cycle has completed).
+    pub fn psi(&self) -> Option<&Psi> {
+        self.fit.state().solution().map(Solution::psi)
     }
 
-    /// The current log-likelihood.
-    pub fn log_likelihood(&self) -> f64 {
-        self.fit.state().solution().log_likelihood()
+    /// The current log-likelihood (`None` until a cycle has completed).
+    pub fn log_likelihood(&self) -> Option<f64> {
+        self.fit.state().solution().map(Solution::log_likelihood)
     }
 
     /// The current objective function, -2 × log-likelihood, as reported by
-    /// [`NonParametricResult::objf`].
-    pub fn objf(&self) -> f64 {
-        self.fit.state().objf()
+    /// [`NonParametricResult::objf`] (`None` until a cycle has completed).
+    pub fn objf(&self) -> Option<f64> {
+        self.fit.state().solution().map(Solution::objf)
     }
 
     /// The current error models (updated when the algorithm optimizes them).
@@ -108,8 +115,9 @@ impl<E: Equation> FitController<E> {
 
     /// Run until the fit stops on its own or `stop` returns `true`, then return the result.
     ///
-    /// `stop` is called after every cycle, the last one included, so it can also report
-    /// progress. If it returns `true` while the fit is still running, the fit stops as
+    /// `stop` is called after every completed cycle, the last one included, so it can also
+    /// report progress; the solution accessors always return `Some` there. If it returns `true`
+    /// while the fit is still running, the fit stops as
     /// [`Aborted`](crate::algorithms::StopReason::Aborted).
     ///
     /// ```no_run
@@ -118,7 +126,9 @@ impl<E: Equation> FitController<E> {
     /// let result = problem
     ///     .fit_controller(NpagConfig::new())?
     ///     .run_until(|fit| {
-    ///         println!("cycle {} | -2LL {:.4}", fit.cycle(), fit.objf());
+    ///         if let Some(objf) = fit.objf() {
+    ///             println!("cycle {} | -2LL {objf:.4}", fit.cycle());
+    ///         }
     ///         fit.cycle() >= 50
     ///     })?;
     /// # let _ = result; Ok(())
@@ -156,7 +166,9 @@ impl<E: Equation> EstimationProblem<E, NonParametric> {
     /// # fn run(problem: EstimationProblem<pmcore::prelude::ODE, NonParametric>) -> Result<()> {
     /// let mut controller = problem.fit_controller(NpagConfig::new())?;
     /// while controller.step()?.is_continue() {
-    ///     println!("cycle {} | -2LL {:.4}", controller.cycle(), controller.objf());
+    ///     if let Some(objf) = controller.objf() {
+    ///         println!("cycle {} | -2LL {objf:.4}", controller.cycle());
+    ///     }
     /// }
     /// let result = controller.into_result()?;
     /// # let _ = result; Ok(())

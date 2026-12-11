@@ -6,7 +6,8 @@ use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use super::error_optim::{ErrorModelOptimizer, ErrorOptimConfig};
-use super::fit::{CycleOutcome, FitState, Runner};
+use super::fit::{FitState, Runner};
+use super::solution::Solution;
 use crate::estimation::nonparametric::Theta;
 
 /// Configuration options for the Non-Parametric Optimal Design (NPOD) algorithm.
@@ -101,37 +102,37 @@ impl Npod {
 }
 
 impl<E: Equation> Runner<E> for Npod {
-    fn step(&mut self, state: &mut FitState<E>) -> Result<CycleOutcome> {
-        let theta = if state.is_first_cycle() {
-            state.solution().theta().clone()
-        } else {
-            expand(state, self.config.min_distance)?
+    fn step(&mut self, state: &mut FitState<E>) -> Result<Solution> {
+        let (theta, progress) = match state.solution() {
+            None => (state.prior().clone(), self.config.progress),
+            Some(previous) => (expand(state, previous, self.config.min_distance)?, false),
         };
 
-        let estimate = state.estimate(theta, self.config.progress && state.is_first_cycle())?;
+        let estimate = state.estimate(theta, progress)?;
         let solution = state.condense(
             estimate,
             self.config.prune_threshold,
             self.config.qr_tolerance,
         )?;
-        state.set_solution(solution);
-        self.error_optimizer.optimize(state)?;
+        self.error_optimizer.optimize(state, solution)
+    }
 
-        let converged = state
-            .log_likelihood_change()
-            .is_some_and(|change| change <= self.config.objective_tolerance);
-        Ok(if converged {
-            CycleOutcome::Converged
-        } else {
-            CycleOutcome::Continue
-        })
+    /// NPOD has converged once the log-likelihood changes by at most `objective_tolerance`.
+    fn converged(&mut self, state: &FitState<E>, solution: &Solution) -> bool {
+        state
+            .log_likelihood_change(solution)
+            .is_some_and(|change| change <= self.config.objective_tolerance)
     }
 }
 
-/// Move each support point towards a local maximum of the directional derivative of the
-/// likelihood, and return the support points with the results added as new candidates.
-fn expand<E: Equation>(state: &FitState<E>, min_distance: f64) -> Result<Theta> {
-    let solution = state.solution();
+/// Move each support point of `solution` towards a local maximum of the directional
+/// derivative of the likelihood, and return the support points with the results added as new
+/// candidates.
+fn expand<E: Equation>(
+    state: &FitState<E>,
+    solution: &Solution,
+    min_distance: f64,
+) -> Result<Theta> {
     // The population likelihood of each subject, Ψ·w. `ParameterOptimizer` works with raw
     // likelihoods, so undo the per-subject scaling of Ψ.
     // TODO: Move NPOD and its parameter optimizer fully into log space.

@@ -2,7 +2,8 @@ use anyhow::Result;
 use pharmsol::prelude::simulator::Equation;
 use serde::{Deserialize, Serialize};
 
-use super::fit::{CycleOutcome, FitState, Runner};
+use super::fit::{FitState, Runner};
+use super::solution::Solution;
 
 /// Configuration options for the non-parametric maximum a posteriori (NPMAP) algorithm
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
@@ -22,10 +23,13 @@ impl NpmapConfig {
 pub(crate) struct Npmap;
 
 impl<E: Equation> Runner<E> for Npmap {
-    fn step(&mut self, state: &mut FitState<E>) -> Result<CycleOutcome> {
-        let solution = state.estimate(state.solution().theta().clone(), false)?;
-        state.set_solution(solution);
-        Ok(CycleOutcome::Converged)
+    fn step(&mut self, state: &mut FitState<E>) -> Result<Solution> {
+        state.estimate(state.prior().clone(), false)
+    }
+
+    /// A single pass: done after one cycle.
+    fn converged(&mut self, _state: &FitState<E>, _solution: &Solution) -> bool {
+        true
     }
 }
 
