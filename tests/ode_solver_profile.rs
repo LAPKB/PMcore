@@ -16,12 +16,8 @@ fn one_compartment() -> equation::ODE {
         params: [ke],
         states: [central],
         outputs: [amount],
-        routes: [
-            bolus(iv_bolus) -> central,
-            infusion(iv_infusion) -> central,
-        ],
         diffeq: |x, _t, dx| {
-            dx[central] = -ke * x[central];
+            dx[central] = bolus[iv_bolus] + infusion[iv_infusion] - ke * x[central];
         },
         out: |x, _t, y| {
             y[amount] = x[central];
@@ -35,11 +31,8 @@ fn two_compartment() -> equation::ODE {
         params: [k10, k12, k21],
         states: [central, peripheral],
         outputs: [central_amount, peripheral_amount],
-        routes: [
-            bolus(iv_bolus) -> central,
-        ],
         diffeq: |x, _t, dx| {
-            dx[central] = -(k10 + k12) * x[central] + k21 * x[peripheral];
+            dx[central] = bolus[iv_bolus] - (k10 + k12) * x[central] + k21 * x[peripheral];
             dx[peripheral] = k12 * x[central] - k21 * x[peripheral];
         },
         out: |x, _t, y| {
@@ -73,7 +66,7 @@ fn predictions(
     parameters: &[f64],
 ) -> Vec<Prediction> {
     model
-        .estimate_predictions_dense(subject, parameters)
+        .predict(subject, parameters)
         .unwrap_or_else(|error| panic!("{label}: solver-profile prediction failed: {error}"))
         .get_predictions()
 }
@@ -103,7 +96,7 @@ fn one_compartment_scale_and_time_panel_meets_d1() {
         for (index, (release_point, &time)) in release.iter().zip(times).enumerate() {
             let expected = dose * (-ke * time).exp();
             assert_eq!(release_point.time().to_bits(), time.to_bits());
-            assert_eq!(release_point.output().as_str(), "amount");
+            assert_eq!(release_point.outeq().as_str(), "amount");
             assert_d1(
                 &format!("S1 case {case_index} point {index} release output"),
                 release_point.prediction(),
@@ -155,7 +148,7 @@ fn event_driven_bolus_and_infusion_panel_meets_d1() {
             + infusion_contribution(80.0, 3.0, 4.0, time, ke)
             + bolus_contribution(25.0, 9.0, time, ke);
         assert_eq!(release_point.time().to_bits(), time.to_bits());
-        assert_eq!(release_point.output().as_str(), "amount");
+        assert_eq!(release_point.outeq().as_str(), "amount");
         assert_d1(
             &format!("S2 point {index} release output"),
             release_point.prediction(),
@@ -210,7 +203,7 @@ fn two_compartment_stiffness_panel_meets_d1() {
             let expected = two_compartment_closed_form(dose, k10, k12, k21, time);
             assert_eq!(release_point.time().to_bits(), time.to_bits());
             assert_eq!(
-                release_point.output().as_str(),
+                release_point.outeq().as_str(),
                 ["central_amount", "peripheral_amount"][output_index]
             );
             assert_d1(

@@ -1,10 +1,7 @@
 use pharmsol::equation::{metadata, Analytical, AnalyticalKernel, ModelKind, Route, ODE};
 use pharmsol::prelude::models::one_compartment;
 use pharmsol::{fa, fetch_params, lag, Equation, Parameters, SubjectBuilderExt};
-use pmcore::{
-    AssayErrorModel, AssayErrorModels, AssayLikelihoodError, ErrorModelError, ErrorPoly,
-    NormalDistributionError,
-};
+use pmcore::{AssayErrorModel, AssayErrorModels, ErrorPoly};
 
 /// Scientific check that analytical and ODE predictions score to matching
 /// likelihoods.
@@ -78,111 +75,30 @@ fn likelihood_calculation_matches_analytical() {
     )
     .unwrap();
 
-    let error_models = AssayErrorModels::from(vec![AssayErrorModel::additive(
-        ErrorPoly::new(0.0, 0.1, 0.0, 0.0),
-        0.0,
-    )]);
-    let bound_error_models = error_models
-        .bind_outputs(["cp"])
-        .expect("bind dense assay model to the declared output");
     let analytical_params = Parameters::with_model(&analytical, [("ke", 0.1), ("v", 50.0)])
         .expect("analytical parameters should validate");
     let ode_params = Parameters::with_model(&ode, [("ke", 0.1), ("v", 50.0)])
         .expect("ODE parameters should validate");
 
-    let analytical_predictions = analytical
-        .estimate_predictions(&subject, &analytical_params)
-        .expect("analytical predictions");
-    let ode_predictions = ode
-        .estimate_predictions(&subject, &ode_params)
-        .expect("ODE predictions");
-
-    let dense_log_likelihood = bound_error_models
-        .log_likelihood(&analytical_predictions)
-        .expect("PMcore dense analytical likelihood");
     let named_error_models = AssayErrorModels::new()
         .add(
             "cp",
             AssayErrorModel::additive(ErrorPoly::new(0.0, 0.1, 0.0, 0.0), 0.0),
         )
         .expect("named cp assay model");
-    let canonical_outputs = analytical
-        .metadata()
-        .expect("analytical model metadata")
-        .outputs()
-        .iter()
-        .map(|output| output.name());
-    let bound_log_likelihood = named_error_models
-        .bind_outputs(canonical_outputs.clone())
-        .expect("bind canonical analytical outputs")
-        .log_likelihood(&analytical_predictions)
-        .expect("score bound named assay model");
-    let convenience_log_likelihood = named_error_models
-        .log_likelihood_for_outputs(&analytical_predictions, canonical_outputs)
-        .expect("bind and score named assay model");
-    assert_eq!(bound_log_likelihood, dense_log_likelihood);
-    assert_eq!(convenience_log_likelihood, dense_log_likelihood);
-
-    let unbound_multi_output = named_error_models
-        .clone()
-        .add(
-            "effect",
-            AssayErrorModel::additive(ErrorPoly::new(1.0, 0.0, 0.0, 0.0), 0.0),
-        )
-        .expect("second named assay model");
-    assert!(matches!(
-        unbound_multi_output.log_likelihood(&analytical_predictions),
-        Err(AssayLikelihoodError::ErrorModel(
-            ErrorModelError::UnboundOutputModels { outputs }
-        )) if outputs == ["cp", "effect"]
-    ));
-
-    let ll_analytical = dense_log_likelihood.exp();
-    let ll_ode = bound_error_models
-        .log_likelihood(&ode_predictions)
-        .expect("PMcore ODE likelihood")
-        .exp();
-
-    let ll_diff = (ll_analytical - ll_ode).abs();
-    let ll_rel_diff = ll_diff / ll_analytical.abs().max(1e-10);
-
+    let a = analytical.predict(&subject, &analytical_params).unwrap();
+    let b = ode.predict(&subject, &ode_params).unwrap();
+    let ll_a = analytical
+        .log_likelihood(&subject, &analytical_params, &named_error_models)
+        .unwrap();
+    let ll_b = ode
+        .log_likelihood(&subject, &ode_params, &named_error_models)
+        .unwrap();
+    assert_eq!(a.log_likelihood(&named_error_models).unwrap(), ll_a);
+    assert_eq!(b.log_likelihood(&named_error_models).unwrap(), ll_b);
+    assert!(ll_a.is_finite() && ll_b.is_finite());
     assert!(
-        ll_rel_diff < 0.01, // Within 1%
-        "Likelihoods should match: analytical={:.6}, ode={:.6}, rel_diff={:.2e}",
-        ll_analytical,
-        ll_ode,
-        ll_rel_diff
+        (ll_b - ll_a).exp_m1().abs() < 0.01,
+        "analytical={ll_a} ode={ll_b}"
     );
-
-    let zero_sigma_models = AssayErrorModels::from(vec![AssayErrorModel::additive(
-        ErrorPoly::new(0.0, 0.0, 0.0, 0.0),
-        0.0,
-    )]);
-    let bound_zero_sigma_models = zero_sigma_models
-        .bind_outputs(["cp"])
-        .expect("bind zero-sigma assay model to the declared output");
-    assert!(matches!(
-        bound_zero_sigma_models.log_likelihood(&analytical_predictions),
-        Err(AssayLikelihoodError::Distribution(
-            NormalDistributionError::InvalidSigma(sigma)
-        )) if sigma == 0.0
-    ));
-
-    let impossible_subject = pharmsol::Subject::builder("impossible_likelihood")
-        .observation(1.0, 1e308, "cp")
-        .build();
-    let impossible_predictions = analytical
-        .estimate_predictions(&impossible_subject, &analytical_params)
-        .expect("analytical impossible-score predictions");
-    let constant_sigma_models = AssayErrorModels::from(vec![AssayErrorModel::additive(
-        ErrorPoly::new(1.0, 0.0, 0.0, 0.0),
-        0.0,
-    )]);
-    let bound_constant_sigma_models = constant_sigma_models
-        .bind_outputs(["cp"])
-        .expect("bind constant-sigma assay model to the declared output");
-    assert!(matches!(
-        bound_constant_sigma_models.log_likelihood(&impossible_predictions),
-        Err(AssayLikelihoodError::Impossible)
-    ));
 }

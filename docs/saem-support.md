@@ -133,8 +133,8 @@ covariance-stability checks pass. See [SAEM convergence](saem-convergence.md).
 
 ## Unsupported
 
-- Generic SDE fitting through `EstimationProblem`; use `SdeParticleFilter` or
-  bounded diffusion optimization.
+- SDE fitting with SAEM. Use pharmsol particle likelihoods or PMcore bounded
+  diffusion optimization for SDE models.
 - Parametric BLOQ or ALOQ censoring.
 - Time-varying population covariate effects.
 - Arbitrary nonlinear parameter constraints.

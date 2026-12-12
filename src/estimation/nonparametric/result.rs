@@ -1,16 +1,12 @@
 use std::path::Path;
 
-use pharmsol::equation::EquationTypes;
-use pharmsol::prelude::simulator::SubjectPredictions;
 use pharmsol::Equation;
 use serde::Serialize;
 
 use crate::algorithms::Status;
 use crate::estimation::nonparametric::{CycleLog, NPPredictions, Posterior, Psi, Theta, Weights};
-use crate::model::EquationMetadataSource;
-use crate::AssayErrorModels;
 
-use pharmsol::Data;
+use pharmsol::{AssayErrorModels, Data};
 
 /// Contains the results of a nonparametric estimation, including the final parameter
 #[derive(Debug)]
@@ -146,10 +142,7 @@ impl<E: Equation> NonParametricResult<E> {
     /// Compute predictions on demand. Nothing is cached on the result; callers
     /// that need the predictions repeatedly should hold on to the returned
     /// value themselves.
-    pub fn predictions(&self, idelta: f64, tad: f64) -> anyhow::Result<NPPredictions>
-    where
-        E: EquationMetadataSource + EquationTypes<P = SubjectPredictions>,
-    {
+    pub fn predictions(&self, idelta: f64, tad: f64) -> anyhow::Result<NPPredictions> {
         let posterior = self.posterior()?;
         self.predictions_with(&posterior, idelta, tad)
     }
@@ -161,16 +154,14 @@ impl<E: Equation> NonParametricResult<E> {
         posterior: &Posterior,
         idelta: f64,
         tad: f64,
-    ) -> anyhow::Result<NPPredictions>
-    where
-        E: EquationMetadataSource + EquationTypes<P = SubjectPredictions>,
-    {
+    ) -> anyhow::Result<NPPredictions> {
         NPPredictions::calculate(
             &self.equation,
             &self.data,
             &self.theta,
             &self.weights,
             posterior,
+            &self.error_models,
             idelta,
             tad,
         )
@@ -328,10 +319,7 @@ impl<E: Equation> NonParametricResult<E> {
     ///
     /// `idelta` is the interval used to densify the prediction grid and `tad` is
     /// the additional time after the last event to simulate.
-    pub fn write_predictions(&self, path: &Path, idelta: f64, tad: f64) -> anyhow::Result<()>
-    where
-        E: EquationMetadataSource + EquationTypes<P = SubjectPredictions>,
-    {
+    pub fn write_predictions(&self, path: &Path, idelta: f64, tad: f64) -> anyhow::Result<()> {
         let predictions = self.predictions(idelta, tad)?;
         predictions.write(path)
     }
@@ -342,10 +330,7 @@ impl<E: Equation> NonParametricResult<E> {
     /// likelihoods, weights, objective function, status, cycle log, posterior
     /// probabilities, and predictions. `idelta` and `tad` control the density of
     /// the embedded predictions (see [`predictions`](Self::predictions)).
-    pub fn write_json(&self, path: &Path, idelta: f64, tad: f64) -> anyhow::Result<()>
-    where
-        E: EquationMetadataSource + EquationTypes<P = SubjectPredictions>,
-    {
+    pub fn write_json(&self, path: &Path, idelta: f64, tad: f64) -> anyhow::Result<()> {
         let posterior = self.posterior()?;
         let predictions = self.predictions_with(&posterior, idelta, tad)?;
         self.write_json_with(path, &posterior, &predictions)
@@ -390,20 +375,16 @@ impl<E: Equation> NonParametricResult<E> {
     /// - `pred.csv` — population and posterior predictions
     /// - `covs.csv` — interpolated covariates
     /// - `cycles.csv` — cycle log
-    /// - `result.json` — the complete result as JSON
     ///
-    /// The posterior and predictions are computed once and shared across the CSV
-    /// and JSON outputs. `idelta` and `tad` control the density of the
-    /// predictions (see [`predictions`](Self::predictions)).
+    /// Use [`write_json`](Self::write_json) to explicitly write the complete result.
+    /// `idelta` and `tad` control the density of the predictions (see
+    /// [`predictions`](Self::predictions)).
     pub fn write_outputs(
         &self,
         directory: impl AsRef<Path>,
         idelta: f64,
         tad: f64,
-    ) -> anyhow::Result<()>
-    where
-        E: EquationMetadataSource + EquationTypes<P = SubjectPredictions>,
-    {
+    ) -> anyhow::Result<()> {
         let dir = directory.as_ref();
         std::fs::create_dir_all(dir)?;
 
@@ -416,7 +397,6 @@ impl<E: Equation> NonParametricResult<E> {
         predictions.write(&dir.join("pred.csv"))?;
         self.write_covariates(&dir.join("covs.csv"))?;
         self.write_cycles(&dir.join("cycles.csv"))?;
-        self.write_json_with(&dir.join("result.json"), &posterior, &predictions)?;
 
         tracing::info!("Results written to {}", dir.display());
         Ok(())
@@ -448,11 +428,11 @@ mod tests {
     use crate::algorithms::nonparametric::{NpagConfig, NpodConfig};
     use crate::estimation::EstimationProblem;
     use crate::model::ParameterSpace;
-    use crate::{AssayErrorModel, AssayErrorModels, ErrorPoly};
     use pharmsol::equation::metadata;
-    use pharmsol::SubjectBuilderExt;
+    use pharmsol::prelude::data::{AssayErrorModel, AssayErrorModels};
+    use pharmsol::{ErrorPoly, SubjectBuilderExt};
 
-    fn minimal_ode() -> pharmsol::equation::ODE {
+    fn minimal_ode() -> pharmsol::ODE {
         pharmsol::equation::ODE::new(
             |x, p, _t, dx, b, _rateiv, _cov| {
                 let ke = p[0];
@@ -473,75 +453,19 @@ mod tests {
             metadata::new("chain_test")
                 .parameters(["ke", "v"])
                 .states(["central"])
-                .outputs(["0"])
-                .route(pharmsol::equation::Route::bolus("0").to_state("central")),
+                .outputs(["cp"])
+                .route(pharmsol::equation::Route::bolus("iv").to_state("central")),
         )
         .expect("metadata should validate")
     }
 
     fn minimal_data() -> pharmsol::Data {
         let subject = pharmsol::Subject::builder("1")
-            .bolus(0.0, 100.0, 0)
-            .observation(1.0, 10.0, 0)
-            .observation(2.0, 8.0, 0)
+            .bolus(0.0, 100.0, "iv")
+            .observation(1.0, 10.0, "cp")
+            .observation(2.0, 8.0, "cp")
             .build();
         pharmsol::Data::new(vec![subject])
-    }
-
-    fn sparse_output_ode() -> pharmsol::equation::ODE {
-        pharmsol::equation::ODE::new(
-            |x, p, _t, dx, b, _rateiv, _cov| {
-                dx[0] = -p[0] * x[0] + b[0];
-            },
-            |_p, _t, _cov| pharmsol::lag! {},
-            |_p, _t, _cov| pharmsol::fa! {},
-            |_p, _t, _cov, _x| {},
-            |x, p, _t, _cov, y| {
-                y[0] = x[0];
-                y[1] = x[0] / p[1];
-            },
-        )
-        .with_nstates(1)
-        .with_ndrugs(1)
-        .with_nout(2)
-        .with_metadata(
-            metadata::new("sparse_nonparametric_predictions")
-                .parameters(["ke", "v"])
-                .states(["central"])
-                .outputs(["unmeasured", "measured"])
-                .route(pharmsol::equation::Route::bolus("dose").to_state("central")),
-        )
-        .expect("sparse-output metadata should validate")
-    }
-
-    #[test]
-    fn sparse_output_prediction_expansion_preserves_observed_outputs_only() {
-        let data = pharmsol::Data::new(vec![pharmsol::Subject::builder("sparse")
-            .bolus(0.0, 100.0, "dose")
-            .observation(1.0, 10.0, "measured")
-            .observation(2.0, 8.0, "measured")
-            .build()]);
-        let params = ParameterSpace::bounded()
-            .add("ke", 0.001, 3.0)
-            .add("v", 5.0, 250.0);
-        let prior = Theta::sobol_with_seed(&params, 5, 42).unwrap();
-        let error_models = AssayErrorModels::new()
-            .add(
-                "measured",
-                AssayErrorModel::additive(ErrorPoly::new(0.0, 0.5, 0.0, 0.0), 0.0),
-            )
-            .unwrap();
-        let result =
-            EstimationProblem::nonparametric(sparse_output_ode(), data, prior, error_models)
-                .unwrap()
-                .fit_with(NpagConfig::new().max_cycles(1))
-                .unwrap();
-
-        let predictions = result.predictions(0.25, 0.0).unwrap();
-        assert!(predictions
-            .predictions()
-            .iter()
-            .all(|prediction| prediction.outeq() == 1));
     }
 
     #[test]
@@ -554,7 +478,7 @@ mod tests {
         let prior = Theta::sobol_default(&params).unwrap();
         let err = AssayErrorModels::new()
             .add(
-                "0",
+                "cp",
                 AssayErrorModel::additive(ErrorPoly::new(0.0, 0.5, 0.0, 0.0), 0.0),
             )
             .unwrap();
@@ -585,7 +509,7 @@ mod tests {
         let prior = Theta::sobol_with_seed(&params, 5, 42).unwrap();
         let err = AssayErrorModels::new()
             .add(
-                "0",
+                "cp",
                 AssayErrorModel::additive(ErrorPoly::new(0.0, 0.5, 0.0, 0.0), 0.0),
             )
             .unwrap();
@@ -619,7 +543,7 @@ mod tests {
         let prior = Theta::sobol_with_seed(&params, 5, 42).unwrap();
         let err = AssayErrorModels::new()
             .add(
-                "0",
+                "cp",
                 AssayErrorModel::additive(ErrorPoly::new(0.0, 0.5, 0.0, 0.0), 0.0),
             )
             .unwrap();
@@ -635,6 +559,98 @@ mod tests {
         assert!(
             r2.is_ok(),
             "Chaining from unconverged result should succeed"
+        );
+    }
+
+    #[test]
+    fn predictions_include_assay_variance_at_each_prediction() {
+        use pharmsol::Censor;
+
+        let ode = minimal_ode();
+        // The second observation carries its own error polynomial
+        let data = pharmsol::Data::new(vec![pharmsol::Subject::builder("1")
+            .bolus(0.0, 100.0, "iv")
+            .observation(1.0, 10.0, "cp")
+            .observation_with_error(
+                2.0,
+                8.0,
+                "cp",
+                ErrorPoly::new(1.0, 0.0, 0.0, 0.0),
+                Censor::None,
+            )
+            .build()]);
+        let params = ParameterSpace::bounded()
+            .add("ke", 0.001, 3.0)
+            .add("v", 25.0, 250.0);
+        let prior = Theta::sobol_with_seed(&params, 20, 42).unwrap();
+        let err = AssayErrorModels::new()
+            .add(
+                "cp",
+                AssayErrorModel::additive(ErrorPoly::new(0.0, 0.5, 0.0, 0.0), 0.0),
+            )
+            .unwrap();
+
+        let result = EstimationProblem::nonparametric(ode, data, prior, err)
+            .unwrap()
+            .fit_with(NpagConfig::new().max_cycles(3))
+            .unwrap();
+
+        let predictions = result.predictions(0.0, 0.0).unwrap();
+        let rows = predictions.predictions();
+        assert_eq!(rows.len(), 2);
+
+        let close = |a: Option<f64>, b: f64| {
+            let a = a.expect("variance should be computed");
+            (a - b).abs() <= 1e-12 * b.max(1.0)
+        };
+
+        // First observation: the output's default error polynomial, evaluated
+        // at each summary prediction
+        let em = result.error_models();
+        let r = &rows[0];
+        assert!(close(
+            r.pop_mean_var(),
+            em.variance_from_value("cp", r.pop_mean()).unwrap()
+        ));
+        assert!(close(
+            r.pop_median_var(),
+            em.variance_from_value("cp", r.pop_median()).unwrap()
+        ));
+        assert!(close(
+            r.post_mean_var(),
+            em.variance_from_value("cp", r.post_mean()).unwrap()
+        ));
+        assert!(close(
+            r.post_median_var(),
+            em.variance_from_value("cp", r.post_median()).unwrap()
+        ));
+        assert!((r.post_mean_sd().unwrap() - r.post_mean_var().unwrap().sqrt()).abs() <= 1e-12);
+
+        // Second observation: the observation's own polynomial (c0 = 1) is used,
+        // so sigma^2 = 1 + lambda^2 regardless of the prediction
+        let lambda = em.factor("cp").unwrap();
+        let expected = 1.0 + lambda.powi(2);
+        let r = &rows[1];
+        assert!(close(r.pop_mean_var(), expected));
+        assert!(close(r.pop_median_var(), expected));
+        assert!(close(r.post_mean_var(), expected));
+        assert!(close(r.post_median_var(), expected));
+
+        // The new columns are written to pred.csv
+        let dir = std::env::temp_dir().join(format!("pmcore_pred_var_{}", std::process::id()));
+        let path = dir.join("pred.csv");
+        predictions.write(&path).unwrap();
+        let header = std::fs::read_to_string(&path)
+            .unwrap()
+            .lines()
+            .next()
+            .unwrap()
+            .to_string();
+        std::fs::remove_dir_all(&dir).ok();
+        assert_eq!(
+            header,
+            "id,time,outeq,block,obs,cens,pop_mean,pop_median,post_mean,post_median,\
+             pop_mean_var,pop_median_var,post_mean_var,post_median_var"
         );
     }
 }

@@ -18,7 +18,7 @@ pub(crate) fn parametric_subject_log_likelihood(
     parameter_row: &[f64],
     error_models: &ParametricErrorModels,
 ) -> f64 {
-    let predictions = match equation.estimate_predictions_dense(subject, parameter_row) {
+    let predictions = match equation.predict(subject, parameter_row) {
         Ok(predictions) => predictions,
         Err(_) => return f64::NEG_INFINITY,
     };

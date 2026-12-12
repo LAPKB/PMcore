@@ -4,25 +4,24 @@
 //! one-compartment model with elimination rate constant (ke) and volume (v).
 //!
 //! Run with: cargo run --example bimodal_ke_saem --release
-//! 
+//!
 //! run 128 times, pop truth mean/standard deviation, individual truths
 
-use anyhow::Result;
+use anyhow::{ensure, Result};
 use pmcore::prelude::*;
 use rand::SeedableRng;
+use std::fs;
 
-use std::fs::{remove_dir_all, OpenOptions, read_dir, metadata, create_dir};
 use csv::Writer;
+use std::fs::{create_dir, metadata, read_dir, remove_dir_all, OpenOptions};
 
-use rand_distr::{Distribution, Normal};
 use rand::rngs::StdRng;
+use rand_distr::{Distribution, Normal};
 
 use std::time::Instant;
 
-
 const SEED: u64 = 17;
 const TRIALS_PER_DATASET: u64 = 2;
-
 
 #[derive(serde::Serialize)]
 struct Entry<'a> {
@@ -39,10 +38,10 @@ fn main() -> Result<()> {
     let start = Instant::now();
 
     let mut rng = StdRng::seed_from_u64(SEED);
-    let ka_dist: Normal<f64> = Normal::new(0.8, 3.0*(0.0064_f64.sqrt())).unwrap();
-    let ke_dist: Normal<f64> = Normal::new(0.18, 3.0*(0.000324_f64.sqrt())).unwrap();
-    let v_dist: Normal<f64> = Normal::new(63.0, 3.0*(39.69_f64.sqrt())).unwrap();
-    
+    let ka_dist: Normal<f64> = Normal::new(0.8, 3.0 * (0.0064_f64.sqrt())).unwrap();
+    let ke_dist: Normal<f64> = Normal::new(0.18, 3.0 * (0.000324_f64.sqrt())).unwrap();
+    let v_dist: Normal<f64> = Normal::new(63.0, 3.0 * (39.69_f64.sqrt())).unwrap();
+
     let output_path = "examples/analytical_saem_test/outputs";
     if metadata(output_path).is_ok() {
         remove_dir_all(output_path)?;
@@ -63,23 +62,26 @@ fn main() -> Result<()> {
     // trace_writer.write_record(["dataset_file_name", "subject", "ka", "ke", "v", "trial"])?;
 
     for entry in paths.unwrap() {
-
         let path = entry?.path();
 
         if !path.is_file() {
             continue;
         }
 
-        let file_name = path.to_str().unwrap_or("failed to read file name").strip_prefix("examples/analytical_saem_test/test_data/pmcore_data/").unwrap();
+        let file_name = path
+            .to_str()
+            .unwrap_or("failed to read file name")
+            .strip_prefix("examples/analytical_saem_test/test_data/pmcore_data/")
+            .unwrap();
 
         for i in 0..TRIALS_PER_DATASET {
-            
-            println!("Starting trial {} for dataset {}", i+1, file_name);
+            println!("Starting trial {} for dataset {}", i + 1, file_name);
 
-            let output_parameters = pmcore_loop(path.to_str().unwrap(), 
+            let output_parameters = pmcore_loop(
+                path.to_str().unwrap(),
                 ka_dist.sample(&mut rng).max(0.000001),
                 ke_dist.sample(&mut rng).max(0.000001),
-                v_dist.sample(&mut rng).max(0.000001)
+                v_dist.sample(&mut rng).max(0.000001),
             )?;
 
             trace_writer.serialize(Entry {
@@ -88,7 +90,7 @@ fn main() -> Result<()> {
                 ka: output_parameters.0[0],
                 ke: output_parameters.0[1],
                 v: output_parameters.0[2],
-                trial: i+1,
+                trial: i + 1,
             })?;
 
             for parameter in output_parameters.1 {
@@ -98,7 +100,7 @@ fn main() -> Result<()> {
                     ka: parameter.estimates[0],
                     ke: parameter.estimates[1],
                     v: parameter.estimates[2],
-                    trial: i+1,
+                    trial: i + 1,
                 })?;
             }
         }
@@ -109,9 +111,37 @@ fn main() -> Result<()> {
     Ok(())
 }
 
-fn pmcore_loop(data: impl Into<String>, ka: f64, ke: f64, v: f64) -> Result<(Vec<f64>, Vec<IndividualSummary>)> {
+// The archived R write.csv files include an unnamed first column of row
+// numbers. Check it before dropping it in memory. Keep the fixtures unchanged.
+fn read_events(path: &str) -> Result<Data> {
+    let bytes = fs::read(path)?;
+    let mut reader = csv::Reader::from_reader(bytes.as_slice());
+    let headers = reader.headers()?.clone();
+    if headers.get(0) != Some("") {
+        return Ok(Data::from_pmetrics_csv_bytes(&bytes)?);
+    }
+    ensure!(
+        headers.get(1).is_some_and(|s| s.eq_ignore_ascii_case("id")),
+        "Expected ID after row names"
+    );
+    let mut clean = csv::Writer::from_writer(Vec::new());
+    clean.write_record(headers.iter().skip(1))?;
+    for (i, row) in reader.records().enumerate() {
+        let row = row?;
+        ensure!(row[0].parse::<usize>()? == i + 1, "Unexpected R row name");
+        clean.write_record(row.iter().skip(1))?;
+    }
+    Ok(Data::from_pmetrics_csv_bytes(&clean.into_inner()?)?)
+}
+
+fn pmcore_loop(
+    data: impl Into<String>,
+    ka: f64,
+    ke: f64,
+    v: f64,
+) -> Result<(Vec<f64>, Vec<IndividualSummary>)> {
     // let data = data::read_pmetrics("examples/analytical_saem_test/converted_data_theo.csv")?;
-    let data = data::read_pmetrics(data)?;
+    let data = read_events(&data.into())?;
     // println!("Loaded {} subjects", data.len());
 
     // Create model

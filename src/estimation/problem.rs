@@ -10,7 +10,7 @@ use crate::estimation::parametric::{
     reject_constraints, CovariateEffect, CovariateModel, Iov, Omega, ParametricConstraint,
     ParametricPrior,
 };
-use crate::estimation::{AssayErrorModel, AssayErrorModels, ResidualErrorModel};
+use crate::estimation::{AssayErrorModels, ResidualErrorModel};
 use crate::model::parameter_space::{
     BoundedParameter, ParameterScale, ParameterSpace, UnboundedParameter,
 };
@@ -69,14 +69,13 @@ impl<E: Equation + EquationMetadataSource> EstimationProblem<E, NonParametric> {
         prior: Theta,
         error_models: AssayErrorModels,
     ) -> Result<Self> {
-        reject_sde_estimation::<E>()?;
         let model_builder = Model::builder(equation);
 
         validate_nonparametric_parameters(&model_builder, prior.parameters())?;
 
         let model = model_builder.build()?;
 
-        let error_models = validate_nonparametric_error_models(&model, &data, &error_models)?;
+        validate_nonparametric_error_models(&model, &data, &error_models)?;
 
         Ok(EstimationProblem {
             model,
@@ -237,6 +236,7 @@ impl<E: Equation + EquationMetadataSource> ParametricBuilder<E> {
         };
 
         let model = self.model.build()?;
+        canonicalize_parametric_labels(&model, &mut self.data);
         let mut all_errors = ParametricErrorModels::new();
         for (name, error_model) in self.error_models {
             let outeq = model
@@ -288,11 +288,10 @@ impl<E: Equation + EquationMetadataSource> ParametricBuilder<E> {
 }
 
 fn reject_sde_estimation<E: Equation>() -> Result<()> {
-    if matches!(E::kind(), pharmsol::equation::EqnKind::SDE) {
-        anyhow::bail!(
-            "EstimationProblem does not support SDE models; use SdeParticleFilter for \
-             observation-conditioned filtering."
-        );
+    if std::any::TypeId::of::<E::P>()
+        != std::any::TypeId::of::<pharmsol::prelude::simulator::SubjectPredictions>()
+    {
+        anyhow::bail!("SAEM requires deterministic predictions and does not support SDE models.");
     }
     Ok(())
 }
@@ -462,33 +461,31 @@ fn validate_nonparametric_error_models<E: Equation + EquationMetadataSource>(
     model: &Model<E>,
     data: &Data,
     error_models: &AssayErrorModels,
-) -> Result<AssayErrorModels> {
-    // Bind the label-first PMcore error models against neutral equation metadata.
-    let output_names = (0..model.output_count())
-        .filter_map(|index| model.output_name(index))
-        .collect::<Vec<_>>();
-    let bound = error_models
-        .bind_outputs(output_names)
+) -> Result<()> {
+    // Every error model must be keyed by one of the model's declared outputs.
+    model
+        .equation
+        .validate_error_models(error_models)
         .map_err(|e| anyhow!("invalid assay error model output(s): {e}"))?;
 
-    // Collect the set of model output indices that are actually observed in the
-    // data, using pharmsol's metadata resolver: exact names first, then a bare
-    // numeric label only when the corresponding `outeq_<N>` output is declared.
-    let mut observed_outputs: BTreeSet<usize> = BTreeSet::new();
+    // Collect the output labels that appear in the data, resolving each one the
+    // same way the simulator does (exact output name).
+    let mut observed_outputs: BTreeSet<String> = BTreeSet::new();
     let mut unresolved_labels: BTreeSet<String> = BTreeSet::new();
+    let mut fitted_observations = 0usize;
     for subject in data.subjects() {
         for occasion in subject.occasions() {
             for event in occasion.events() {
                 if let Event::Observation(obs) = event {
                     let label = obs.outeq().to_string();
-                    match resolve_output_index(model, &label) {
-                        Some(outeq) => {
-                            observed_outputs.insert(outeq);
-                        }
-                        None => {
-                            unresolved_labels.insert(label);
-                        }
+                    if model.output_index(&label).is_none() {
+                        unresolved_labels.insert(label);
+                        continue;
                     }
+                    if obs.value().is_some() && error_models.is_fitted(&label) {
+                        fitted_observations += 1;
+                    }
+                    observed_outputs.insert(label);
                 }
             }
         }
@@ -502,35 +499,91 @@ fn validate_nonparametric_error_models<E: Equation + EquationMetadataSource>(
         );
     }
 
-    if observed_outputs.is_empty() {
-        anyhow::bail!("the data contains no observations to fit");
-    }
-
-    // Every observed output must have a (non-`None`) assay error model.
-    for &outeq in &observed_outputs {
-        let has_model = matches!(
-            bound.error_model(outeq),
-            Ok(error_model) if *error_model != AssayErrorModel::None
+    // Every observed output needs an entry. An output marked
+    // `AssayErrorModel::None` is predicted but not fitted; an output with no
+    // entry at all is an error, so a misspelled label cannot silently drop out
+    // of the fit.
+    let unmodeled: Vec<&str> = observed_outputs
+        .iter()
+        .filter(|label| !error_models.contains(label.as_str()))
+        .map(String::as_str)
+        .collect();
+    if !unmodeled.is_empty() {
+        anyhow::bail!(
+            "no assay error model for observed output(s) {}; add one, or mark the output `AssayErrorModel::None` to predict it without fitting it",
+            unmodeled.join(", ")
         );
-
-        if !has_model {
-            let label = model
-                .output_name(outeq)
-                .map(|name| name.to_string())
-                .unwrap_or_else(|| outeq.to_string());
-            anyhow::bail!(
-                "no assay error model defined for output '{}' (index {}), which is observed in the data",
-                label,
-                outeq
-            );
-        }
     }
 
-    Ok((*bound).clone())
+    if fitted_observations == 0 {
+        anyhow::bail!(
+            "the data contains no observations of an output with an assay error model, so there is nothing to fit"
+        );
+    }
+
+    let unfitted: Vec<&str> = observed_outputs
+        .iter()
+        .filter(|label| !error_models.is_fitted(label.as_str()))
+        .map(String::as_str)
+        .collect();
+    if !unfitted.is_empty() {
+        tracing::info!(
+            "output(s) marked `AssayErrorModel::None` are predicted but not fitted: {}",
+            unfitted.join(", ")
+        );
+    }
+
+    Ok(())
 }
 
-/// Resolves an observation output using pharmsol's public-label compatibility
-/// rules, without positional fallback.
+/// Keep the numeric labels used by legacy SAEM data compatible with pharmsol's
+/// exact metadata lookup. Only translate a declared alias, never a position.
+fn canonicalize_parametric_labels<E: Equation + EquationMetadataSource>(
+    model: &Model<E>,
+    data: &mut Data,
+) {
+    use pharmsol::metadata::RouteKind;
+
+    let Some(meta) = model.equation.equation_metadata() else {
+        return;
+    };
+    let numeric = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    let route = |label: &str, kind| {
+        if !numeric(label) || meta.route_for_label(label, kind).is_some() {
+            return None;
+        }
+        let name = format!("input_{label}");
+        meta.route_for_label(&name, kind).map(|_| name)
+    };
+    for subject in data.iter_mut() {
+        for occasion in subject.occasions_iter_mut() {
+            for event in occasion.events_iter_mut() {
+                match event {
+                    Event::Observation(o) => {
+                        let label = o.outeq().as_str();
+                        if numeric(label) && meta.output_for_label(label).is_none() {
+                            let name = format!("outeq_{label}");
+                            if meta.output_for_label(&name).is_some() {
+                                o.set_outeq(name);
+                            }
+                        }
+                    }
+                    Event::Bolus(b) => {
+                        if let Some(name) = route(b.input().as_str(), RouteKind::Bolus) {
+                            b.set_input(name);
+                        }
+                    }
+                    Event::Infusion(i) => {
+                        if let Some(name) = route(i.input().as_str(), RouteKind::Infusion) {
+                            i.set_input(name);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 fn resolve_output_index<E: Equation + EquationMetadataSource>(
     model: &Model<E>,
     label: &str,
@@ -822,7 +875,7 @@ mod tests {
             .expect_err("EstimationProblem must reject SDE models")
             .to_string();
         assert!(error.contains("SDE"));
-        assert!(error.contains("SdeParticleFilter"));
+        assert!(error.contains("deterministic predictions"));
     }
 
     #[test]

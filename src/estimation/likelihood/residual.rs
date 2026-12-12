@@ -56,7 +56,7 @@ pub(crate) fn residual_error_model_log_likelihood(
         return 0.0;
     };
 
-    let Some(output) = error_models.output_index(prediction.output()) else {
+    let Some(output) = error_models.output_index(prediction.outeq()) else {
         return f64::NEG_INFINITY;
     };
     let Some(model) = error_models.get(output) else {
@@ -75,7 +75,7 @@ where
 {
     let mut total = 0.0;
     let mut failed = false;
-    predictions.for_each_prediction(|prediction| {
+    predictions.get_predictions().iter().for_each(|prediction| {
         if failed {
             return;
         }

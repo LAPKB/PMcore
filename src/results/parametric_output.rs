@@ -2,7 +2,7 @@ use std::fs::File;
 use std::path::Path;
 
 use anyhow::{bail, Context, Result};
-use pharmsol::simulator::prediction::{Prediction, SubjectPredictions};
+use pharmsol::prelude::simulator::{Prediction, SubjectPredictions};
 use pharmsol::{Censor, Data, Equation};
 use serde::{Deserialize, Serialize};
 
@@ -2789,7 +2789,7 @@ impl<E: Equation> ParametricResult<E> {
 
     pub fn tables(&self, idelta: f64, tad: f64) -> Result<ParametricResultTables>
     where
-        E: pharmsol::equation::EquationTypes<P = SubjectPredictions>,
+        E: pharmsol::Equation<P = SubjectPredictions>,
     {
         let mut tables = self.base_tables()?;
         tables.predictions = self.prediction_rows(idelta, tad)?;
@@ -2798,7 +2798,7 @@ impl<E: Equation> ParametricResult<E> {
 
     pub fn write_json(&self, path: impl AsRef<Path>, idelta: f64, tad: f64) -> Result<()>
     where
-        E: pharmsol::equation::EquationTypes<P = SubjectPredictions>,
+        E: pharmsol::Equation<P = SubjectPredictions>,
     {
         self.record(self.tables(idelta, tad)?)?
             .write_json(path.as_ref())
@@ -2806,7 +2806,7 @@ impl<E: Equation> ParametricResult<E> {
 
     pub fn write_outputs(&self, directory: impl AsRef<Path>, idelta: f64, tad: f64) -> Result<()>
     where
-        E: pharmsol::equation::EquationTypes<P = SubjectPredictions>,
+        E: pharmsol::Equation<P = SubjectPredictions>,
     {
         let directory = directory.as_ref();
         std::fs::create_dir_all(directory).with_context(|| {
@@ -3780,7 +3780,7 @@ impl<E: Equation> ParametricResult<E> {
 
     fn prediction_rows(&self, idelta: f64, tad: f64) -> Result<Vec<PredictionRow>>
     where
-        E: pharmsol::equation::EquationTypes<P = SubjectPredictions>,
+        E: pharmsol::Equation<P = SubjectPredictions>,
     {
         let population = self.population_predictions(idelta, tad)?;
         let conditional =
@@ -3809,47 +3809,26 @@ impl<E: Equation> ParametricResult<E> {
                 .get(subject_index)
                 .context("prediction subject index exceeds retained data")?;
             let conditional_predictions = conditional.as_ref().map(|value| &value.0[subject_index]);
-            if predictions.occasions().len() != predictions.predictions().len() {
-                bail!(
-                    "population prediction occasion count mismatch for subject '{}'",
-                    subject.id()
-                );
-            }
             if let Some(other) = conditional_predictions {
-                if other.predictions().len() != predictions.predictions().len()
-                    || other.occasions().len() != predictions.occasions().len()
-                {
+                if other.predictions().len() != predictions.predictions().len() {
                     bail!("prediction count mismatch for subject '{}'", subject.id());
                 }
             }
-            for (point_index, (point, block)) in predictions
-                .predictions()
-                .iter()
-                .zip(predictions.occasions())
-                .enumerate()
-            {
+            for (point_index, point) in predictions.predictions().iter().enumerate() {
                 let conditional_point =
                     conditional_predictions.map(|values| &values.predictions()[point_index]);
                 if let Some(other) = conditional_point {
-                    validate_prediction_pair(
-                        subject.id(),
-                        point,
-                        *block,
-                        other,
-                        conditional_predictions
-                            .expect("conditional predictions exist")
-                            .occasions()[point_index],
-                    )?;
+                    validate_prediction_pair(subject.id(), point, other)?;
                 }
                 let output_index = self
                     .residual_error_estimates
                     .iter()
-                    .find(|estimate| estimate.output == point.output().as_str())
+                    .find(|estimate| estimate.output == point.outeq().as_str())
                     .map(|estimate| estimate.output_index)
                     .with_context(|| {
                         format!(
                             "prediction output '{}' is not declared for subject '{}'",
-                            point.output(),
+                            point.outeq(),
                             subject.id()
                         )
                     })?;
@@ -3857,7 +3836,7 @@ impl<E: Equation> ParametricResult<E> {
                     subject: subject.id().clone(),
                     time: point.time(),
                     output_index,
-                    block: *block,
+                    block: point.occasion(),
                     observation: point.observation(),
                     censoring: censor_text(point.censoring()).to_string(),
                     population_prediction: point.prediction(),
@@ -6079,13 +6058,11 @@ fn statistic(
 fn validate_prediction_pair(
     subject: &str,
     population: &Prediction,
-    population_occasion: usize,
     conditional: &Prediction,
-    conditional_occasion: usize,
 ) -> Result<()> {
     if population.time() != conditional.time()
-        || population.output() != conditional.output()
-        || population_occasion != conditional_occasion
+        || population.outeq() != conditional.outeq()
+        || population.occasion() != conditional.occasion()
         || population.observation() != conditional.observation()
         || population.censoring() != conditional.censoring()
     {

@@ -12,7 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - SAEM for deterministic analytical and ODE models with IIV, IOV, and supported
   residual-error models.
 - Assay and residual likelihood scoring for estimation objectives.
-- Explicit SDE particle filtering and bounded diffusion optimization.
+- Bounded diffusion optimization using pharmsol particle likelihoods.
 - Deterministic one-compartment analytical/ODE prediction and normalized
   conditional-objective parity coverage.
 - Typed parametric numerical-failure termination that returns no partial fit result.
@@ -105,12 +105,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Exponential residual likelihood scoring now uses the same machine-scale floor
   as the canonical residual scale and observed-information derivatives.
 - Integrate with pharmsol prediction and simulation APIs.
-- Generic SDE fitting is unsupported; use `SdeParticleFilter` for
-  observation-conditioned filtering.
+- pharmsol 0.31 evaluates nonparametric likelihoods and handles SDE particle
+  filtering. Its Equation::log_likelihood replaces the experimental PMcore
+  SdeParticleFilter interface. SAEM supports deterministic equations only.
 - Define the deterministic analytical/ODE SAEM support matrix and fail closed on
   invalid parameter, data, residual, and operational configuration values.
 
 ### Fixed
+
+- Recenter accumulated SAEM covariance when updating the population mean.
+- Report invalid residual fits, preserve exact JSON round trips and resolve
+  numeric input and output labels against declared aliases.
 
 - Update coupled covariate raw first/second moments with one common SAEM gain so
   the Gaussian moment history remains realizable. Apply exploration robustness
@@ -138,6 +143,59 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Preserve sparse residual-output indices and valid fixed-zero combined-error
   components when reconstructing parametric warm starts and when accumulating,
   validating, and installing averaged SAEM estimates.
+
+## [0.30.0](https://github.com/LAPKB/PMcore/compare/v0.29.0...v0.30.0) - 2026-12-10
+
+### Added
+
+- [**breaking**] update pharmsol to 0.31.0 ([#336](https://github.com/LAPKB/PMcore/pull/336))
+
+### Fixed
+
+- add assay error variance to pred.csv ([#339](https://github.com/LAPKB/PMcore/pull/339))
+- *(npod)* keep suggested support points inside the parameter bounds ([#332](https://github.com/LAPKB/PMcore/pull/332))
+
+### Other
+
+- Update approx requirement from 0.5.1 to 0.7.0 ([#338](https://github.com/LAPKB/PMcore/pull/338))
+- release v0.29.0 ([#329](https://github.com/LAPKB/PMcore/pull/329))
+
+## [0.29.0](https://github.com/LAPKB/PMcore/compare/v0.28.0...v0.29.0) - 2026-09-15
+
+### Other
+
+- Bump version from 0.28.0 to 0.29.0 ([#328](https://github.com/LAPKB/PMcore/pull/328))
+- update pharmsol to 0.29.2 ([#327](https://github.com/LAPKB/PMcore/pull/327))
+- Generate predictions in parallell ([#324](https://github.com/LAPKB/PMcore/pull/324))
+- update pharmsol to 0.29.1 ([#325](https://github.com/LAPKB/PMcore/pull/325))
+
+## [0.28.0](https://github.com/LAPKB/PMcore/compare/v0.27.1...v0.28.0) - 2026-08-28
+
+### Added
+
+- Update to pharmsol 0.29.0 ([#317](https://github.com/LAPKB/PMcore/pull/317))
+
+### Other
+
+- Skip result JSON output ([#318](https://github.com/LAPKB/PMcore/pull/318))
+
+## [0.27.1](https://github.com/LAPKB/PMcore/compare/v0.27.0...v0.27.1) - 2026-08-19
+
+### Other
+
+- Update pharmsol to 0.28.8 ([#313](https://github.com/LAPKB/PMcore/pull/313))
+
+## [0.27.0](https://github.com/LAPKB/PMcore/compare/v0.26.3...v0.27.0) - 2026-08-12
+
+### Other
+
+- Update pharmsol dependency version to 0.28.7 ([#310](https://github.com/LAPKB/PMcore/pull/310))
+
+## [0.26.3](https://github.com/LAPKB/PMcore/compare/v0.26.2...v0.26.3) - 2026-08-07
+
+### Other
+
+- bump pharmsol to 0.28.6 ([#308](https://github.com/LAPKB/PMcore/pull/308))
 
 ## [0.26.2](https://github.com/LAPKB/PMcore/compare/v0.26.1...v0.26.2) - 2026-07-28
 

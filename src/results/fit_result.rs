@@ -1,6 +1,6 @@
 use anyhow::{bail, Context};
 use ndarray::Array2;
-use pharmsol::simulator::prediction::SubjectPredictions;
+use pharmsol::prelude::simulator::SubjectPredictions;
 use pharmsol::{Data, Equation, Event, Subject};
 use serde::{Deserialize, Serialize};
 
@@ -888,10 +888,10 @@ impl<E: Equation> ParametricResult<E> {
         tad: f64,
     ) -> anyhow::Result<Vec<SubjectPredictions>>
     where
-        E: pharmsol::equation::EquationTypes<P = SubjectPredictions>,
+        E: pharmsol::Equation<P = SubjectPredictions>,
     {
         self.validate_prediction_metadata()?;
-        let expanded = self.data.clone().expand(idelta, tad, &[]);
+        let expanded = self.data.clone().expand(idelta, tad);
         self.validate_expanded_subjects(&expanded)?;
         let population_phi = self
             .covariate_model
@@ -913,14 +913,12 @@ impl<E: Equation> ParametricResult<E> {
                     .as_ref()
                     .map(|rows| rows[subject_index].psi())
                     .unwrap_or(&self.population_estimates);
-                self.equation
-                    .estimate_predictions_dense(subject, parameters)
-                    .with_context(|| {
-                        format!(
-                            "population prediction failed for subject '{}'",
-                            subject.id()
-                        )
-                    })
+                self.equation.predict(subject, parameters).with_context(|| {
+                    format!(
+                        "population prediction failed for subject '{}'",
+                        subject.id()
+                    )
+                })
             })
             .collect()
     }
@@ -935,7 +933,7 @@ impl<E: Equation> ParametricResult<E> {
         tad: f64,
     ) -> anyhow::Result<Vec<SubjectPredictions>>
     where
-        E: pharmsol::equation::EquationTypes<P = SubjectPredictions>,
+        E: pharmsol::Equation<P = SubjectPredictions>,
     {
         self.validate_prediction_metadata()?;
         if self.random_effect_indices.is_empty() && self.iov_effect_indices.is_empty() {
@@ -947,7 +945,7 @@ impl<E: Equation> ParametricResult<E> {
             );
         }
 
-        let expanded = self.data.clone().expand(idelta, tad, &[]);
+        let expanded = self.data.clone().expand(idelta, tad);
         self.validate_expanded_subjects(&expanded)?;
         if self.conditional_modes.len() != expanded.subjects().len() {
             bail!(
@@ -1007,7 +1005,7 @@ impl<E: Equation> ParametricResult<E> {
                     }
                     return self
                         .equation
-                        .estimate_predictions_dense(subject, &mode.parameters)
+                        .predict(subject, &mode.parameters)
                         .with_context(|| {
                             format!(
                                 "conditional prediction failed for subject '{}'",
@@ -1025,7 +1023,6 @@ impl<E: Equation> ParametricResult<E> {
                     );
                 }
                 let mut combined = SubjectPredictions::default();
-                combined.set_id(subject.id().clone());
                 for (occasion, kappa) in subject.occasions().iter().zip(&mode.kappas) {
                     if kappa.subject_id != *subject.id() {
                         bail!(
@@ -1073,7 +1070,7 @@ impl<E: Equation> ParametricResult<E> {
                         Subject::from_occasions(subject.id().clone(), vec![occasion.clone()]);
                     let predictions = self
                         .equation
-                        .estimate_predictions_dense(&occasion_subject, &parameters)
+                        .predict(&occasion_subject, &parameters)
                         .with_context(|| {
                             format!(
                                 "conditional prediction failed for subject '{}' occasion {}",
@@ -1096,7 +1093,9 @@ impl<E: Equation> ParametricResult<E> {
                         );
                     }
                     for prediction in predictions.predictions().iter().cloned() {
-                        combined.add_prediction(prediction, occasion.index());
+                        let mut prediction = prediction;
+            *prediction.mut_occasion() = occasion.index();
+            combined.add_prediction(prediction);
                     }
                 }
                 Ok(combined)

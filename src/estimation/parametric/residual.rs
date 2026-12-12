@@ -47,7 +47,7 @@ impl ResidualSufficientStatistics {
         P: Predictions,
     {
         let mut statistics = Self::zero(error_models.len());
-        predictions.for_each_prediction(|prediction| {
+        predictions.get_predictions().iter().for_each(|prediction| {
             statistics.accumulate_prediction(prediction, error_models);
         });
         statistics
@@ -61,7 +61,7 @@ impl ResidualSufficientStatistics {
         let Some(observation) = prediction.observation() else {
             return;
         };
-        let Some(outeq) = error_models.output_index(prediction.output()) else {
+        let Some(outeq) = error_models.output_index(prediction.outeq()) else {
             return;
         };
         let Some(model) = error_models.get(outeq) else {
@@ -160,7 +160,7 @@ pub(crate) fn residual_statistics_for_subject<E: Equation>(
     parameters: &[f64],
     error_models: &ParametricErrorModels,
 ) -> Result<ResidualSufficientStatistics> {
-    let predictions = equation.estimate_predictions_dense(subject, parameters)?;
+    let predictions = equation.predict(subject, parameters)?;
     Ok(ResidualSufficientStatistics::from_predictions(
         &predictions,
         error_models,
@@ -456,29 +456,35 @@ pub(crate) fn optimize_combined_residual(
     let state = result.state;
     let best_is_valid =
         state.best_cost.is_finite() && state.best_cost < RESIDUAL_OPTIMIZER_NON_FINITE_PENALTY;
+    anyhow::ensure!(
+        best_is_valid,
+        "combined residual optimizer did not return a finite valid objective"
+    );
     let best = state
         .best_param
-        .clone()
-        .filter(|_| best_is_valid)
-        .unwrap_or(initial);
+        .as_ref()
+        .ok_or_else(|| anyhow::anyhow!("combined residual optimizer returned no candidate"))?;
     let cost = CombinedResidualCost {
         observations,
         minimum_sigma,
         initial_sigmas,
         estimated,
     };
-    let [additive_sd, proportional_sd] = cost.unpack(&best).ok_or_else(|| {
+    let [additive_sd, proportional_sd] = cost.unpack(best).ok_or_else(|| {
         anyhow::anyhow!("combined residual optimizer returned invalid coordinates")
     })?;
     let objective = combined_residual_nll(observations, additive_sd, proportional_sd);
+    anyhow::ensure!(
+        objective.is_finite(),
+        "combined residual optimizer returned a non-finite objective"
+    );
     let termination_reason = state.get_termination_reason();
 
     Ok(CombinedResidualSolution {
         additive_sd,
         proportional_sd,
         objective,
-        converged: best_is_valid
-            && matches!(termination_reason, Some(TerminationReason::SolverConverged)),
+        converged: matches!(termination_reason, Some(TerminationReason::SolverConverged)),
         iterations: state.iter,
         termination: termination_reason
             .map(ToString::to_string)
@@ -866,6 +872,16 @@ mod tests {
         let expected = 0.5 * (variance.ln() + 1.0 / variance);
 
         assert!((combined_residual_nll(&observations, 0.5, 0.1) - expected).abs() < 1e-12);
+    }
+
+    #[test]
+    fn combined_residual_optimizer_rejects_an_all_invalid_objective() {
+        let invalid = [ResidualObservation {
+            observation: f64::NAN,
+            prediction: 1.0,
+        }];
+        let result = optimize_combined_residual(&invalid, 0.7, 0.25, [true, true], 1e-6, 50);
+        assert!(result.is_err());
     }
 
     #[test]

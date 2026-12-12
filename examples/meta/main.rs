@@ -10,15 +10,12 @@ fn main() -> Result<()> {
         params: [cls, fm, k20, relv, theta1, theta2, vs],
         covariates: [wt, pkvisit],
         states: [central, metabolite],
-        outputs: [outeq_1, outeq_2],
-        routes: [
-            infusion(input_1) -> central,
-        ],
+        outputs: [cp, cm],
         diffeq: |x, _t, dx| {
             let cl = cls * ((pkvisit - 1.0) * theta1).exp() * (wt / 70.0).powf(0.75);
             let v = vs * ((pkvisit - 1.0) * theta2).exp() * (wt / 70.0);
             let ke = cl / v;
-            dx[central] = -ke * x[central] * (1.0 - fm) - fm * x[central];
+            dx[central] = infusion[iv] - ke * x[central] * (1.0 - fm) - fm * x[central];
             dx[metabolite] = fm * x[central] - k20 * x[metabolite];
         },
         out: |x, _t, y| {
@@ -26,12 +23,10 @@ fn main() -> Result<()> {
             let v = vs * ((pkvisit - 1.0) * theta2).exp() * (wt / 70.0);
             let v2 = relv * v;
             let _ke = cl / v;
-            y[outeq_1] = x[central] / v;
-            y[outeq_2] = x[metabolite] / v2;
+            y[cp] = x[central] / v;
+            y[cm] = x[metabolite] / v2;
         },
-    }
-    .with_tolerances(1e-10, 1e-12)
-    .with_solver(OdeSolver::ExplicitRk(ExplicitRkTableau::Tsit45));
+    };
 
     let data = data::read_pmetrics("examples/meta/meta.csv")?;
     let parameters = ParameterSpace::bounded()
@@ -45,11 +40,11 @@ fn main() -> Result<()> {
     let prior = Theta::sobol_default(&parameters)?;
     let error_models = AssayErrorModels::new()
         .add(
-            "outeq_1",
+            "cp",
             AssayErrorModel::proportional(ErrorPoly::new(1.0, 0.1, 0.0, 0.0), 5.0),
         )?
         .add(
-            "outeq_2",
+            "cm",
             AssayErrorModel::proportional(ErrorPoly::new(1.0, 0.1, 0.0, 0.0), 5.0),
         )?;
     EstimationProblem::nonparametric(eq, data, prior, error_models)?

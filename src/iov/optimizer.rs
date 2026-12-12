@@ -6,10 +6,10 @@ use std::sync::{
 use argmin::core::{CostFunction, Error, Executor};
 use argmin::solver::neldermead::NelderMead;
 use pharmsol::equation::SDE;
-use pharmsol::{Data, Parameters};
+use pharmsol::{Data, Equation, Parameters};
 
 use super::DiffusionConfig;
-use crate::{AssayErrorModels, SdeParticleConfig, SdeParticleFilter};
+use crate::AssayErrorModels;
 
 const INVALID_CANDIDATE_COST: f64 = 1e10;
 
@@ -23,7 +23,7 @@ pub(crate) struct SigmaCost<'a> {
     error_models: &'a AssayErrorModels,
     responsibilities: Option<&'a [f64]>,
     n_total: usize,
-    particle_count: usize,
+
     seed: AtomicU64,
     execution_error: Mutex<Option<String>>,
 }
@@ -39,7 +39,6 @@ impl<'a> SigmaCost<'a> {
         parameter_names: Vec<String>,
         error_models: &'a AssayErrorModels,
         responsibilities: Option<&'a [f64]>,
-        particle_count: usize,
     ) -> Self {
         Self {
             sde,
@@ -51,7 +50,7 @@ impl<'a> SigmaCost<'a> {
             error_models,
             responsibilities,
             n_total: primary.len() + sigma_indices.len(),
-            particle_count,
+
             seed: AtomicU64::new(0),
             execution_error: Mutex::new(None),
         }
@@ -109,27 +108,20 @@ impl CostFunction for SigmaCost<'_> {
             }
         };
         let call = self.seed.fetch_add(1, Ordering::Relaxed);
-        let config = SdeParticleConfig::new(self.particle_count)
-            .with_process_seed(call.wrapping_mul(2))
-            .with_resampling_seed(call.wrapping_mul(2).wrapping_add(1));
-
+        let sde = self.sde.clone().with_seed(call);
         let mut total = 0.0;
         for (subject_index, subject) in self.data.subjects().iter().enumerate() {
-            let result =
-                match self
-                    .sde
-                    .particle_filter(subject, &parameters, self.error_models, &config)
-                {
-                    Ok(result) => result,
-                    Err(error) => {
-                        self.record_execution_error(error.to_string());
-                        return Ok(INVALID_CANDIDATE_COST);
-                    }
-                };
+            let result = match sde.log_likelihood(subject, &parameters, self.error_models) {
+                Ok(value) => value,
+                Err(error) => {
+                    self.record_execution_error(error.to_string());
+                    return Ok(INVALID_CANDIDATE_COST);
+                }
+            };
             let responsibility = self
                 .responsibilities
                 .map_or(1.0, |values| values[subject_index]);
-            total += responsibility * result.log_value;
+            total += responsibility * result;
         }
         if !total.is_finite() {
             self.record_execution_error("particle-filter objective is non-finite".to_string());

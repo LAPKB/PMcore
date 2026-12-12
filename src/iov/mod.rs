@@ -212,11 +212,6 @@ impl DiffusionOptimize for SDE {
             }
         }
 
-        let particle_count = sde
-            .metadata()
-            .and_then(|metadata| metadata.particles())
-            .ok_or_else(|| anyhow::anyhow!("SDE metadata must declare its particle count"))?;
-
         let outcomes = (0..support_points)
             .into_par_iter()
             .map(|support_index| {
@@ -242,7 +237,6 @@ impl DiffusionOptimize for SDE {
                     parameter_names.clone(),
                     error_models,
                     responsibilities.as_deref(),
-                    particle_count,
                 );
                 optimizer::optimize_sigma(cost, &sigma, &sigma_bounds, &config).with_context(|| {
                     format!("diffusion optimization failed for support point {support_index}")

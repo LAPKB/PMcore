@@ -289,7 +289,7 @@ fn population_predictions_match_direct_execution_and_metadata() {
         )
         .unwrap();
     let predictions = result.population_predictions(0.25, 0.0).unwrap();
-    let expanded = result.data().clone().expand(0.25, 0.0, &[]);
+    let expanded = result.data().clone().expand(0.25, 0.0);
 
     assert_eq!(predictions.len(), expanded.subjects().len());
     assert_eq!(expanded.subjects()[0].id(), "s1");
@@ -297,7 +297,7 @@ fn population_predictions_match_direct_execution_and_metadata() {
     for (subject, actual) in expanded.subjects().iter().zip(&predictions) {
         let expected = result
             .equation()
-            .estimate_predictions_dense(subject, result.population_parameters())
+            .predict(subject, result.population_parameters())
             .unwrap();
         assert_prediction_points_equal(actual, &expected);
     }
@@ -321,7 +321,7 @@ fn sparse_output_prediction_expansion_preserves_observed_outputs_only() {
         assert!(predictions
             .predictions()
             .iter()
-            .all(|prediction| prediction.output().as_str() == "measured"));
+            .all(|prediction| prediction.outeq().as_str() == "measured"));
     }
     let tables = result.tables(0.25, 0.0).unwrap();
     assert!(tables
@@ -368,11 +368,10 @@ fn iov_conditional_predictions_use_each_occasion_kappa_in_order() {
 
     let actual = result.conditional_predictions(0.25, 0.0).unwrap();
     assert_eq!(actual.len(), 1);
-    let expanded = result.data().clone().expand(0.25, 0.0, &[]);
+    let expanded = result.data().clone().expand(0.25, 0.0);
     let subject = &expanded.subjects()[0];
     let mode = &result.conditional_modes()[0];
-    let mut expected = pharmsol::simulator::prediction::SubjectPredictions::default();
-    expected.set_id(subject.id().clone());
+    let mut expected = pharmsol::prelude::simulator::SubjectPredictions::default();
     for (occasion, kappa) in subject.occasions().iter().zip(&mode.kappas) {
         let parameters = occasion_psi(
             result.population_parameters(),
@@ -387,20 +386,22 @@ fn iov_conditional_predictions_use_each_occasion_kappa_in_order() {
             Subject::from_occasions(subject.id().clone(), vec![occasion.clone()]);
         for prediction in result
             .equation()
-            .estimate_predictions_dense(&occasion_subject, &parameters)
+            .predict(&occasion_subject, &parameters)
             .unwrap()
             .predictions()
             .iter()
             .cloned()
         {
-            expected.add_prediction(prediction, occasion.index());
+            let mut prediction = prediction;
+            *prediction.mut_occasion() = occasion.index();
+            expected.add_prediction(prediction);
         }
     }
     assert_prediction_points_equal(&actual[0], &expected);
     assert!(actual[0]
-        .occasions()
+        .predictions()
         .windows(2)
-        .any(|pair| pair[0] != pair[1]));
+        .any(|pair| pair[0].occasion() != pair[1].occasion()));
     let occasion_predictions = subject
         .occasions()
         .iter()
@@ -408,14 +409,186 @@ fn iov_conditional_predictions_use_each_occasion_kappa_in_order() {
             actual[0]
                 .predictions()
                 .iter()
-                .zip(actual[0].occasions())
-                .find(|(prediction, prediction_occasion)| {
-                    **prediction_occasion == occasion.index() && prediction.observation().is_some()
+                .find(|prediction| {
+                    prediction.occasion() == occasion.index() && prediction.observation().is_some()
                 })
                 .unwrap()
-                .0
                 .prediction()
         })
         .collect::<Vec<_>>();
     assert_ne!(occasion_predictions[0], occasion_predictions[1]);
+}
+
+#[test]
+fn smoothing_covariance_centers_the_accumulated_draws() {
+    // At gains 1 and 1/2, each draw has weight 1/4. The first
+    // coordinate has offsets [-1, 1, 1, 3] from its initial log mean.
+    let mut state = SaemState::from_problem(
+        constant_error_problem(),
+        &SaemConfig::new()
+            .n_chains(2)
+            .burn_in(0)
+            .k1_iterations(4)
+            .k2_iterations(2),
+    )
+    .unwrap();
+    for (cycle, x) in [(5, [-1.0, 1.0]), (6, [1.0, 3.0])] {
+        state.cycle = cycle;
+        state.etas[0].fill(vec![x[0], -1.0]);
+        state.etas[1].fill(vec![x[1], 1.0]);
+        state.m_step().unwrap();
+    }
+    let mean = state.population_parameters[0].ln() - 0.2_f64.ln();
+    let variance = state.omega[[0, 0]];
+    assert!((mean - 1.0).abs() < 1e-10);
+    assert!((variance - 2.0).abs() < 1e-10, "variance = {variance}");
+    assert!((state.omega[[1, 1]] - 1.0).abs() < 1e-10);
+}
+
+#[test]
+fn smoothing_covariance_respects_fixed_population_means() {
+    // The second log mean is fixed. Its accumulated residuals need not average to zero.
+    let model = EstimationProblem::parametric(one_compartment(), data())
+        .parameter(Parameter::log("ke").with_initial(0.2))
+        .parameter(Parameter::log("v").with_initial(10.0).fixed())
+        .omega(Omega::diagonal([("ke", 1.0), ("v", 1.0)]).covariance("ke", "v", 0.1))
+        .error_model("0", ResidualErrorModel::constant(1.0))
+        .build()
+        .unwrap();
+    let mut state = SaemState::from_problem(
+        model,
+        &SaemConfig::new()
+            .n_chains(2)
+            .burn_in(0)
+            .k1_iterations(4)
+            .k2_iterations(2),
+    )
+    .unwrap();
+    for (cycle, a, b) in [(5, [-1.0, 0.0], [1.0, 2.0]), (6, [1.0, 1.0], [3.0, 3.0])] {
+        state.cycle = cycle;
+        state.etas[0].fill(a.to_vec());
+        state.etas[1].fill(b.to_vec());
+        state.m_step().unwrap();
+    }
+    // Final residuals (-2,0), (0,2), (0,1), (2,3).
+    let expected = ndarray::array![[2.0, 1.5], [1.5, 3.5]];
+    assert!(state
+        .omega
+        .iter()
+        .zip(expected.iter())
+        .all(|(a, b)| (a - b).abs() < 1e-10));
+}
+
+#[test]
+fn smoothing_covariance_matches_raw_moments_after_exploration() {
+    // Use a non-harmonic gain and correlated effects. Damped exploration
+    // statistics must drop out at the first smoothing step.
+    let mut state = SaemState::from_problem(
+        correlated_omega_problem(),
+        &SaemConfig::new()
+            .n_chains(2)
+            .burn_in(1)
+            .k1_iterations(4)
+            .k2_iterations(6)
+            .averaged_iterates(0.75),
+    )
+    .unwrap();
+    for cycle in 1..=10 {
+        state.cycle = cycle;
+        let x = cycle as f64 / 12.0;
+        state.etas[0] = vec![vec![x, 0.4], vec![-0.3, -x]];
+        state.etas[1] = vec![vec![0.1, x], vec![0.2, -0.5]];
+        state.m_step().unwrap();
+        if cycle > 4 {
+            let expected = state
+                .sufficient_statistics
+                .covariance_around_mean(&[0, 1], &state.sufficient_statistics.mean_phi)
+                .unwrap();
+            for ((row, col), value) in expected.indexed_iter() {
+                assert!(
+                    (state.omega[[row, col]] - value).abs() < 1e-10,
+                    "cycle {cycle}, entry ({row}, {col})"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn samplers_recover_gaussian_conditional_moments_with_native_random_draws() {
+    // eta ~ N(0,1), log(v) = eta, y_j | eta ~ N(eta,1). Two observations
+    // give posterior N((y1+y2)/3, 1/3), independently of saemix.
+    for compatibility in [false, true] {
+        let equation = analytical! {
+            name: "gaussian_conditional",
+            params: [ke, v], states: [central], outputs: [cp],
+            routes: [bolus(iv) -> central],
+            structure: one_compartment,
+            out: |_x, _p, _t, _cov, y| { y[cp] = v.ln(); },
+        };
+        let data = Data::new(vec![
+            Subject::builder("s1")
+                .bolus(0.0, 1.0, "iv")
+                .observation(1.0, 1.0, "cp")
+                .observation(2.0, 2.0, "cp")
+                .build(),
+            Subject::builder("s2")
+                .bolus(0.0, 1.0, "iv")
+                .observation(1.0, -0.5, "cp")
+                .observation(2.0, -1.0, "cp")
+                .build(),
+        ]);
+        let model = EstimationProblem::parametric(equation, data)
+            .parameter(
+                Parameter::log("ke")
+                    .with_initial(0.2)
+                    .fixed()
+                    .without_random_effect(),
+            )
+            .parameter(Parameter::log("v").with_initial(1.0))
+            .omega(Omega::diagonal([("v", 1.0)]))
+            .error_model("cp", ResidualErrorModel::constant(1.0))
+            .build()
+            .unwrap();
+        let config = SaemConfig::new()
+            .seed(72041)
+            .n_chains(64)
+            .mcmc_iterations(4)
+            .burn_in(10)
+            .k1_iterations(100)
+            .k2_iterations(200);
+        let config = if compatibility {
+            config.saemix_mcmc([2, 2, 0, 0])
+        } else {
+            config
+        };
+        let mut state = SaemState::from_problem(model, &config).unwrap();
+        let mut sums = [(0.0, 0.0); 2];
+        // Freeze the population model and keep 200 rounds of 64 chains per subject.
+        for cycle in 1..=300 {
+            state.cycle = cycle;
+            state.e_step().unwrap();
+            if cycle > 100 {
+                for (sum, chains) in sums.iter_mut().zip(&state.etas) {
+                    for eta in chains {
+                        sum.0 += eta[0];
+                        sum.1 += eta[0].powi(2);
+                    }
+                }
+            }
+        }
+        let count = 200.0 * 64.0;
+        for ((sum, sum_sq), target) in sums.into_iter().zip([1.0, -0.5]) {
+            let mean = sum / count;
+            let variance = sum_sq / count - mean * mean;
+            assert!(
+                (mean - target).abs() < 0.04,
+                "compatibility={compatibility}, mean={mean}"
+            );
+            assert!(
+                (variance - 1.0 / 3.0).abs() < 0.04,
+                "compatibility={compatibility}, variance={variance}"
+            );
+        }
+    }
 }

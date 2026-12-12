@@ -1,10 +1,30 @@
-//! Population pharmacokinetic estimation algorithms and result types.
+//! PMcore is a framework for developing and running population pharmacokinetic algorithms.
 //!
-//! PMcore provides nonparametric algorithms, SAEM for deterministic analytical
-//! and ODE models, and explicit SDE particle filtering. Models and data are
-//! supplied through [pharmsol], configured with [`estimation::EstimationProblem`],
-//! and run with an algorithm from [`algorithms`]. Generic SDE fitting through
-//! [`estimation::EstimationProblem`] is unsupported.
+//! # Algorithm Types
+//!
+//! ## Non-Parametric Algorithms
+//! Represent the population distribution as a discrete set of support points with associated weights.
+//! - NPAG (Non-Parametric Adaptive Grid)
+//! - NPOD (Non-Parametric Optimal Design)
+//! - NPMAP (Maximum a posteriori reweighting)
+//!
+//! ## Parametric algorithms
+//! SAEM estimates population parameters and the distribution of individual
+//! effects for deterministic analytical and ODE models.
+//!
+//! # Public Interface
+//!
+//! PMcore centers on the estimation interface in [estimation]. Models are defined in
+//! [model], configured with [estimation::EstimationProblem], and then executed with the
+//! selected algorithm.
+//!
+//! # Data format
+//!
+//! PMcore is heavily linked to [pharmsol], which provides the data structures and routines for handling
+//! pharmacokinetic data. The data is stored in a [pharmsol::Data] structure, and can either be read
+//! from a CSV file, using `pharmsol::data::parse_pmetrics::read_pmetrics`, or created dynamically
+//! using the [pharmsol::data::builder::SubjectBuilder].
+//!
 
 /// Provides the various algorithms used within the framework
 pub mod algorithms;
@@ -27,18 +47,16 @@ pub use std::collections::HashMap;
 
 #[allow(deprecated)]
 pub use estimation::{
-    AssayErrorModel, AssayErrorModels, AssayLikelihoodError, BoundAssayErrorModels,
-    ConditionalCurvatureDiagnostics, ConditionalCurvatureRegularization,
-    ConditionalCurvatureStatus, ConditionalCurvatureUnavailableReason, ConditionalModeMetadata,
-    CovariateEffect, CovariateEffectFamily, CovariateEstimate, CovariateGlsProblem, CovariateModel,
-    CovariateMstepError, CovariateValidationError, ErrorModel, ErrorModelError, ErrorPoly,
-    EtaMapShrinkage, EtaPosteriorMeanShrinkage, Factor, JointLatentCoordinate,
-    JointLatentCoordinateKind, KappaMapShrinkage, KappaPosteriorMeanShrinkage,
-    MarginalLikelihoodConfig, MarginalLikelihoodDiagnostics, MarginalLikelihoodFailureReason,
-    MarginalLikelihoodMethod, MarginalLikelihoodProposal, MarginalLikelihoodStatus,
-    MarginalLikelihoodSubjectFailure, NormalDistributionError, ParametricConstraint,
-    ProposalScaleSource, ResidualErrorModel, ResidualErrorModels, SdeParticleConfig,
-    SdeParticleError, SdeParticleFilter, SdeParticleRecord, SdeParticleResult,
+    AssayErrorModel, AssayErrorModels, ConditionalCurvatureDiagnostics,
+    ConditionalCurvatureRegularization, ConditionalCurvatureStatus,
+    ConditionalCurvatureUnavailableReason, ConditionalModeMetadata, CovariateEffect,
+    CovariateEffectFamily, CovariateEstimate, CovariateGlsProblem, CovariateModel,
+    CovariateMstepError, CovariateValidationError, ErrorPoly, EtaMapShrinkage,
+    EtaPosteriorMeanShrinkage, JointLatentCoordinate, JointLatentCoordinateKind, KappaMapShrinkage,
+    KappaPosteriorMeanShrinkage, MarginalLikelihoodConfig, MarginalLikelihoodDiagnostics,
+    MarginalLikelihoodFailureReason, MarginalLikelihoodMethod, MarginalLikelihoodProposal,
+    MarginalLikelihoodStatus, MarginalLikelihoodSubjectFailure, NormalDistributionError,
+    ParametricConstraint, ProposalScaleSource, ResidualErrorModel, ResidualErrorModels,
     ShrinkageDiagnostics, ShrinkageUnavailableReason, ShrinkageValue, SubjectCovariateDesign,
     SubjectCovariateValue, SubjectPopulationParameters,
 };
@@ -61,25 +79,23 @@ pub mod prelude {
     pub use crate::estimation::Parametric;
     #[allow(deprecated)]
     pub use crate::estimation::{
-        AssayErrorModel, AssayErrorModels, AssayLikelihoodError, BoundAssayErrorModels,
-        ConditionalCurvatureDiagnostics, ConditionalCurvatureRegularization,
-        ConditionalCurvatureStatus, ConditionalCurvatureUnavailableReason, ConditionalModeMetadata,
-        CovarianceStabilityConfig, CovariateEffect, CovariateEffectFamily, CovariateEstimate,
-        CovariateGlsProblem, CovariateModel, CovariateMstepError, CovariateValidationError,
-        ErrorModel, ErrorModelError, ErrorModels, ErrorPoly, EstimationProblem, EtaMapShrinkage,
-        EtaPosteriorMeanShrinkage, Factor, FitProgress, Iov, JointLatentCoordinate,
-        JointLatentCoordinateKind, KappaMapShrinkage, KappaPosteriorMeanShrinkage, LugsailConfig,
-        MarginalLikelihoodConfig, MarginalLikelihoodDiagnostics, MarginalLikelihoodFailureReason,
-        MarginalLikelihoodMethod, MarginalLikelihoodProposal, MarginalLikelihoodStatus,
-        MarginalLikelihoodSubjectFailure, MarkovSimulationVarianceConfig, NcnpagConfig,
-        NonParametricAlgorithm, NonparametricCycleProgress, NormalDistributionError, NpagConfig,
-        NpmapConfig, NpodConfig, Omega, OperationalConvergenceConfig, ParametricAlgorithm,
-        ParametricConstraint, ParametricErrorModel, ParametricErrorModels, ParametricPrior,
-        ProposalScaleSource, ResidualErrorModel, ResidualErrorModels, SaemConfig,
-        SaemEstimatorPolicy, SaemixMcmcConfig, SdeParticleConfig, SdeParticleError,
-        SdeParticleFilter, SdeParticleRecord, SdeParticleResult, ShrinkageDiagnostics,
-        ShrinkageUnavailableReason, ShrinkageValue, SubjectCovariateDesign, SubjectCovariateValue,
-        SubjectMarginalLikelihoodDiagnostics, SubjectPopulationParameters,
+        AssayErrorModel, AssayErrorModels, ConditionalCurvatureDiagnostics,
+        ConditionalCurvatureRegularization, ConditionalCurvatureStatus,
+        ConditionalCurvatureUnavailableReason, ConditionalModeMetadata, CovarianceStabilityConfig,
+        CovariateEffect, CovariateEffectFamily, CovariateEstimate, CovariateGlsProblem,
+        CovariateModel, CovariateMstepError, CovariateValidationError, ErrorModels, ErrorPoly,
+        EstimationProblem, EtaMapShrinkage, EtaPosteriorMeanShrinkage, FitProgress, Iov,
+        JointLatentCoordinate, JointLatentCoordinateKind, KappaMapShrinkage,
+        KappaPosteriorMeanShrinkage, LugsailConfig, MarginalLikelihoodConfig,
+        MarginalLikelihoodDiagnostics, MarginalLikelihoodFailureReason, MarginalLikelihoodMethod,
+        MarginalLikelihoodProposal, MarginalLikelihoodStatus, MarginalLikelihoodSubjectFailure,
+        MarkovSimulationVarianceConfig, NcnpagConfig, NonParametricAlgorithm,
+        NonparametricCycleProgress, NormalDistributionError, NpagConfig, NpmapConfig, NpodConfig,
+        Omega, OperationalConvergenceConfig, ParametricAlgorithm, ParametricConstraint,
+        ParametricErrorModel, ParametricErrorModels, ParametricPrior, ProposalScaleSource,
+        ResidualErrorModel, ResidualErrorModels, SaemConfig, SaemEstimatorPolicy, SaemixMcmcConfig,
+        ShrinkageDiagnostics, ShrinkageUnavailableReason, ShrinkageValue, SubjectCovariateDesign,
+        SubjectCovariateValue, SubjectMarginalLikelihoodDiagnostics, SubjectPopulationParameters,
     };
 
     pub use crate::model::parameter_space::{
@@ -126,8 +142,9 @@ pub mod prelude {
     pub use pharmsol::prelude::*;
 
     // Items required by downstream code that are not part of `pharmsol::prelude`.
-    pub use pharmsol::equation::{EquationTypes, Predictions, ODE, SDE};
-    pub use pharmsol::optimize::effect::get_e2;
+    pub use pharmsol::equation::Predictions;
+    pub use pharmsol::optimize::effect::{estimate_effect_2, estimate_effect_3};
+    pub use pharmsol::{ODE, SDE};
 
     // Organized submodules mirroring pharmsol's grouping.
     pub mod simulator {

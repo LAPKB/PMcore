@@ -1,23 +1,23 @@
 use std::path::Path;
 
-use anyhow::{bail, Context, Result};
+use anyhow::{bail, Result};
 use pharmsol::{
-    prelude::simulator::{Prediction, SubjectPredictions},
-    Censor, Data, Predictions as PredTrait,
+    prelude::{data::AssayErrorModels, simulator::Prediction},
+    Censor, Data, OutputLabel, Predictions as PredTrait,
 };
+use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use crate::{
     estimation::nonparametric::{theta::Theta, weights::Weights},
     estimation::nonparametric::{weighted_median, Posterior},
-    model::EquationMetadataSource,
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NPPredictionRow {
     id: String,
     time: f64,
-    outeq: usize,
+    outeq: OutputLabel,
     block: usize,
     obs: Option<f64>,
     cens: Censor,
@@ -25,6 +25,14 @@ pub struct NPPredictionRow {
     pop_median: f64,
     post_mean: f64,
     post_median: f64,
+    /// Assay error variance at `pop_mean`.
+    pop_mean_var: Option<f64>,
+    /// Assay error variance at `pop_median`.
+    pop_median_var: Option<f64>,
+    /// Assay error variance at `post_mean`.
+    post_mean_var: Option<f64>,
+    /// Assay error variance at `post_median`.
+    post_median_var: Option<f64>,
 }
 
 impl NPPredictionRow {
@@ -34,8 +42,8 @@ impl NPPredictionRow {
     pub fn time(&self) -> f64 {
         self.time
     }
-    pub fn outeq(&self) -> usize {
-        self.outeq
+    pub fn outeq(&self) -> &OutputLabel {
+        &self.outeq
     }
     pub fn block(&self) -> usize {
         self.block
@@ -54,6 +62,38 @@ impl NPPredictionRow {
     }
     pub fn post_median(&self) -> f64 {
         self.post_median
+    }
+    /// Assay error variance evaluated at [`pop_mean`](Self::pop_mean).
+    pub fn pop_mean_var(&self) -> Option<f64> {
+        self.pop_mean_var
+    }
+    /// Assay error variance evaluated at [`pop_median`](Self::pop_median).
+    pub fn pop_median_var(&self) -> Option<f64> {
+        self.pop_median_var
+    }
+    /// Assay error variance evaluated at [`post_mean`](Self::post_mean).
+    pub fn post_mean_var(&self) -> Option<f64> {
+        self.post_mean_var
+    }
+    /// Assay error variance evaluated at [`post_median`](Self::post_median).
+    pub fn post_median_var(&self) -> Option<f64> {
+        self.post_median_var
+    }
+    /// Assay error standard deviation evaluated at [`pop_mean`](Self::pop_mean).
+    pub fn pop_mean_sd(&self) -> Option<f64> {
+        self.pop_mean_var.map(f64::sqrt)
+    }
+    /// Assay error standard deviation evaluated at [`pop_median`](Self::pop_median).
+    pub fn pop_median_sd(&self) -> Option<f64> {
+        self.pop_median_var.map(f64::sqrt)
+    }
+    /// Assay error standard deviation evaluated at [`post_mean`](Self::post_mean).
+    pub fn post_mean_sd(&self) -> Option<f64> {
+        self.post_mean_var.map(f64::sqrt)
+    }
+    /// Assay error standard deviation evaluated at [`post_median`](Self::post_median).
+    pub fn post_median_sd(&self) -> Option<f64> {
+        self.post_median_var.map(f64::sqrt)
     }
 
     pub fn censoring(&self) -> Censor {
@@ -100,7 +140,13 @@ impl NPPredictions {
     ///
     /// The parent directory is created if it does not already exist. The header
     /// matches the fields of [`NPPredictionRow`]:
-    /// `id,time,outeq,block,obs,cens,pop_mean,pop_median,post_mean,post_median`.
+    /// `id,time,outeq,block,obs,cens,pop_mean,pop_median,post_mean,post_median,`
+    /// `pop_mean_var,pop_median_var,post_mean_var,post_median_var`.
+    ///
+    /// The `*_var` columns hold the assay error variance evaluated at the
+    /// corresponding prediction, for use in weighted residuals. They are empty
+    /// when no variance can be computed, for example when the output has no
+    /// error model or the error model gives a zero standard deviation.
     pub fn write(&self, path: &Path) -> Result<()> {
         tracing::debug!("Writing predictions...");
 
@@ -118,123 +164,123 @@ impl NPPredictions {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn calculate(
-        equation: &(impl pharmsol::equation::EquationTypes<P = SubjectPredictions>
-              + EquationMetadataSource),
+        equation: &impl pharmsol::prelude::simulator::Equation,
         data: &Data,
         theta: &Theta,
         w: &Weights,
         posterior: &Posterior,
+        error_models: &AssayErrorModels,
         idelta: f64,
         tad: f64,
     ) -> Result<Self> {
-        let mut container = NPPredictions::new();
-
-        let data = data.clone().expand(idelta, tad, &[]);
+        let data = data.clone().expand(idelta, tad);
         let subjects = data.subjects();
 
         if subjects.len() != posterior.matrix().nrows() {
             bail!("Number of subjects and number of posterior means do not match");
         };
 
-        for (subject_index, subject) in subjects.iter().enumerate() {
-            let mut predictions: Vec<Vec<Prediction>> = Vec::new();
-            let mut prediction_occasions = None;
+        let support_points: Vec<Vec<f64>> = theta
+            .matrix()
+            .row_iter()
+            .map(|spp| spp.iter().cloned().collect())
+            .collect();
 
-            for spp in theta.matrix().row_iter() {
-                let spp_values = spp.iter().cloned().collect::<Vec<f64>>();
-                let pred = equation.estimate_predictions_dense(subject, &spp_values)?;
-                match prediction_occasions.as_ref() {
-                    Some(expected) if expected != pred.occasions() => {
-                        bail!("prediction occasion metadata changed across support points")
-                    }
-                    None => prediction_occasions = Some(pred.occasions().clone()),
-                    _ => {}
-                }
-                predictions.push(pred.get_predictions());
-            }
+        let per_subject: Vec<Vec<NPPredictionRow>> = subjects
+            .par_iter()
+            .enumerate()
+            .map(|(subject_index, subject)| -> Result<Vec<NPPredictionRow>> {
+                let predictions: Vec<Vec<Prediction>> = support_points
+                    .par_iter()
+                    .map(|spp| Ok(equation.simulate(subject, spp, None)?.0.get_predictions()))
+                    .collect::<Result<Vec<_>>>()?;
 
-            if predictions.is_empty() {
-                continue;
-            }
+                let Some(first_spp_preds) = predictions.first() else {
+                    return Ok(Vec::new());
+                };
+                let n_points = first_spp_preds.len();
 
-            let mut pop_mean: Vec<f64> = vec![0.0; predictions.first().unwrap().len()];
-            for (i, outer_pred) in predictions.iter().enumerate() {
-                for (j, pred) in outer_pred.iter().enumerate() {
-                    pop_mean[j] += pred.prediction() * w[i];
-                }
-            }
+                let pop_weights: Vec<f64> = (0..predictions.len()).map(|i| w[i]).collect();
+                let post_weights: Vec<f64> = (0..predictions.len())
+                    .map(|i| posterior.matrix()[(subject_index, i)])
+                    .collect();
 
-            let mut pop_median: Vec<f64> = Vec::new();
-            for j in 0..predictions.first().unwrap().len() {
-                let mut values: Vec<f64> = Vec::new();
-                let mut weights: Vec<f64> = Vec::new();
+                let mut pop_mean: Vec<f64> = Vec::with_capacity(n_points);
+                let mut pop_median: Vec<f64> = Vec::with_capacity(n_points);
+                let mut posterior_mean: Vec<f64> = Vec::with_capacity(n_points);
+                let mut posterior_median: Vec<f64> = Vec::with_capacity(n_points);
 
-                for (i, outer_pred) in predictions.iter().enumerate() {
-                    values.push(outer_pred[j].prediction());
-                    weights.push(w[i]);
-                }
+                for j in 0..n_points {
+                    // Prediction at time point `j` for every support point
+                    let values: Vec<f64> = predictions
+                        .iter()
+                        .map(|outer_pred| outer_pred[j].prediction())
+                        .collect();
 
-                let median_val = weighted_median(&values, &weights);
-                pop_median.push(median_val);
-            }
+                    let pm: f64 = values.iter().zip(&pop_weights).map(|(v, wi)| v * wi).sum();
+                    pop_mean.push(pm);
+                    pop_median.push(weighted_median(&values, &pop_weights));
 
-            let mut posterior_mean: Vec<f64> = vec![0.0; predictions.first().unwrap().len()];
-            for (i, outer_pred) in predictions.iter().enumerate() {
-                for (j, pred) in outer_pred.iter().enumerate() {
-                    posterior_mean[j] += pred.prediction() * posterior.matrix()[(subject_index, i)];
-                }
-            }
-
-            let mut posterior_median: Vec<f64> = Vec::new();
-            for j in 0..predictions.first().unwrap().len() {
-                let mut values: Vec<f64> = Vec::new();
-                let mut weights: Vec<f64> = Vec::new();
-
-                for (i, outer_pred) in predictions.iter().enumerate() {
-                    values.push(outer_pred[j].prediction());
-                    weights.push(posterior.matrix()[(subject_index, i)]);
+                    let qm: f64 = values.iter().zip(&post_weights).map(|(v, wi)| v * wi).sum();
+                    posterior_mean.push(qm);
+                    posterior_median.push(weighted_median(&values, &post_weights));
                 }
 
-                let median_val = weighted_median(&values, &weights);
-                posterior_median.push(median_val);
-            }
-
-            if let Some(first_spp_preds) = predictions.first() {
-                let occasions = prediction_occasions
-                    .as_ref()
-                    .context("predictions are present without occasion metadata")?;
-                for (j, p) in first_spp_preds.iter().enumerate() {
-                    let outeq = equation
-                        .equation_metadata()
-                        .and_then(|metadata| metadata.output_for_label(p.output().as_str()))
-                        .with_context(|| {
-                            format!(
-                                "prediction output '{}' is not declared by the model",
-                                p.output()
-                            )
-                        })?;
-                    let block = occasions
-                        .get(j)
-                        .copied()
-                        .context("prediction is missing parallel occasion metadata")?;
-                    let row = NPPredictionRow {
+                Ok(first_spp_preds
+                    .iter()
+                    .enumerate()
+                    .map(|(j, p)| NPPredictionRow {
                         id: subject.id().clone(),
                         time: p.time(),
-                        outeq,
-                        block,
+                        outeq: p.outeq().clone(),
+                        block: p.occasion(),
                         obs: p.observation(),
                         cens: p.censoring(),
                         pop_mean: pop_mean[j],
                         pop_median: pop_median[j],
                         post_mean: posterior_mean[j],
                         post_median: posterior_median[j],
-                    };
-                    container.add(row);
-                }
+                        pop_mean_var: assay_variance(error_models, p, pop_mean[j]),
+                        pop_median_var: assay_variance(error_models, p, pop_median[j]),
+                        post_mean_var: assay_variance(error_models, p, posterior_mean[j]),
+                        post_median_var: assay_variance(error_models, p, posterior_median[j]),
+                    })
+                    .collect())
+            })
+            .collect::<Result<Vec<_>>>()?;
+
+        let mut container = NPPredictions::new();
+        for rows in per_subject {
+            for row in rows {
+                container.add(row);
             }
         }
 
         Ok(container)
     }
+}
+
+/// Assay error variance for `prediction`'s output, evaluated at `value`.
+///
+/// Uses the error polynomial attached to the observation when there is one,
+/// and the output's default polynomial otherwise. Returns `None` when the
+/// output has no usable error model or the resulting variance is not valid
+/// (zero, negative or non-finite).
+fn assay_variance(
+    error_models: &AssayErrorModels,
+    prediction: &Prediction,
+    value: f64,
+) -> Option<f64> {
+    let model = error_models.get(prediction.outeq().as_str())?;
+    let variance = match prediction.errorpoly() {
+        Some(poly) => {
+            let mut model = model.clone();
+            model.set_errorpoly(poly);
+            model.variance_from_value(value)
+        }
+        None => model.variance_from_value(value),
+    };
+    variance.ok()
 }

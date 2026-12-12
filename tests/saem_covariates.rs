@@ -18,8 +18,7 @@ fn ode_model() -> pharmsol::equation::ODE {
         params: [ke, v, bio, frac],
         states: [central],
         outputs: [cp],
-        routes: [bolus(iv) -> central],
-        diffeq: |x, _t, dx| { dx[central] = -ke * x[central]; },
+        diffeq: |x, _t, dx| { dx[central] = bolus[iv] - ke * x[central]; },
         out: |x, _t, y| { y[cp] = bio * frac * x[central] / v; },
     }
 }

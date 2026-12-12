@@ -77,23 +77,6 @@ pub(crate) struct Evaluation {
     pub achievements: Vec<Achievement>,
 }
 
-fn numeric_output_index(output: &pharmsol::OutputLabel) -> Result<usize> {
-    let label = output.as_str();
-    label
-        .parse::<usize>()
-        .ok()
-        .or_else(|| {
-            label
-                .strip_prefix("outeq_")
-                .and_then(|index| index.parse::<usize>().ok())
-        })
-        .ok_or_else(|| {
-            anyhow::anyhow!(
-                "BestDose AUC calculations require numeric observation output labels; got `{output}`"
-            )
-        })
-}
-
 /// Calculate cost function for a candidate dose regimen
 ///
 /// This is the core objective function minimized by the Nelder-Mead optimizer.
@@ -255,15 +238,15 @@ pub(crate) fn evaluate<E: Equation>(
         })
         .collect();
 
-    let obs_outeqs: Vec<usize> = target_subject
+    let obs_outeqs: Vec<OutputLabel> = target_subject
         .occasions()
         .iter()
         .flat_map(|occ| occ.events())
         .filter_map(|event| match event {
-            Event::Observation(obs) => Some(numeric_output_index(obs.outeq())),
+            Event::Observation(obs) => Some(obs.outeq().clone()),
             _ => None,
         })
-        .collect::<Result<Vec<_>>>()?;
+        .collect();
 
     let n_obs = obs_vec.len();
 
@@ -284,10 +267,9 @@ pub(crate) fn evaluate<E: Equation>(
         let preds_i: Vec<f64> = match problem.target_type {
             Target::Concentration => {
                 // Simulate at observation times only
-                let pred = problem
-                    .eq
-                    .estimate_predictions_dense(&target_subject, &spp)?;
-                pred.get_predictions()
+                let pred = problem.eq.simulate(&target_subject, &spp, None)?;
+                pred.0
+                    .get_predictions()
                     .iter()
                     .map(|p| p.prediction())
                     .collect()
@@ -327,73 +309,71 @@ pub(crate) fn evaluate<E: Equation>(
                 }
 
                 // Collect observations with (time, outeq) pairs to preserve original order
-                let obs_time_outeq: Vec<(f64, usize)> = target_subject
+                let obs_time_outeq: Vec<(f64, OutputLabel)> = target_subject
                     .occasions()
                     .iter()
                     .flat_map(|occ| occ.events())
                     .filter_map(|event| match event {
-                        Event::Observation(obs) => {
-                            Some(numeric_output_index(obs.outeq()).map(|outeq| (obs.time(), outeq)))
-                        }
+                        Event::Observation(obs) => Some((obs.time(), obs.outeq().clone())),
                         _ => None,
                     })
-                    .collect::<Result<Vec<_>>>()?;
+                    .collect();
 
-                let mut unique_outeqs: Vec<usize> =
-                    obs_time_outeq.iter().map(|(_, outeq)| *outeq).collect();
+                let mut unique_outeqs: Vec<OutputLabel> = obs_time_outeq
+                    .iter()
+                    .map(|(_, outeq)| outeq.clone())
+                    .collect();
                 unique_outeqs.sort();
                 unique_outeqs.dedup();
 
                 // Add observations at dense times (with dummy values for timing only)
                 for outeq in unique_outeqs.iter() {
                     for &t in &dense_times {
-                        builder = builder.missing_observation(t, *outeq);
+                        builder = builder.missing_observation(t, outeq.as_str());
                     }
                 }
 
                 let dense_subject = builder.build();
 
                 // Simulate at dense times
-                let pred = problem
-                    .eq
-                    .estimate_predictions_dense(&dense_subject, &spp)?;
-                let dense_predictions_with_outeq = pred.get_predictions();
+                let pred = problem.eq.simulate(&dense_subject, &spp, None)?;
+                let dense_predictions_with_outeq = pred.0.get_predictions();
 
                 // Group predictions by outeq using the Prediction struct
-                let mut outeq_predictions: std::collections::HashMap<usize, Vec<f64>> =
+                let mut outeq_predictions: std::collections::HashMap<OutputLabel, Vec<f64>> =
                     std::collections::HashMap::new();
 
                 for prediction in dense_predictions_with_outeq {
                     outeq_predictions
-                        .entry(numeric_output_index(prediction.output())?)
+                        .entry(prediction.outeq().clone())
                         .or_default()
                         .push(prediction.prediction());
                 }
 
                 // Calculate AUC for each outeq separately
-                let mut outeq_aucs: std::collections::HashMap<usize, Vec<f64>> =
+                let mut outeq_aucs: std::collections::HashMap<OutputLabel, Vec<f64>> =
                     std::collections::HashMap::new();
 
-                for &outeq in unique_outeqs.iter() {
-                    let outeq_preds = outeq_predictions.get(&outeq).ok_or_else(|| {
+                for outeq in unique_outeqs.iter() {
+                    let outeq_preds = outeq_predictions.get(outeq).ok_or_else(|| {
                         anyhow::anyhow!("Missing predictions for outeq {}", outeq)
                     })?;
 
                     // Get observation times for this outeq only
                     let outeq_obs_times: Vec<f64> = obs_time_outeq
                         .iter()
-                        .filter(|(_, o)| *o == outeq)
+                        .filter(|(_, o)| o == outeq)
                         .map(|(t, _)| *t)
                         .collect();
 
                     // Calculate AUC at observation times for this outeq
                     let aucs = calculate_auc_at_times(&dense_times, outeq_preds, &outeq_obs_times);
-                    outeq_aucs.insert(outeq, aucs);
+                    outeq_aucs.insert(outeq.clone(), aucs);
                 }
 
                 // Build final AUC vector in original observation order
                 let mut result_aucs = Vec::with_capacity(obs_time_outeq.len());
-                let mut outeq_counters: std::collections::HashMap<usize, usize> =
+                let mut outeq_counters: std::collections::HashMap<OutputLabel, usize> =
                     std::collections::HashMap::new();
 
                 for (_, outeq) in obs_time_outeq.iter() {
@@ -401,7 +381,7 @@ pub(crate) fn evaluate<E: Equation>(
                         .get(outeq)
                         .ok_or_else(|| anyhow::anyhow!("Missing AUC for outeq {}", outeq))?;
 
-                    let counter = outeq_counters.entry(*outeq).or_insert(0);
+                    let counter = outeq_counters.entry(outeq.clone()).or_insert(0);
                     if *counter < aucs.len() {
                         result_aucs.push(aucs[*counter]);
                         *counter += 1;
@@ -449,62 +429,60 @@ pub(crate) fn evaluate<E: Equation>(
                 }
 
                 // Collect observations with (time, outeq) pairs to preserve original order
-                let obs_time_outeq: Vec<(f64, usize)> = target_subject
+                let obs_time_outeq: Vec<(f64, OutputLabel)> = target_subject
                     .occasions()
                     .iter()
                     .flat_map(|occ| occ.events())
                     .filter_map(|event| match event {
-                        Event::Observation(obs) => {
-                            Some(numeric_output_index(obs.outeq()).map(|outeq| (obs.time(), outeq)))
-                        }
+                        Event::Observation(obs) => Some((obs.time(), obs.outeq().clone())),
                         _ => None,
                     })
-                    .collect::<Result<Vec<_>>>()?;
+                    .collect();
 
-                let mut unique_outeqs: Vec<usize> =
-                    obs_time_outeq.iter().map(|(_, outeq)| *outeq).collect();
+                let mut unique_outeqs: Vec<OutputLabel> = obs_time_outeq
+                    .iter()
+                    .map(|(_, outeq)| outeq.clone())
+                    .collect();
                 unique_outeqs.sort();
                 unique_outeqs.dedup();
 
                 // Add observations at dense times
                 for outeq in unique_outeqs.iter() {
                     for &t in &dense_times {
-                        builder = builder.missing_observation(t, *outeq);
+                        builder = builder.missing_observation(t, outeq.as_str());
                     }
                 }
 
                 let dense_subject = builder.build();
 
                 // Simulate at dense times
-                let pred = problem
-                    .eq
-                    .estimate_predictions_dense(&dense_subject, &spp)?;
-                let dense_predictions_with_outeq = pred.get_predictions();
+                let pred = problem.eq.simulate(&dense_subject, &spp, None)?;
+                let dense_predictions_with_outeq = pred.0.get_predictions();
 
                 // Group predictions by outeq
-                let mut outeq_predictions: std::collections::HashMap<usize, Vec<f64>> =
+                let mut outeq_predictions: std::collections::HashMap<OutputLabel, Vec<f64>> =
                     std::collections::HashMap::new();
 
                 for prediction in dense_predictions_with_outeq {
                     outeq_predictions
-                        .entry(numeric_output_index(prediction.output())?)
+                        .entry(prediction.outeq().clone())
                         .or_default()
                         .push(prediction.prediction());
                 }
 
                 // Calculate interval AUC for each outeq separately
-                let mut outeq_aucs: std::collections::HashMap<usize, Vec<f64>> =
+                let mut outeq_aucs: std::collections::HashMap<OutputLabel, Vec<f64>> =
                     std::collections::HashMap::new();
 
-                for &outeq in unique_outeqs.iter() {
-                    let outeq_preds = outeq_predictions.get(&outeq).ok_or_else(|| {
+                for outeq in unique_outeqs.iter() {
+                    let outeq_preds = outeq_predictions.get(outeq).ok_or_else(|| {
                         anyhow::anyhow!("Missing predictions for outeq {}", outeq)
                     })?;
 
                     // Get observation times for this outeq only
                     let outeq_obs_times: Vec<f64> = obs_time_outeq
                         .iter()
-                        .filter(|(_, o)| *o == outeq)
+                        .filter(|(_, o)| o == outeq)
                         .map(|(t, _)| *t)
                         .collect();
 
@@ -515,12 +493,12 @@ pub(crate) fn evaluate<E: Equation>(
                         outeq_preds,
                         &outeq_obs_times,
                     );
-                    outeq_aucs.insert(outeq, aucs);
+                    outeq_aucs.insert(outeq.clone(), aucs);
                 }
 
                 // Build final AUC vector in original observation order
                 let mut result_aucs = Vec::with_capacity(obs_time_outeq.len());
-                let mut outeq_counters: std::collections::HashMap<usize, usize> =
+                let mut outeq_counters: std::collections::HashMap<OutputLabel, usize> =
                     std::collections::HashMap::new();
 
                 for (_, outeq) in obs_time_outeq.iter() {
@@ -528,7 +506,7 @@ pub(crate) fn evaluate<E: Equation>(
                         .get(outeq)
                         .ok_or_else(|| anyhow::anyhow!("Missing AUC for outeq {}", outeq))?;
 
-                    let counter = outeq_counters.entry(*outeq).or_insert(0);
+                    let counter = outeq_counters.entry(outeq.clone()).or_insert(0);
                     if *counter < aucs.len() {
                         result_aucs.push(aucs[*counter]);
                         *counter += 1;
@@ -582,9 +560,9 @@ pub(crate) fn evaluate<E: Equation>(
         .zip(obs_outeqs.iter())
         .zip(obs_vec.iter())
         .zip(y_bar.iter())
-        .map(|(((&time, &outeq), &target), &achieved)| Achievement {
+        .map(|(((&time, outeq), &target), &achieved)| Achievement {
             time,
-            outeq,
+            outeq: outeq.clone(),
             target,
             achieved,
         })
@@ -601,7 +579,7 @@ mod tests {
     use crate::model::{BoundedParameter, ParameterSpace};
     use pharmsol::prelude::*;
 
-    fn one_compartment() -> pharmsol::equation::ODE {
+    fn one_compartment() -> pharmsol::ODE {
         equation::ODE::new(
             |x, p, _t, dx, b, _rateiv, _cov| {
                 fetch_params!(p, ke, _v);
@@ -622,10 +600,10 @@ mod tests {
             equation::metadata::new("bestdose_cost_test")
                 .parameters(["ke", "v"])
                 .states(["central"])
-                .outputs(["0"])
-                .route(equation::Route::bolus("0").to_state("central")),
+                .outputs(["cp"])
+                .route(equation::Route::bolus("iv").to_state("central")),
         )
-        .expect("BestDose test metadata should validate")
+        .expect("metadata attachment should validate")
     }
 
     fn single_point_theta() -> Theta {
@@ -636,7 +614,7 @@ mod tests {
         Theta::from_parts(mat, params).unwrap()
     }
 
-    fn problem_with(target: Subject) -> BestDoseObjective<pharmsol::equation::ODE> {
+    fn problem_with(target: Subject) -> BestDoseObjective<pharmsol::ODE> {
         BestDoseObjective {
             target,
             target_type: Target::Concentration,
@@ -653,10 +631,10 @@ mod tests {
     fn dose_count_mismatch_is_rejected() {
         // Two optimizable doses, so a single candidate dose must be rejected.
         let target = Subject::builder("test_patient")
-            .bolus(0.0, 0.0, 0)
-            .bolus(6.0, 0.0, 0)
-            .observation(2.0, 5.0, 0)
-            .observation(8.0, 3.0, 0)
+            .bolus(0.0, 0.0, "iv")
+            .bolus(6.0, 0.0, "iv")
+            .observation(2.0, 5.0, "cp")
+            .observation(8.0, 3.0, "cp")
             .build();
         let problem = problem_with(target);
 
@@ -670,7 +648,9 @@ mod tests {
 
     #[test]
     fn empty_observations_are_rejected() {
-        let target = Subject::builder("test_patient").bolus(0.0, 0.0, 0).build();
+        let target = Subject::builder("test_patient")
+            .bolus(0.0, 0.0, "iv")
+            .build();
         let problem = problem_with(target);
 
         let result = calculate_cost(&problem, &[100.0]);

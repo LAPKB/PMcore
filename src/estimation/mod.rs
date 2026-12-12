@@ -1,4 +1,3 @@
-pub mod assay_error;
 pub mod error_models;
 pub(crate) mod likelihood;
 pub mod nonparametric;
@@ -6,7 +5,6 @@ pub mod parametric;
 pub mod problem;
 pub mod progress;
 pub mod residual_error;
-pub mod sde_particle;
 
 pub use crate::algorithms::nonparametric::{
     NcnpagConfig, NonParametricAlgorithm, NpagConfig, NpmapConfig, NpodConfig,
@@ -16,13 +14,8 @@ pub use crate::algorithms::parametric::{
     OperationalConvergenceConfig, ParametricAlgorithm, SaemConfig, SaemEstimatorPolicy,
     SaemixMcmcConfig,
 };
-#[allow(deprecated)]
-pub use assay_error::{
-    AssayErrorModel, AssayErrorModels, BoundAssayErrorModels, ErrorModel, ErrorModelError,
-    ErrorPoly, Factor,
-};
 pub use error_models::{ErrorModels, ParametricErrorModel, ParametricErrorModels};
-pub use likelihood::{AssayLikelihoodError, NormalDistributionError};
+pub use likelihood::NormalDistributionError;
 pub use parametric::{
     rebase_eta, reject_constraints, solve_covariate_gls, subject_centered_omega,
     ConditionalCurvatureAvailability, ConditionalCurvatureDiagnostics,
@@ -38,9 +31,7 @@ pub use parametric::{
     ShrinkageValue, SubjectCovariateDesign, SubjectCovariateValue,
     SubjectMarginalLikelihoodDiagnostics, SubjectPopulationParameters,
 };
+pub use pharmsol::{AssayErrorModel, AssayErrorModels, ErrorPoly};
 pub use problem::{EstimationProblem, Framework, NonParametric, Parametric, ParametricBuilder};
 pub use progress::{FitProgress, NonparametricCycleProgress};
 pub use residual_error::{ResidualErrorModel, ResidualErrorModels};
-pub use sde_particle::{
-    SdeParticleConfig, SdeParticleError, SdeParticleFilter, SdeParticleRecord, SdeParticleResult,
-};

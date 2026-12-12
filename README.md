@@ -53,9 +53,9 @@ instead of repairing matrices or fabricating partial uncertainty.
 
 ### Stochastic differential equations
 
-PMcore exposes observation-conditioned particle filtering and bounded diffusion
-optimization. Generic SDE fitting through `EstimationProblem` is unsupported;
-use `SdeParticleFilter` for filtering.
+SAEM accepts deterministic equations only. For SDE models, pharmsol 0.31
+provides particle filtering through `Equation::log_likelihood`. PMcore uses
+that likelihood for bounded diffusion optimization.
 
 ## Examples
 

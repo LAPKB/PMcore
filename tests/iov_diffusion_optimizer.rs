@@ -24,11 +24,7 @@ fn model() -> SDE {
             .parameters(["ke", "diff"])
             .states(["central"])
             .outputs(["cp"])
-            .route(
-                Route::bolus("dose")
-                    .to_state("central")
-                    .inject_input_to_destination(),
-            )
+            .route(Route::bolus("dose").to_state("central"))
             .particles(64),
     )
     .unwrap()

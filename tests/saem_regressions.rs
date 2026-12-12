@@ -186,8 +186,13 @@ fn analytical_fit_is_invariant_to_parameter_declaration_order() {
         .population_predictions(0.1, 24.0)
         .expect("reordered predictions should succeed");
     assert_eq!(canonical_predictions.len(), reordered_predictions.len());
+    assert!(canonical
+        .data()
+        .subjects()
+        .iter()
+        .map(|s| s.id())
+        .eq(reordered.data().subjects().iter().map(|s| s.id())));
     for (canonical, reordered) in canonical_predictions.iter().zip(&reordered_predictions) {
-        assert_eq!(canonical.id(), reordered.id());
         assert_eq!(canonical.flat_times(), reordered.flat_times());
         assert_eq!(canonical.flat_predictions(), reordered.flat_predictions());
     }
@@ -229,7 +234,7 @@ fn closed_form_generator_matches_model_predictions() {
     }
     let subject = builder.build();
     let predictions = analytical_one_compartment()
-        .estimate_predictions_dense(&subject, &[ke, volume])
+        .predict(&subject, &[ke, volume])
         .expect("analytical prediction should succeed")
         .get_predictions();
 
@@ -913,7 +918,9 @@ fn combined_fit_recovers_population_and_residual_scales() {
                 .seed(seed)
                 .n_chains(4)
                 .mcmc_iterations(4)
-                .burn_in(100)
+                // K1 includes burn-in. Reserve 80 exploration updates before
+                // smoothing to let the fit move away from its starting values.
+                .burn_in(20)
                 .k1_iterations(100)
                 .k2_iterations(50)
                 .residual_optimizer_max_iterations(100)
@@ -953,7 +960,7 @@ fn combined_fit_recovers_population_and_residual_scales() {
             relative_error(b, TRUE_PROPORTIONAL_SD) < 0.10,
             "seed {seed}: proportional {b}"
         );
-        assert!(result.cycle_diagnostics()[100..].iter().all(|cycle| {
+        assert!(result.cycle_diagnostics()[20..].iter().all(|cycle| {
             let diagnostics = &cycle.residual_diagnostics[0];
             !diagnostics.update_rejected
                 && diagnostics.optimizer_objective.is_some_and(f64::is_finite)
@@ -1450,11 +1457,33 @@ fn combined_iov_data(seed: u64, subject_count: usize) -> Data {
 
 #[test]
 fn combined_error_updates_from_iiv_and_iov_prediction_pairs() {
+    // At 40 subjects the profile log likelihood differs by only 0.24
+    // between b = 0 and b = 0.04. Exercise that sparse case separately.
+    // Use four times as many independent subjects to test scale recovery.
     const TRUE_ADDITIVE_SD: f64 = 0.50;
     const TRUE_PROPORTIONAL_SD: f64 = 0.08;
+    let (a, b) = fit_combined_iov(160);
+    assert!((a - TRUE_ADDITIVE_SD).abs() / TRUE_ADDITIVE_SD < 0.50);
+    assert!(b > TRUE_PROPORTIONAL_SD * 0.25);
+    assert!((b - TRUE_PROPORTIONAL_SD).abs() / TRUE_PROPORTIONAL_SD < 0.40);
+}
+
+#[test]
+fn sparse_combined_iov_tracks_all_occasion_predictions() {
+    let (a, b) = fit_combined_iov(40);
+    // Keep the original sparse fit as an update and accounting test.
+    // Its data provide little information about the proportional component.
+    assert!((a - 0.50).abs() / 0.50 < 0.50);
+    assert!(
+        b < 0.15,
+        "proportional SD did not move below its start: {b}"
+    );
+}
+
+fn fit_combined_iov(subject_count: usize) -> (f64, f64) {
     let problem = EstimationProblem::parametric(
         analytical_one_compartment(),
-        combined_iov_data(20_260_722, 40),
+        combined_iov_data(20_260_722, subject_count),
     )
     .parameter(Parameter::log("ke").with_initial(0.24))
     .parameter(Parameter::log("v").with_initial(24.0))
@@ -1480,18 +1509,18 @@ fn combined_error_updates_from_iiv_and_iov_prediction_pairs() {
     let ResidualErrorModel::Combined { a, b } = result.residual_error_estimates()[0].model else {
         panic!("combined IOV fit should retain its residual family");
     };
-    assert!((a - TRUE_ADDITIVE_SD).abs() / TRUE_ADDITIVE_SD < 0.50);
+    assert!(a.is_finite() && a > 0.0);
     assert!(b.is_finite() && b > 0.0 && b < 0.30);
-    assert!(b > TRUE_PROPORTIONAL_SD * 0.25);
     assert!(result.omega_iov().is_some_and(|omega| omega[[0, 0]] > 0.0));
-    assert_eq!(result.kappa_chain_means().len(), 80);
+    assert_eq!(result.kappa_chain_means().len(), subject_count * 2);
     assert!(result.cycle_diagnostics()[20..].iter().all(|cycle| {
         let residual = &cycle.residual_diagnostics[0];
-        cycle.kappa_proposals == 40 * 4 * 4 * 2
-            && residual.prediction_evaluation_count == 40 * 4 * 6
+        cycle.kappa_proposals == subject_count * 4 * 4 * 2
+            && residual.prediction_evaluation_count == subject_count * 4 * 6
             && residual.optimizer_objective.is_some_and(f64::is_finite)
             && !residual.update_rejected
     }));
+    (a, b)
 }
 
 fn sparse_iiv_data() -> Data {

@@ -1,6 +1,6 @@
 use pharmsol::equation::{metadata, ModelKind, Route, SDE};
-use pharmsol::{fa, lag, Parameters, SubjectBuilderExt};
-use pmcore::{AssayErrorModel, AssayErrorModels, ErrorPoly, SdeParticleConfig, SdeParticleFilter};
+use pharmsol::{fa, lag, Equation, Parameters, SubjectBuilderExt};
+use pmcore::{AssayErrorModel, AssayErrorModels, ErrorPoly};
 
 /// Scientific check that the SDE particle-filter likelihood stays finite.
 #[test]
@@ -38,11 +38,7 @@ fn test_particle_filter_likelihood() {
             .parameters(["ke0"])
             .states(["central", "ke_latent"])
             .outputs(["cp"])
-            .route(
-                Route::bolus("dose")
-                    .to_state("central")
-                    .inject_input_to_destination(),
-            )
+            .route(Route::bolus("dose").to_state("central"))
             .particles(10_000),
     )
     .expect("particle filter metadata should validate");
@@ -58,15 +54,13 @@ fn test_particle_filter_likelihood() {
     let mut likelihoods = Vec::with_capacity(NUM_RUNS);
     for run in 0..NUM_RUNS {
         let parameters = Parameters::with_model(&sde, [("ke0", 1.0)]).unwrap();
-        let config = SdeParticleConfig::new(10_000)
-            .with_process_seed(run as u64)
-            .with_resampling_seed(10_000 + run as u64);
-        likelihoods.push(
-            sde.particle_filter(&subject, &parameters, &error_models, &config)
-                .unwrap()
-                .log_value
-                .exp(),
-        );
+        let log_likelihood = sde
+            .clone()
+            .with_seed(run as u64)
+            .log_likelihood(&subject, &parameters, &error_models)
+            .unwrap();
+        assert!(log_likelihood.is_finite());
+        likelihoods.push(log_likelihood.exp());
     }
 
     let mean = likelihoods.iter().sum::<f64>() / NUM_RUNS as f64;

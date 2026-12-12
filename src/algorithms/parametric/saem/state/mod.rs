@@ -444,7 +444,7 @@ impl<E: Equation> SaemState<E> {
 
         if let Some(policy) = self.saemix_mcmc {
             let lower = cholesky_lower(&self.omega)?;
-            for _ in 0..policy.iterations[0] {
+            for _sweep in 0..policy.iterations[0] {
                 for subject_index in 0..self.initialization.subject_ids.len() {
                     for chain_index in 0..self.initialization.n_chains {
                         let current_eta = self.etas[subject_index][chain_index].clone();
@@ -453,6 +453,17 @@ impl<E: Equation> SaemState<E> {
                             &current_eta,
                             &self.kappas[subject_index][chain_index],
                         )?;
+                        #[cfg(test)]
+                        if tests::replay::active() {
+                            tests::replay::select(
+                                self.cycle,
+                                1,
+                                _sweep,
+                                subject_index,
+                                chain_index,
+                                0,
+                            );
+                        }
                         let proposed_eta = self.prior_independence_eta(&lower)?;
                         let proposed_score = self.score_subject_latents(
                             subject_index,
@@ -469,7 +480,18 @@ impl<E: Equation> SaemState<E> {
                             kernel_counts[0].non_finite += 1;
                             eta_non_finite += 1;
                         }
-                        if self.accept_proposal(log_acceptance_ratio) {
+                        let accepted = self.accept_proposal(log_acceptance_ratio);
+                        #[cfg(test)]
+                        if tests::replay::active() {
+                            tests::replay::record(
+                                &current_eta,
+                                &proposed_eta,
+                                log_acceptance_ratio,
+                                accepted,
+                                n_parameters,
+                            );
+                        }
+                        if accepted {
                             self.etas[subject_index][chain_index] = proposed_eta;
                             kernel_counts[0].accepted += 1;
                             eta_accepted += 1;
@@ -522,11 +544,22 @@ impl<E: Equation> SaemState<E> {
         let component_iterations = self
             .saemix_mcmc
             .map_or(self.mcmc_iterations, |policy| policy.iterations[1]);
-        for _ in 0..component_iterations {
+        for _sweep in 0..component_iterations {
             for subject_index in 0..self.initialization.subject_ids.len() {
                 for chain_index in 0..self.initialization.n_chains {
                     for parameter_index in 0..n_parameters {
                         let current_eta = self.etas[subject_index][chain_index].clone();
+                        #[cfg(test)]
+                        if tests::replay::active() {
+                            tests::replay::select(
+                                self.cycle,
+                                2,
+                                _sweep,
+                                subject_index,
+                                chain_index,
+                                parameter_index + 1,
+                            );
+                        }
                         let proposed_eta =
                             self.component_random_walk_eta(&current_eta, parameter_index);
                         let log_acceptance_ratio = self.proposal_log_acceptance_ratio(
@@ -547,7 +580,18 @@ impl<E: Equation> SaemState<E> {
                                 kernel_counts[1].non_finite += 1;
                             }
                         }
-                        if self.accept_proposal(log_acceptance_ratio) {
+                        let accepted = self.accept_proposal(log_acceptance_ratio);
+                        #[cfg(test)]
+                        if tests::replay::active() {
+                            tests::replay::record(
+                                &current_eta,
+                                &proposed_eta,
+                                log_acceptance_ratio,
+                                accepted,
+                                1,
+                            );
+                        }
+                        if accepted {
                             self.etas[subject_index][chain_index] = proposed_eta;
                             parameter_accept_counts[parameter_index] += 1;
                             eta_accepted += 1;
@@ -940,6 +984,11 @@ impl<E: Equation> SaemState<E> {
             .schedule
             .stochastic_approximation_step(self.cycle);
         let covariance_step = self.initialization.schedule.covariance_step(self.cycle);
+        // Smoothing uses a shared gain for both moments. The first smoothing
+        // draw has unit gain and discards the damped exploration history.
+        let previous_mean =
+            (self.covariate_model.is_none() && parameter_step > 0.0 && parameter_step < 1.0)
+                .then(|| self.sufficient_statistics.mean_phi.clone());
         if self.covariate_model.is_some() {
             let observed = self.current_covariate_statistics()?;
             self.covariate_statistics
@@ -980,7 +1029,7 @@ impl<E: Equation> SaemState<E> {
             // than introducing a second sufficient-statistic recursion.
             self.iiv_second_moment = self.update_covariate_population_and_recenter_etas()?;
         } else {
-            self.update_population_and_recenter_etas()?;
+            self.update_population_and_recenter_etas(previous_mean.as_deref())?;
             let observed_second_moment = second_moment_from_etas(&self.etas)?;
             self.iiv_second_moment = &self.iiv_second_moment
                 + &((&observed_second_moment - &self.iiv_second_moment) * covariance_step);
@@ -1565,7 +1614,7 @@ impl<E: Equation> SaemState<E> {
         Ok(())
     }
 
-    fn update_population_and_recenter_etas(&mut self) -> Result<Vec<f64>> {
+    fn update_population_and_recenter_etas(&mut self, previous_mean: Option<&[f64]>) -> Result<()> {
         let old_population_phi = population_phi(
             &self.population_parameters,
             &self.initialization.parameter_scales,
@@ -1579,6 +1628,23 @@ impl<E: Equation> SaemState<E> {
                     .contains(&parameter_index)
             {
                 *parameter_phi = self.sufficient_statistics.mean_phi[parameter_index];
+            }
+        }
+
+        if let Some(previous_mean) = previous_mean {
+            // Recenter the retained moment as well as today's draws. For
+            // d = new_mu - old_mu and r = E_old[phi] - old_mu, the correction
+            // is dd' - dr' - rd'. Fixed means may have a nonzero residual r.
+            let indices = &self.initialization.random_effect_indices;
+            for (row, &i) in indices.iter().enumerate() {
+                let di = new_population_phi[i] - old_population_phi[i];
+                let ri = previous_mean[i] - old_population_phi[i];
+                for (col, &j) in indices[..=row].iter().enumerate() {
+                    let dj = new_population_phi[j] - old_population_phi[j];
+                    let rj = previous_mean[j] - old_population_phi[j];
+                    self.iiv_second_moment[[row, col]] += di * dj - di * rj - ri * dj;
+                    self.iiv_second_moment[[col, row]] = self.iiv_second_moment[[row, col]];
+                }
             }
         }
 
@@ -1599,7 +1665,7 @@ impl<E: Equation> SaemState<E> {
         }
         self.population_parameters =
             population_psi(&new_population_phi, &self.initialization.parameter_scales)?;
-        Ok(new_population_phi)
+        Ok(())
     }
 
     fn update_covariate_population_and_recenter_etas(&mut self) -> Result<Array2<f64>> {
@@ -1981,6 +2047,10 @@ impl<E: Equation> SaemState<E> {
     }
 
     fn standard_normal(&mut self) -> f64 {
+        #[cfg(test)]
+        if tests::replay::active() {
+            return tests::replay::normal();
+        }
         let u1 = self.rng.random::<f64>().max(f64::MIN_POSITIVE);
         let u2 = self.rng.random::<f64>();
         (-2.0_f64 * u1.ln()).sqrt() * (std::f64::consts::TAU * u2).cos()
@@ -1992,6 +2062,10 @@ impl<E: Equation> SaemState<E> {
         }
         if log_acceptance_ratio >= 0.0 {
             return true;
+        }
+        #[cfg(test)]
+        if tests::replay::active() {
+            return tests::replay::uniform().ln() < log_acceptance_ratio;
         }
         self.rng.random::<f64>().max(f64::MIN_POSITIVE).ln() < log_acceptance_ratio
     }
@@ -2109,9 +2183,7 @@ impl<E: Equation> SaemState<E> {
                 }
                 if self.omega_iov.is_none() {
                     let parameters = self.individual_parameters(subject_index, chain_index);
-                    let predictions = self
-                        .equation
-                        .estimate_predictions_dense(subject, &parameters)?;
+                    let predictions = self.equation.predict(subject, &parameters)?;
                     total.add_assign(&ResidualSufficientStatistics::from_predictions(
                         &predictions,
                         &self.error_models,
@@ -2157,9 +2229,7 @@ impl<E: Equation> SaemState<E> {
                     }?;
                     let occasion_subject =
                         Subject::from_occasions(subject.id().to_owned(), vec![occasion.clone()]);
-                    let predictions = self
-                        .equation
-                        .estimate_predictions_dense(&occasion_subject, &parameters)?;
+                    let predictions = self.equation.predict(&occasion_subject, &parameters)?;
                     total.add_assign(&ResidualSufficientStatistics::from_predictions(
                         &predictions,
                         &self.error_models,

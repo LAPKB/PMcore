@@ -5,11 +5,8 @@ fn main() -> Result<()> {
         params: [ke, kcp, kpc],
         states: [central, peripheral],
         outputs: [peripheral_amount],
-        routes: [
-            bolus(dose) -> central,
-        ],
         diffeq: |x, _t, dx| {
-            dx[central] = -ke * x[central] - kcp * x[central] + kpc * x[peripheral];
+            dx[central] = bolus[dose] - ke * x[central] - kcp * x[central] + kpc * x[peripheral];
             dx[peripheral] = -kpc * x[peripheral] + kcp * x[central];
         },
         init: |_t, x| {
@@ -36,11 +33,11 @@ fn main() -> Result<()> {
     // );
 
     let subject = data::Subject::builder("id1")
-        .observation(0.0, -99.0, 0)
+        .observation(0.0, -99.0, "peripheral_amount")
         .repeat(1000, 0.01)
         .build();
 
-    let op = eq.estimate_predictions_dense(&subject, &[0.3, 0.2, 0.5])?;
+    let op = eq.simulate(&subject, &[0.3, 0.2, 0.5], None)?.0;
 
     let times = op.flat_times();
     let pred = op.flat_predictions();

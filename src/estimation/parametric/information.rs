@@ -559,27 +559,30 @@ impl CompleteDerivative {
         layout: &InformationLayout,
     ) -> Result<()> {
         let mut failure = None;
-        predictions.for_each_prediction(|prediction: &Prediction| {
-            if failure.is_some() {
-                return;
-            }
-            let Some(output) = error_models.output_index(prediction.output()) else {
-                return;
-            };
-            let Some(model) = error_models.get(output).copied() else {
-                return;
-            };
-            if let Err(error) = self.add_residual(
-                output,
-                prediction.observation(),
-                prediction.prediction(),
-                prediction.censoring(),
-                model,
-                layout,
-            ) {
-                failure = Some(error);
-            }
-        });
+        predictions
+            .get_predictions()
+            .iter()
+            .for_each(|prediction: &Prediction| {
+                if failure.is_some() {
+                    return;
+                }
+                let Some(output) = error_models.output_index(prediction.outeq()) else {
+                    return;
+                };
+                let Some(model) = error_models.get(output).copied() else {
+                    return;
+                };
+                if let Err(error) = self.add_residual(
+                    output,
+                    prediction.observation(),
+                    prediction.prediction(),
+                    prediction.censoring(),
+                    model,
+                    layout,
+                ) {
+                    failure = Some(error);
+                }
+            });
         match failure {
             Some(error) => Err(error),
             None => Ok(()),
@@ -595,11 +598,11 @@ impl CompleteDerivative {
         layout: &InformationLayout,
     ) -> Result<()> {
         let mut failure = None;
-        predictions.for_each_prediction(|prediction: &Prediction| {
+        predictions.get_predictions().iter().for_each(|prediction: &Prediction| {
             if failure.is_some() || prediction.observation().is_none() {
                 return;
             }
-            let Some(output) = error_models.output_index(prediction.output()) else {
+            let Some(output) = error_models.output_index(prediction.outeq()) else {
                 return;
             };
             let Some(model) = error_models.get(output).copied() else {

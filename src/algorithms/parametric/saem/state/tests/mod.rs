@@ -474,16 +474,16 @@ fn fixed_no_iiv_problem() -> EstimationProblem<pharmsol::equation::ODE, Parametr
 }
 
 fn assert_prediction_points_equal(
-    actual: &pharmsol::simulator::prediction::SubjectPredictions,
-    expected: &pharmsol::simulator::prediction::SubjectPredictions,
+    actual: &pharmsol::prelude::simulator::SubjectPredictions,
+    expected: &pharmsol::prelude::simulator::SubjectPredictions,
 ) {
     assert_eq!(actual.predictions().len(), expected.predictions().len());
-    assert_eq!(actual.occasions(), expected.occasions());
     for (actual, expected) in actual.predictions().iter().zip(expected.predictions()) {
         assert_eq!(actual.time(), expected.time());
         assert_eq!(actual.observation(), expected.observation());
         assert_eq!(actual.prediction(), expected.prediction());
-        assert_eq!(actual.output(), expected.output());
+        assert_eq!(actual.occasion(), expected.occasion());
+        assert_eq!(actual.outeq(), expected.outeq());
         assert_eq!(actual.errorpoly(), expected.errorpoly());
         assert_eq!(actual.censoring(), expected.censoring());
     }
@@ -492,6 +492,7 @@ fn assert_prediction_points_equal(
 mod controller;
 mod diagnostics;
 mod estimation;
+pub(super) mod replay;
 mod results;
 mod schedule;
 mod state_and_iov;

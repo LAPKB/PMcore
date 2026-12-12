@@ -1542,7 +1542,7 @@ impl<E: Equation> SaemState<E> {
                         Subject::from_occasions(subject.id().to_owned(), vec![occasion.clone()]);
                     let predictions = self
                         .equation
-                        .estimate_predictions_dense(&occasion_subject, &parameters)
+                        .predict(&occasion_subject, &parameters)
                         .map_err(|error| error.to_string())?;
                     derivative
                         .add_predictions_strict(&predictions, error_models, layout)
@@ -1566,7 +1566,7 @@ impl<E: Equation> SaemState<E> {
                 .map_err(|error| error.to_string())?;
                 let predictions = self
                     .equation
-                    .estimate_predictions_dense(subject, &parameters)
+                    .predict(subject, &parameters)
                     .map_err(|error| error.to_string())?;
                 derivative
                     .add_predictions_strict(&predictions, error_models, layout)

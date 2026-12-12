@@ -33,11 +33,8 @@ fn raw_ode_model() -> pharmsol::equation::ODE {
         params: [ke, v],
         states: [central],
         outputs: [cp],
-        routes: [
-            bolus(iv_bolus) -> central,
-        ],
         diffeq: |x, _t, dx| {
-            dx[central] = -ke * x[central];
+            dx[central] = bolus[iv_bolus] - ke * x[central];
         },
         out: |x, _t, y| {
             y[cp] = x[central] / v;
@@ -84,17 +81,17 @@ fn explicit_bdf_estimation_profiles_meet_analytical_oracle_bounds() {
     let prediction_data = data();
     let subject = &prediction_data.subjects()[0];
     let analytical = analytical_model()
-        .estimate_predictions_dense(subject, &[0.1, 50.0])
+        .predict(subject, &[0.1, 50.0])
         .expect("analytical predictions should succeed")
         .get_predictions();
     let release_profile = ode_model()
-        .estimate_predictions_dense(subject, &[0.1, 50.0])
+        .predict(subject, &[0.1, 50.0])
         .expect("release-profile ODE predictions should succeed")
         .get_predictions();
     let oracle_profile = raw_ode_model()
         .with_solver(pharmsol::equation::OdeSolver::Bdf)
         .with_tolerances(1e-10, 1e-12)
-        .estimate_predictions_dense(subject, &[0.1, 50.0])
+        .predict(subject, &[0.1, 50.0])
         .expect("oracle-profile ODE predictions should succeed")
         .get_predictions();
 
@@ -125,11 +122,11 @@ fn deterministic_analytical_and_ode_predictions_and_objectives_match() {
     let subject = &prediction_data.subjects()[0];
 
     let analytical_predictions = analytical
-        .estimate_predictions_dense(subject, &[0.1, 50.0])
+        .predict(subject, &[0.1, 50.0])
         .expect("analytical predictions should succeed")
         .get_predictions();
     let ode_predictions = ode
-        .estimate_predictions_dense(subject, &[0.1, 50.0])
+        .predict(subject, &[0.1, 50.0])
         .expect("ODE predictions should succeed")
         .get_predictions();
 
