@@ -46,6 +46,8 @@ The grid’s parameter names and order must match the equation. The parameter bo
 
 PMcore predictions and chained algorithms use the ordinary pharmsol simulator. Rounding, integration error or nearly simultaneous lagged doses can change a raw score. To compare NPAG, NPOD and NPBB, evaluate every returned population with the **same** regional model, parameter box, cohort and assay. Use `npbb::certify_ode(&model, result.get_theta(), result.weights(), npbb::OdeOptions::replay_only())?` for each fit. Compare the resulting log-likelihood intervals. Overlapping intervals leave the ordering unresolved at that precision.
 
+When chaining into NPBB, PMcore passes the previous locations. NPBB first refits their weights. Its `improvement_interval()` uses this reweighted starting distribution. To measure improvement over the original fit, replay that fit with its original weights.
+
 ## What happens in a cycle
 
 1. Refine occupied locations and try new ones. Patient-specific searches can propose a location. Its contribution is assessed across the entire cohort and mixture weights are corrected together.
@@ -53,4 +55,4 @@ PMcore predictions and chained algorithms use the ordinary pharmsol simulator. R
 3. For any population $G$, the sum of its marginal likelihoods divided by their references is at most $B$, by integration. The arithmetic–geometric mean inequality therefore gives $\ell(G)\le \sum_i \log r_i+n\log(B/n)$. Assay peak limits can tighten the result. A promising location found during verification may seed another cycle.
 4. Keep a verified feasible distribution at each cycle boundary. The best complete upper bound can come from a different cycle of the same fit. Recompute the gap for the returned law after any final compression.
 
-Use `fit_controller` or `fit_with_observer` to inspect each cycle. `fit.snapshot()?.recheck(...)` repeats the saved calculation using the original inputs. `with_new_verification(...)` changes the verification budget while holding the population fixed. Treat snapshots as sensitive because the verification recipe contains subject-level quantities.
+Use `fit_controller` or `fit_with_observer` to inspect each cycle. The usual `write_json` and `write_outputs` reports omit the verification recipe. To keep it, call `serde_json::to_writer(writer, &fit.snapshot()?)?` with a private destination and restore it as `npbb::SavedOdeFit`. `fit.snapshot()?.recheck(...)` repeats the saved calculation using the original inputs. `with_new_verification(...)` changes the verification budget while holding the population fixed. Treat snapshots as sensitive because the verification recipe contains subject-level quantities.

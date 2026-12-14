@@ -50,6 +50,37 @@ impl std::ops::Deref for Checked {
     }
 }
 
+// Keep the reporting calculation separate from site selection and proof.
+// A left fold can drift outside a narrow directed interval on a large cohort.
+fn compensated(values: impl Iterator<Item = f64>) -> f64 {
+    let (mut sum, mut correction) = (0_f64, 0_f64);
+    for value in values {
+        let next = sum + value;
+        correction += if sum.abs() >= value.abs() {
+            (sum - next) + value
+        } else {
+            (value - next) + sum
+        };
+        sum = next;
+    }
+    sum + correction
+}
+
+fn nominal_log_sum(values: impl Iterator<Item = f64> + Clone) -> f64 {
+    let peak = values.clone().fold(f64::NEG_INFINITY, f64::max);
+    peak + compensated(values.map(|v| (v - peak).exp())).ln()
+}
+
+fn reported_ll(values: impl Iterator<Item = f64>, (lo, hi): (f64, f64)) -> Result<f64> {
+    let ll = compensated(values);
+    ensure!((-2. * ll).is_finite(), "nonfinite ODE reporting objective");
+    ensure!(
+        lo <= ll && ll <= hi,
+        "nominal ODE likelihood outside verified interval"
+    );
+    Ok(ll)
+}
+
 impl Checked {
     fn new(t: &Theta, w: &Weights, batch: &Batch, bound: OdeBound) -> Result<Self> {
         // Batch evaluates identical sites once. Restore the exact input
@@ -72,14 +103,12 @@ impl Checked {
             (n, plan.len()),
             |(i, j)| batch.atoms[plan[j].0].ll[i],
         ))?;
-        let normalization = super::log_sum(plan.iter().map(|&(_, p)| p.ln()));
-        let ll = (0..n)
-            .map(|i| {
-                super::log_sum(plan.iter().map(|&(j, p)| batch.atoms[j].ll[i] + p.ln()))
-                    - normalization
-            })
-            .sum::<f64>();
-        ensure!(ll.is_finite(), "nonfinite ODE reporting likelihood");
+        let normalization = nominal_log_sum(plan.iter().map(|&(_, p)| p.ln()));
+        let rows = (0..n).map(|i| {
+            nominal_log_sum(plan.iter().map(|&(j, p)| batch.atoms[j].ll[i] + p.ln()))
+                - normalization
+        });
+        let ll = reported_ll(rows, bound.likelihood_interval)?;
         Ok(Self {
             theta: t.clone(),
             weights: w.clone(),
@@ -362,7 +391,11 @@ impl Search<'_> {
     // Expose an already returnable population at every PMcore boundary.
     // Compression here is for reporting only. The next proposal still has
     // the full working support. Do not start a regional proof for a snapshot.
-    pub(super) fn checkpoint(&mut self, pop: &Population, initial: &Initial) -> Result<()> {
+    pub(super) fn checkpoint(
+        &mut self,
+        pop: &mut Population,
+        initial: &Initial,
+    ) -> Result<Option<Checked>> {
         let options = OdeOptions {
             max_boxes: 0,
             max_patches: 0,
@@ -385,6 +418,16 @@ impl Search<'_> {
                 .is_some_and(|x| law_key(&x.theta, &x.weights) == law_key(&p.theta, &p.weights))
         {
             match self.check(p, options) {
+                Ok(snapshot)
+                    if snapshot.stop == OdeStop::Certified && snapshot.eligible(initial) =>
+                {
+                    // A previous cover can already close the gap for this
+                    // new law. Finish with its own matching working columns.
+                    if let Some(short) = compressed {
+                        *pop = short;
+                    }
+                    return Ok(Some(snapshot));
+                }
                 Ok(snapshot) => self.remember(&snapshot, initial),
                 Err(e) if e.is::<SiteReplay>() => self.work.unresolved_replays += 1,
                 Err(e) => return Err(e),
@@ -402,7 +445,20 @@ impl Search<'_> {
             );
             self.history.incumbent = Some(snapshot);
         }
-        Ok(())
+        Ok(None)
+    }
+
+    pub(super) fn incumbent_meets_target(&self) -> Result<bool> {
+        let (Some(incumbent), Some(cover)) = (&self.history.incumbent, &self.history.best) else {
+            return Ok(false);
+        };
+        let (_, stop) = super::super::panel::decision(
+            cover.global_upper,
+            incumbent.likelihood_interval.0,
+            self.cfg.verification.tolerance,
+            &cover.cover_stop,
+        )?;
+        Ok(stop == OdeStop::Certified)
     }
 
     pub(super) fn can_recover(&self, initial: &Initial) -> bool {
@@ -600,6 +656,24 @@ mod tests {
         }
     }
     #[test]
+    fn large_cohort_reporting_respects_the_directed_total() -> Result<()> {
+        // Repeat a single exact-fit unit-SD normal log density. There is
+        // no need to run an integrator a hundred thousand times.
+        let model = fixture("u", 0.5)?;
+        let b = replay(&model, &site(0.5)?, &Weights::uniform(1))?;
+        let (lo, hi) = b.reference().ll;
+        let n = 100_000;
+        let total = I::point(n as f64) * I::new(lo, hi);
+        let terms = std::iter::repeat_n(b.atoms[0].ll[0], n);
+        let reported = reported_ll(terms, (total.lower(), total.upper()))?;
+        assert!((reported + 0.5 * (n as f64) * std::f64::consts::TAU.ln()).abs() < 1e-9);
+        assert!(reported_ll([1e16, 1., -1e16].into_iter(), (1., 1.)).is_ok());
+        assert!(reported_ll([2.].into_iter(), (0., 1.)).is_err());
+        assert!(reported_ll([f64::MAX].into_iter(), (0., f64::MAX)).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn merged_positive_ratios_have_a_distribution_free_loss_bound() {
         let a = vec![
             (vec![0], 0.125_f64.to_bits()),
@@ -712,6 +786,30 @@ mod tests {
         assert_eq!(kept.bound.stop, OdeStop::Certified);
         let replayed = kept.snapshot()?.recheck(&m, a.parameters(), cfg)?;
         assert_eq!(replayed.gap_upper, kept.bound.gap_upper);
+        Ok(())
+    }
+
+    #[test]
+    fn checkpoint_reuses_a_cover_before_another_proposal_pass() -> Result<()> {
+        let m = fixture("u", 0.5)?;
+        let w = Weights::uniform(1);
+        let mut s = search(&m);
+        let a = site(0.)?;
+        let initial = Initial::new(&a, &w, 1, replay(&m, &a, &w)?.reference().ll);
+        let check = s.check_law(&a, &w, s.cfg.verification)?;
+        assert_ne!(check.stop, OdeStop::Certified);
+        let work = (s.work.regional_calls, s.work.boxes);
+        let best = site(0.5)?;
+        let mut p = Population::empty(best.clone()).correct(replay(&m, &best, &w)?.atoms)?;
+        let verified = s
+            .checkpoint(&mut p, &initial)?
+            .context("should close at the boundary")?;
+        assert_eq!(verified.stop, OdeStop::Certified);
+        assert_eq!(verified.global_upper, check.global_upper);
+        assert_eq!(work, (s.work.regional_calls, s.work.boxes));
+        assert_eq!(p.theta.matrix(), verified.theta.matrix());
+        s.remember(&verified, &initial);
+        assert!(s.incumbent_meets_target()?);
         Ok(())
     }
 

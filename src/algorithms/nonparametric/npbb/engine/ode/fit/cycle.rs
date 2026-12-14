@@ -107,7 +107,14 @@ impl OdeCycle {
         let decision = s.pass(&mut pop, &initial, pass)?;
         let result = match decision {
             Decision::Continue => {
-                s.checkpoint(&pop, &initial)?;
+                if let Some(checked) = s.checkpoint(&mut pop, &initial)? {
+                    let end = s.finish(pop, &initial, checked, OdeSearchStop::TargetReached)?;
+                    return Ok(Self::Done(Box::new(end)));
+                }
+                if s.incumbent_meets_target()? {
+                    let end = s.recover(&initial, OdeSearchStop::TargetReached)?;
+                    return Ok(Self::Done(Box::new(end)));
+                }
                 let pass = pass.checked_add(1).context("NPBB cycle count overflow")?;
                 return Ok(Self::Active(Box::new(Running {
                     search: s.bind(()),
