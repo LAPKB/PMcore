@@ -8,6 +8,7 @@
 //!
 //! - [`NPAG`](npag): Non-Parametric Adaptive Grid
 //! - [`NPOD`](npod): Non-Parametric Optimal Design
+//! - NPBB (Nonparametric Branch and Bound, with the `npbb` feature)
 //! - [`NPMAP`](npmap): Maximum a posteriori reweighting
 //!
 //! # Algorithm Selection
@@ -24,6 +25,8 @@ pub mod error_optim;
 // Algorithm implementations
 pub mod ncnpag;
 pub mod npag;
+#[cfg(feature = "npbb")]
+pub mod npbb;
 pub mod npmap;
 pub mod npod;
 
@@ -40,6 +43,8 @@ pub use npod::NPOD;
 pub use error_optim::ErrorOptimConfig;
 pub use ncnpag::NcnpagConfig;
 pub use npag::NpagConfig;
+#[cfg(feature = "npbb")]
+pub use npbb::NpbbConfig;
 pub use npmap::NpmapConfig;
 pub use npod::NpodConfig;
 
@@ -82,6 +87,9 @@ use pharmsol::prelude::simulator::Equation;
 pub enum NonParametricAlgorithm {
     /// Non-Parametric Adaptive Grid.
     Npag(NpagConfig),
+    /// Nonparametric Branch and Bound on a fixed ODE objective.
+    #[cfg(feature = "npbb")]
+    Npbb(NpbbConfig),
     /// Non-Parametric Optimal Design.
     Npod(NpodConfig),
     /// Non-parametric maximum a posteriori (posterior probability reweighting).
@@ -99,6 +107,13 @@ impl Default for NonParametricAlgorithm {
 impl From<NpagConfig> for NonParametricAlgorithm {
     fn from(config: NpagConfig) -> Self {
         Self::Npag(config)
+    }
+}
+
+#[cfg(feature = "npbb")]
+impl From<NpbbConfig> for NonParametricAlgorithm {
+    fn from(config: NpbbConfig) -> Self {
+        Self::Npbb(config)
     }
 }
 
@@ -124,6 +139,12 @@ impl NonParametricAlgorithm {
     /// The Non-Parametric Adaptive Grid (NPAG) algorithm with its default configuration.
     pub fn npag() -> Self {
         Self::Npag(NpagConfig::default())
+    }
+
+    /// Nonparametric Branch and Bound with fixed assay errors.
+    #[cfg(feature = "npbb")]
+    pub fn npbb() -> Self {
+        Self::Npbb(NpbbConfig::default())
     }
 
     /// The Non-Parametric Optimal Design (NPOD) algorithm with its default configuration.
@@ -162,6 +183,14 @@ impl NonParametricAlgorithm {
                 config,
             )?),
             Self::Npod(config) => Box::new(NPOD::from_parts(
+                problem.model.equation,
+                problem.data,
+                problem.error_models,
+                problem.prior,
+                config,
+            )?),
+            #[cfg(feature = "npbb")]
+            Self::Npbb(config) => Box::new(npbb::Runner::from_parts(
                 problem.model.equation,
                 problem.data,
                 problem.error_models,
@@ -226,6 +255,14 @@ impl<E: Equation + Send + 'static> Algorithm<E, NonParametric> for NpmapConfig {
 impl<E: Equation + Send + 'static> Algorithm<E, NonParametric> for NcnpagConfig {
     type Output = NonParametricResult<E>;
 
+    fn fit(self, problem: EstimationProblem<E, NonParametric>) -> Result<Self::Output> {
+        NonParametricAlgorithm::from(self).fit(problem)
+    }
+}
+
+#[cfg(feature = "npbb")]
+impl<E: Equation + Send + 'static> Algorithm<E, NonParametric> for NpbbConfig {
+    type Output = NonParametricResult<E>;
     fn fit(self, problem: EstimationProblem<E, NonParametric>) -> Result<Self::Output> {
         NonParametricAlgorithm::from(self).fit(problem)
     }

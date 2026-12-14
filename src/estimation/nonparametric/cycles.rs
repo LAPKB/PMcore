@@ -98,6 +98,17 @@ impl CycleLog {
         &self.cycles
     }
 
+    #[cfg(feature = "npbb")]
+    pub(crate) fn replace_last(&mut self, cycle: NPCycle) -> Result<()> {
+        let last = self
+            .cycles
+            .last_mut()
+            .ok_or_else(|| anyhow::anyhow!("empty cycle log"))?;
+        anyhow::ensure!(last.cycle() == cycle.cycle(), "cycle number mismatch");
+        *last = cycle;
+        Ok(())
+    }
+
     pub fn push(&mut self, cycle: NPCycle) {
         self.cycles.push(cycle);
     }

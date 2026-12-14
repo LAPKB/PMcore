@@ -60,6 +60,30 @@ jobs:
       - name: Build (default features)
         run: cargo build --verbose
 
+      - name: Install NPBB arithmetic libraries (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libgmp-dev libmpfr-dev
+
+      - name: Install NPBB arithmetic libraries (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          brew install pkg-config gmp mpfr
+          echo "PKG_CONFIG_PATH=$(brew --prefix gmp)/lib/pkgconfig:$(brew --prefix mpfr)/lib/pkgconfig" >> "$GITHUB_ENV"
+
+      - name: Install NPBB arithmetic libraries (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          vcpkg install mpfr:x64-windows
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          choco install pkgconfiglite -y
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $libs = Join-Path $env:VCPKG_INSTALLATION_ROOT "installed\x64-windows"
+          "PKG_CONFIG_PATH=$libs\lib\pkgconfig" >> $env:GITHUB_ENV
+          "$libs\bin" >> $env:GITHUB_PATH
+
       - name: Build (all features)
         run: cargo build --verbose --all-features
 

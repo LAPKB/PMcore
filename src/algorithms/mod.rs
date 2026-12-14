@@ -347,6 +347,15 @@ pub enum StopReason {
     Converged,
     /// Hit the cycle limit before converging.
     MaxCycles,
+    /// No more new trial locations could be evaluated within the site budget.
+    #[cfg(feature = "npbb")]
+    EvaluationLimit,
+    /// The enabled proposal mechanisms found no further accepted moves.
+    #[cfg(feature = "npbb")]
+    NoImprovement,
+    /// An earlier feasible law was recovered after a failed final check.
+    #[cfg(feature = "npbb")]
+    VerificationLimit,
     /// A `stop` file was found on disk.
     StopFile,
     /// Stopped from code — [`request_stop`](crate::algorithms::nonparametric::FitController::request_stop)
@@ -359,6 +368,12 @@ impl std::fmt::Display for StopReason {
         let reason = match self {
             StopReason::Converged => "converged",
             StopReason::MaxCycles => "maximum cycles reached",
+            #[cfg(feature = "npbb")]
+            StopReason::EvaluationLimit => "site evaluation limit reached",
+            #[cfg(feature = "npbb")]
+            StopReason::NoImprovement => "no further accepted move",
+            #[cfg(feature = "npbb")]
+            StopReason::VerificationLimit => "verification limit reached",
             StopReason::StopFile => "stop file detected",
             StopReason::Aborted => "aborted",
         };

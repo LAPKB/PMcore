@@ -22,6 +22,8 @@ pub struct NonParametricResult<E: Equation> {
     cycles: usize,
     status: Status,
     cyclelog: CycleLog,
+    #[cfg(feature = "npbb")]
+    npbb: Option<Box<crate::algorithms::nonparametric::npbb::OdeFit>>,
 }
 
 impl<E: Equation> NonParametricResult<E> {
@@ -51,7 +53,27 @@ impl<E: Equation> NonParametricResult<E> {
             cycles,
             status,
             cyclelog,
+            #[cfg(feature = "npbb")]
+            npbb: None,
         })
+    }
+
+    /// Directed likelihood and verification for the exact returned NPBB law.
+    /// Other algorithms return `None`. A chained fit gets its own diagnostics.
+    #[cfg(feature = "npbb")]
+    pub fn npbb(&self) -> Option<&crate::algorithms::nonparametric::npbb::OdeFit> {
+        self.npbb.as_deref()
+    }
+
+    #[cfg(feature = "npbb")]
+    pub(crate) fn with_npbb(mut self, fit: crate::algorithms::nonparametric::npbb::OdeFit) -> Self {
+        self.npbb = Some(Box::new(fit));
+        self
+    }
+
+    /// Final controller state, including the distinction between stopping and convergence.
+    pub fn status(&self) -> &Status {
+        &self.status
     }
 
     pub fn cycles(&self) -> usize {

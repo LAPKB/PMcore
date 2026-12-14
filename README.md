@@ -26,6 +26,7 @@ This project aims to implement several algorithms for non-parametric population 
 - [x] Non Parametric Optimal Design (NPOD)
   - [Otalvaro et al (2023)](https://pubmed.ncbi.nlm.nih.gov/36478350/)
   - [Leary et al (2003)](https://www.page-meeting.org/default.asp?abstract=421)
+- [ ] [Nonparametric Branch and Bound (NPBB)](docs/npbb.md) – experimental, opt in with `--features npbb`
 - [ ] Non Parametric Simulated Annealing (NPSA)
   - [Chen et al (2023)](https://arxiv.org/abs/2301.12656)
 
