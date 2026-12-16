@@ -28,7 +28,9 @@ tracing-subscriber = { version = "0.3.19", features = [
     "time",
 ] }
 faer = "0.24.0"
-pharmsol = "0.31.0"
+# Pin regional support while the upstream API is under review.
+pharmsol = { git = "https://github.com/LAPKB/pharmsol.git", rev = "2fceb656c91952e788062f6125bed3dd77b9648a" }
+sha2 = { version = "0.10", optional = true }
 anyhow = "1.0.100"
 rayon = "1.10.0"
 rand = "0.10.1"
@@ -38,6 +40,7 @@ default = []
 json = []
 exa = []
 dsl = ["pharmsol/dsl"]
+npbb = ["pharmsol/regions", "dep:sha2"]
 
 [profile.release]
 codegen-units = 1
@@ -66,3 +69,18 @@ required-features = ["dsl"]
 name = "bimodal_ke_backend_compare"
 path = "examples/bimodal_ke_backend_compare.rs"
 required-features = ["dsl"]
+
+[[example]]
+name = "npbb"
+path = "examples/npbb.rs"
+required-features = ["npbb"]
+
+[[example]]
+name = "npbb_drusano"
+path = "examples/npbb_drusano.rs"
+required-features = ["npbb"]
+
+[[test]]
+name = "npbb"
+path = "tests/npbb/main.rs"
+required-features = ["npbb"]

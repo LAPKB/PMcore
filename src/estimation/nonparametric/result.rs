@@ -3,12 +3,21 @@ use std::path::Path;
 use pharmsol::Equation;
 use serde::Serialize;
 
+#[cfg(feature = "npbb")]
+use crate::algorithms::nonparametric::npbb::{OdeFit, OdeFitWork, Report};
 use crate::algorithms::Status;
 use crate::estimation::nonparametric::{CycleLog, NPPredictions, Posterior, Psi, Theta, Weights};
 
 use pharmsol::{AssayErrorModels, Data};
 
-/// Contains the results of a nonparametric estimation, including the final parameter
+/// Fitted population and diagnostics for a nonparametric estimate.
+///
+/// Enable the `npbb` feature for optional likelihood certification on
+/// supported models with fixed assay errors, including NPAG and NPOD fits.
+#[cfg_attr(
+    feature = "npbb",
+    doc = "Use [Self::certify] to check how much log likelihood a better population could still gain."
+)]
 #[derive(Debug)]
 pub struct NonParametricResult<E: Equation> {
     equation: E,
@@ -22,6 +31,8 @@ pub struct NonParametricResult<E: Equation> {
     cycles: usize,
     status: Status,
     cyclelog: CycleLog,
+    #[cfg(feature = "npbb")]
+    npbb: Option<Report>,
 }
 
 impl<E: Equation> NonParametricResult<E> {
@@ -51,7 +62,39 @@ impl<E: Equation> NonParametricResult<E> {
             cycles,
             status,
             cyclelog,
+            #[cfg(feature = "npbb")]
+            npbb: None,
         })
+    }
+
+    /// Search work for either NPBB evaluator. Other algorithms return `None`.
+    #[cfg(feature = "npbb")]
+    pub fn npbb_work(&self) -> Option<&OdeFitWork> {
+        Some(match self.npbb.as_ref()? {
+            Report::Regional(fit) => fit.work(),
+            Report::Numerical(work) => work,
+        })
+    }
+
+    /// Directed score and evidence for the returned population. A native
+    /// numerical fit has [Self::npbb_work] but no directed evidence.
+    #[cfg(feature = "npbb")]
+    pub fn npbb(&self) -> Option<&OdeFit> {
+        match self.npbb.as_ref()? {
+            Report::Regional(fit) => Some(fit),
+            Report::Numerical(_) => None,
+        }
+    }
+
+    #[cfg(feature = "npbb")]
+    pub(crate) fn with_npbb(mut self, report: Report) -> Self {
+        self.npbb = Some(report);
+        self
+    }
+
+    /// Final controller state, including the distinction between stopping and convergence.
+    pub fn status(&self) -> &Status {
+        &self.status
     }
 
     pub fn cycles(&self) -> usize {

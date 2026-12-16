@@ -58,9 +58,13 @@ pub mod prelude {
     pub use super::HashMap;
     pub use super::Result;
     pub use crate::algorithms;
+    #[cfg(feature = "npbb")]
+    pub use crate::algorithms::nonparametric::npbb;
     pub use crate::algorithms::Algorithm;
 
     pub use crate::estimation::NonParametric;
+    #[cfg(feature = "npbb")]
+    pub use crate::estimation::NpbbConfig;
     pub use crate::estimation::Parametric;
     pub use crate::estimation::{
         ErrorModels, EstimationProblem, FitProgress, NcnpagConfig, NonParametricAlgorithm,

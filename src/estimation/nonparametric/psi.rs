@@ -75,14 +75,24 @@ impl Psi {
         Array2::from_shape_fn((m.nrows(), m.ncols()), |(i, j)| m[(i, j)])
     }
 
+    fn gather_columns(&self, indices: &[usize]) -> Mat<f64> {
+        Mat::from_fn(self.matrix.nrows(), indices.len(), |r, c| {
+            *self.matrix.get(r, indices[c])
+        })
+    }
+
     pub(crate) fn filter_column_indices(&mut self, indices: &[usize]) {
-        let matrix = self.matrix.to_owned();
+        self.matrix = self.gather_columns(indices);
+    }
 
-        let new = Mat::from_fn(matrix.nrows(), indices.len(), |r, c| {
-            *matrix.get(r, indices[c])
-        });
-
-        self.matrix = new;
+    /// Keep the original patient scales even if their maximizing columns
+    /// are absent from this selection.
+    #[cfg(any(feature = "npbb", test))]
+    pub(crate) fn selected_columns(&self, indices: &[usize]) -> Self {
+        Self {
+            matrix: self.gather_columns(indices),
+            row_log_scales: self.row_log_scales.clone(),
+        }
     }
 
     pub fn write(&self, path: &str) {
@@ -274,6 +284,46 @@ pub(crate) fn calculate_psi(
 mod tests {
     use super::*;
     use ndarray::Array2;
+
+    fn check_columns(psi: &Psi, indices: &[usize]) {
+        let mut filtered = psi.clone();
+        filtered.filter_column_indices(indices);
+        let selected = psi.selected_columns(indices);
+        for result in [&filtered, &selected] {
+            assert_eq!(result.matrix.shape(), (psi.matrix.nrows(), indices.len()));
+            assert_eq!(result.row_log_scales(), psi.row_log_scales());
+            for (j, &source) in indices.iter().enumerate() {
+                for i in 0..psi.matrix.nrows() {
+                    assert_eq!(
+                        result.matrix[(i, j)].to_bits(),
+                        psi.matrix[(i, source)].to_bits()
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn column_selection_preserves_bits_order_and_row_scales() -> Result<()> {
+        use rand::prelude::*;
+        let mut rng = StdRng::seed_from_u64(0x5eed);
+        for (n, k) in [(1, 1), (3, 17), (64, 5), (7, 129)] {
+            let logs = Array2::from_shape_fn((n, k), |_| rng.random_range(-2000.0..5.0));
+            let psi = Psi::from_log_likelihoods(logs)?;
+            check_columns(&psi, &[]);
+            check_columns(&psi, &[k - 1, 0, k - 1]);
+            for _ in 0..16 {
+                let count = rng.random_range(0..=2 * k);
+                let indices: Vec<_> = (0..count).map(|_| rng.random_range(0..k)).collect();
+                check_columns(&psi, &indices);
+            }
+        }
+        let raw = Psi::from(Mat::from_fn(1, 2, |_, j| {
+            [-0., f64::from_bits(0x7ff8_0000_0000_0001)][j]
+        }));
+        check_columns(&raw, &[1, 0, 1]);
+        Ok(())
+    }
 
     #[test]
     fn log_likelihood_rows_are_scaled_before_exponentiation() -> Result<()> {

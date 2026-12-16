@@ -3,6 +3,8 @@ pub mod nonparametric;
 pub mod problem;
 pub mod progress;
 
+#[cfg(feature = "npbb")]
+pub use crate::algorithms::nonparametric::NpbbConfig;
 pub use crate::algorithms::nonparametric::{
     NcnpagConfig, NonParametricAlgorithm, NpagConfig, NpmapConfig, NpodConfig,
 };

@@ -352,6 +352,33 @@ pub enum StopReason {
     /// Stopped from code — [`request_stop`](crate::algorithms::nonparametric::FitController::request_stop)
     /// or an observer returning [`CycleFlow::Stop`](crate::algorithms::nonparametric::CycleFlow::Stop).
     Aborted,
+    // Serde formats can identify a variant by its index. Always append
+    // feature-specific reasons after the four original stop reasons.
+    /// No more new trial locations could be evaluated within the site budget.
+    #[cfg(feature = "npbb")]
+    EvaluationLimit,
+    /// The enabled proposal mechanisms found no further accepted moves.
+    #[cfg(feature = "npbb")]
+    NoImprovement,
+    /// An earlier feasible law was recovered after a failed final check.
+    #[cfg(feature = "npbb")]
+    VerificationLimit,
+}
+
+#[test]
+fn legacy_stop_reasons_keep_their_serde_indices() {
+    use serde::de::value::{Error, U32Deserializer};
+    let original = [
+        StopReason::Converged,
+        StopReason::MaxCycles,
+        StopReason::StopFile,
+        StopReason::Aborted,
+    ];
+    for (index, reason) in original.into_iter().enumerate() {
+        let wire = U32Deserializer::<Error>::new(index as u32);
+        assert_eq!(StopReason::deserialize(wire).unwrap(), reason);
+        assert_eq!(reason as usize, index);
+    }
 }
 
 impl std::fmt::Display for StopReason {
@@ -359,6 +386,12 @@ impl std::fmt::Display for StopReason {
         let reason = match self {
             StopReason::Converged => "converged",
             StopReason::MaxCycles => "maximum cycles reached",
+            #[cfg(feature = "npbb")]
+            StopReason::EvaluationLimit => "site evaluation limit reached",
+            #[cfg(feature = "npbb")]
+            StopReason::NoImprovement => "no further accepted move",
+            #[cfg(feature = "npbb")]
+            StopReason::VerificationLimit => "verification limit reached",
             StopReason::StopFile => "stop file detected",
             StopReason::Aborted => "aborted",
         };
