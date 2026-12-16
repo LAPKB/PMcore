@@ -11,6 +11,13 @@ mod logs;
 mod profile;
 use axis::Axis;
 
+// A relative secondary multiplier may touch zero. Two independent
+// multipliers must both be positive, without forming a ratio.
+pub(super) enum Scales {
+    Relative(I, I),
+    Independent(I, I),
+}
+
 pub(super) struct Group {
     pub axis: usize,
     pub(super) mask: Vec<Vec<bool>>,
@@ -416,95 +423,42 @@ impl Group {
         goal: f64,
         limit: usize,
     ) -> Option<(f64, usize)> {
-        self.refine(rows, q, s, ratio, goal, limit, |_, _, _, _| None)
-    }
-    /// The callback may prove another log-price bound on this rectangle.
-    /// Its final argument contains raw per-patient upper prices, including
-    /// normalization and reference, valid across the whole rectangle.
-    #[cfg(test)]
-    #[allow(clippy::too_many_arguments)]
-    pub fn refine(
-        &self,
-        rows: &[GaussianBand],
-        q: &[I],
-        s: I,
-        ratio: I,
-        goal: f64,
-        limit: usize,
-        extra: impl FnMut(I, I, f64, &[f64]) -> Option<f64>,
-    ) -> Option<(f64, usize)> {
         self.narrow(
-            rows,
-            q,
-            s,
-            ratio,
+            (rows, q),
+            Scales::Relative(s, ratio),
             goal,
             limit,
             &mut Frontier::from(None, s),
-            extra,
-        )
-    }
-    #[allow(clippy::too_many_arguments)]
-    pub fn narrow(
-        &self,
-        rows: &[GaussianBand],
-        q: &[I],
-        s: I,
-        ratio: I,
-        goal: f64,
-        limit: usize,
-        frontier: &mut Frontier,
-        extra: impl FnMut(I, I, f64, &[f64]) -> Option<f64>,
-    ) -> Option<(f64, usize)> {
-        if !ratio.is_valid() || ratio.lower() < 0. {
-            return None;
-        }
-        self.cover_pair(
-            rows,
-            q,
-            s,
-            s * ratio,
-            Some(ratio),
-            goal,
-            limit,
-            frontier,
-            extra,
+            |_, _, _, _| None,
         )
     }
 
-    /// Independent axes do not require a representable ratio or product.
-    /// A finite optional ratio can still help the local profile inequality.
-    #[allow(clippy::too_many_arguments)]
-    pub fn independent(
+    /// The callback may prove another log-price bound on this rectangle.
+    /// Its final argument contains raw per-patient upper prices, including
+    /// normalization and reference, valid across the whole rectangle.
+    pub(super) fn narrow(
         &self,
-        rows: &[GaussianBand],
-        q: &[I],
-        s: I,
-        t: I,
-        goal: f64,
-        limit: usize,
-        frontier: &mut Frontier,
-        extra: impl FnMut(I, I, f64, &[f64]) -> Option<f64>,
-    ) -> Option<(f64, usize)> {
-        if !t.is_valid() || t.lower() <= 0. {
-            return None;
-        }
-        self.cover_pair(rows, q, s, t, None, goal, limit, frontier, extra)
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn cover_pair(
-        &self,
-        rows: &[GaussianBand],
-        q: &[I],
-        s: I,
-        y: I,
-        ratio: Option<I>,
+        (rows, q): (&[GaussianBand], &[I]),
+        scales: Scales,
         goal: f64,
         limit: usize,
         frontier: &mut Frontier,
         mut extra: impl FnMut(I, I, f64, &[f64]) -> Option<f64>,
     ) -> Option<(f64, usize)> {
+        let (s, y, ratio) = match scales {
+            Scales::Relative(s, r) => {
+                if !r.is_valid() || r.lower() < 0. {
+                    return None;
+                }
+                (s, s * r, Some(r))
+            }
+            Scales::Independent(s, t) => {
+                if !t.is_valid() || t.lower() <= 0. {
+                    return None;
+                }
+                (s, t, None)
+            }
+        };
         if !rounding_supported()
             || q.len() != self.mask.len()
             || q.len() != rows.len()
@@ -709,10 +663,8 @@ mod tests {
         let cap = |v: I, z: I| {
             let mut retained = Frontier::from(Some(v), s);
             g.narrow(
-                &rows,
-                &[I::ZERO],
-                s,
-                z,
+                (&rows, &[I::ZERO]),
+                Scales::Relative(s, z),
                 0.1,
                 4,
                 &mut retained,
@@ -754,9 +706,14 @@ mod tests {
         );
         assert_eq!(cost, 1);
         let (extra, checked) = g
-            .refine(&rows, &[I::ZERO; 2], s, ratio, -1., 1, |_, _, _, _| {
-                Some(truth.upper())
-            })
+            .narrow(
+                (&rows, &[I::ZERO; 2]),
+                Scales::Relative(s, ratio),
+                -1.,
+                1,
+                &mut Frontier::from(None, s),
+                |_, _, _, _| Some(truth.upper()),
+            )
             .unwrap();
         assert_eq!((extra, checked), (truth.upper(), 1));
     }
@@ -899,18 +856,27 @@ mod tests {
         let ratio = I::new(0., 2.);
         let mut count = 0;
         let (h, cost) = g
-            .refine(&rows, &q, s, ratio, -2., 11, |x, y, _, charges| {
-                count += 1;
-                assert_eq!(charges.len(), 2);
-                for a in [x.lower(), x.midpoint(), x.upper()] {
-                    for b in [y.lower(), y.midpoint(), y.upper()] {
-                        for j in 0..2 {
-                            assert!(charge(&rows[j], &g.mask[j], q[j], a, b).lower() <= charges[j]);
+            .narrow(
+                (&rows, &q),
+                Scales::Relative(s, ratio),
+                -2.,
+                11,
+                &mut Frontier::from(None, s),
+                |x, y, _, charges| {
+                    count += 1;
+                    assert_eq!(charges.len(), 2);
+                    for a in [x.lower(), x.midpoint(), x.upper()] {
+                        for b in [y.lower(), y.midpoint(), y.upper()] {
+                            for j in 0..2 {
+                                assert!(
+                                    charge(&rows[j], &g.mask[j], q[j], a, b).lower() <= charges[j]
+                                );
+                            }
                         }
                     }
-                }
-                Some(f64::NAN)
-            })
+                    Some(f64::NAN)
+                },
+            )
             .unwrap();
         assert!(count > 0 && count <= cost);
         assert_eq!((h, cost), g.adaptive(&rows, &q, s, ratio, -2., 11).unwrap());

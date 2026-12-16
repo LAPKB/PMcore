@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 #[serde(deny_unknown_fields)]
 pub struct SavedOdeFit {
     format: u32,
-    pub(super) replay_fingerprint: [u8; 32],
+    replay_fingerprint: [u8; 32],
     witness: OdeWitness,
     site_bits: Vec<Vec<u64>>,
     weight_bits: Vec<u64>,
@@ -43,35 +43,19 @@ impl OdeFit {
     /// Save the complete final support, including on an inconclusive or
     /// replay-only exit. Saving never implies certification.
     pub fn snapshot(&self) -> Result<SavedOdeFit> {
-        SavedOdeFit::from_verified(
-            self.replay_fingerprint,
-            self.theta(),
-            self.weights(),
-            self.bound(),
-        )
-    }
-}
-
-impl SavedOdeFit {
-    // Internal only. The caller must have checked the specific law and
-    // proof together, with the original replay fingerprint.
-    fn from_verified(
-        replay_fingerprint: [u8; 32],
-        theta: &Theta,
-        weights: &Weights,
-        bound: &OdeBound,
-    ) -> Result<Self> {
+        let bound = self.bound();
         let (lo, hi) = bound.likelihood_interval;
-        let mut saved = Self {
+        let mut saved = SavedOdeFit {
             format: 1,
-            replay_fingerprint,
+            replay_fingerprint: self.replay_fingerprint,
             witness: bound.witness().clone(),
-            site_bits: theta
+            site_bits: self
+                .theta()
                 .matrix()
                 .row_iter()
                 .map(|r| r.iter().map(|x| x.to_bits()).collect())
                 .collect(),
-            weight_bits: weights.iter().map(f64::to_bits).collect(),
+            weight_bits: self.weights().iter().map(f64::to_bits).collect(),
             likelihood_bits: [lo.to_bits(), hi.to_bits()],
             upper_bits: bound.global_upper.map(f64::to_bits),
             checksum: [0; 32],
@@ -79,7 +63,9 @@ impl SavedOdeFit {
         saved.checksum = saved.content_digest()?;
         Ok(saved)
     }
+}
 
+impl SavedOdeFit {
     // All floats are encoded as integer words. The fixed tuple order makes
     // this independent of whitespace or key order in the outer JSON. A
     // different law can have exactly the same score, so endpoints alone

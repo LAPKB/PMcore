@@ -1,5 +1,6 @@
 //! Untrusted joint Newton proposals in unit-box coordinates. All
 //! acceptance decisions are made separately on feasible populations.
+use super::LogMarginal;
 use super::{Point, Population, Span};
 
 const MAX_DENSE: usize = 384;
@@ -154,11 +155,11 @@ fn cholesky(mut a: Vec<f64>, mut y: Vec<f64>) -> Option<Vec<f64>> {
 // Preserve the coupling between its d axes even for large populations.
 // Each block gives an ascent direction or zero. The full reweighted
 // population still decides whether to accept the simultaneous move.
-fn block(span: &Span, point: &Point, q: &[f64], w: f64) -> Option<Vec<f64>> {
+fn block(span: &Span, point: &Point, q: &[LogMarginal], w: f64) -> Option<Vec<f64>> {
     let d = span.widths.len();
     let mut system = System::new(d);
-    for ((&l, &v), ad) in point.atom.ll.iter().zip(q).zip(point.ad.as_ref()?) {
-        let r = (l + w.ln() - v).exp();
+    for ((&l, &v), ad) in point.atom.ll.iter().zip(q).zip(point.ad.as_ref()?.iter()) {
+        let r = v.responsibility(l, w.ln());
         let g = &ad.gradient;
         let mut k = 0;
         for i in 0..d {
@@ -194,12 +195,12 @@ pub(super) fn relocate(span: &Span, points: &[&Point], pop: &Population) -> Opti
     }
     let mut system = System::new(m + k - 1);
     let mut u = vec![0.; system.n];
-    let w = pop.weights.to_vec();
+    let w = &pop.weights;
     let n = pop.q.len() as f64;
     for (i, &q) in pop.q.iter().enumerate() {
         u.fill(0.);
         for (j, p) in points.iter().enumerate() {
-            let r = (p.atom.ll[i] + w[j].ln() - q).exp();
+            let r = q.responsibility(p.atom.ll[i], w[j].ln());
             let derivatives = &p.ad.as_ref()?[i];
             let g = &derivatives.gradient;
             let mut idx = 0;
@@ -272,7 +273,7 @@ pub(super) fn restrict(direction: &mut [f64], points: &[&Point], pop: &Populatio
             .zip(&pop.q)
             .map(|((row, &l), &q)| {
                 let slope = row.gradient.iter().zip(v).map(|(g, t)| g * t).sum::<f64>();
-                (l + w.ln() - q).exp() * slope
+                q.responsibility(l, w.ln()) * slope
             })
             .sum::<f64>();
         if gain > 0. && gain.is_finite() {
@@ -331,11 +332,11 @@ pub(super) fn normalized(at: &[f64], g: &[f64], h: &[f64]) -> Option<Vec<f64>> {
     system.direction(at)
 }
 
-fn price_system(span: &Span, p: &Point, q: &[f64], log_sum: f64) -> Option<System> {
+fn price_system(span: &Span, p: &Point, q: &[LogMarginal], log_sum: f64) -> Option<System> {
     let d = span.bounds.len();
     let mut system = System::new(d);
-    for ((&l, &s), ad) in p.atom.ll.iter().zip(q).zip(p.ad.as_ref()?) {
-        let w = (l - s - log_sum).exp();
+    for ((&l, &s), ad) in p.atom.ll.iter().zip(q).zip(p.ad.as_ref()?.iter()) {
+        let w = (s.ratio(l) - log_sum).exp();
         let mut k = 0;
         for i in 0..d {
             system.g[i] += w * ad.gradient[i];
@@ -351,8 +352,8 @@ fn price_system(span: &Span, p: &Point, q: &[f64], log_sum: f64) -> Option<Syste
 
 /// Lower triangle of the negative log-price Hessian in unit-box coordinates.
 /// A diagonal fallback cannot supply correlated restart directions.
-pub(super) fn ridge_curvature(span: &Span, p: &Point, q: &[f64]) -> Option<Vec<f64>> {
-    let l = super::log_sum(p.atom.ll.iter().zip(q).map(|(a, b)| a - b));
+pub(super) fn ridge_curvature(span: &Span, p: &Point, q: &[LogMarginal]) -> Option<Vec<f64>> {
+    let l = p.atom.log_ratio_sum(q);
     let system = price_system(span, p, q, l)?;
     (system.dense && system.neg.iter().all(|v| v.is_finite())).then_some(system.neg)
 }
@@ -374,7 +375,7 @@ fn fix(system: &mut System, axis: usize, step: f64) {
 pub(super) fn pricing(
     span: &Span,
     p: &Point,
-    q: &[f64],
+    q: &[LogMarginal],
     log_sum: f64,
     face: &[usize],
 ) -> Option<Vec<f64>> {
@@ -390,7 +391,7 @@ pub(super) fn pricing(
 pub(super) fn face_start(
     span: &Span,
     p: &Point,
-    q: &[f64],
+    q: &[LogMarginal],
     l: f64,
     j: usize,
     c: f64,
@@ -408,7 +409,7 @@ pub(super) fn face_start(
 /// even if splitting an atom into two nearby atoms would improve LL.
 /// Restrict the log-price Hessian to the current face. Scale symmetrically
 /// to avoid choosing a single stiff physical coordinate on every split.
-pub(super) fn split(span: &Span, p: &Point, q: &[f64], log_sum: f64) -> Option<Vec<f64>> {
+pub(super) fn split(span: &Span, p: &Point, q: &[LogMarginal], log_sum: f64) -> Option<Vec<f64>> {
     use faer::{Mat, Side};
     let system = price_system(span, p, q, log_sum)?;
     let d = system.n;
@@ -441,8 +442,34 @@ pub(super) fn split(span: &Span, p: &Point, q: &[f64], log_sum: f64) -> Option<V
     Some(u.into_iter().map(|s| s / length).collect())
 }
 
+/// Restrict the packed Hessian to a face. An event corner has no
+/// two-sided curvature (0). A temporary lock uses a unit penalty (-1).
+pub(super) fn freeze(g: &mut [f64], h: &mut [f64], axis: usize, diagonal: f64) {
+    g[axis] = 0.;
+    let mut k = 0;
+    for a in 0..g.len() {
+        for b in a..g.len() {
+            if a == axis || b == axis {
+                h[k] = if a == b { diagonal } else { 0. };
+            }
+            k += 1;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn frozen_coordinate_keeps_other_curvature_entries() {
+        for diagonal in [0., -1.] {
+            let mut g = [1., 2., 3.];
+            let mut h = [1., 2., 3., 4., 5., 6.];
+            super::freeze(&mut g, &mut h, 1, diagonal);
+            assert_eq!(g, [1., 0., 3.]);
+            assert_eq!(h, [1., 0., 3., diagonal, 0., 6.]);
+        }
+    }
+
     #[test]
     fn clipping_an_ascent_direction_can_turn_it_downhill() {
         // Unconstrained optimum step (-2,1) becomes (-1e-5,0.175)
@@ -454,19 +481,5 @@ mod tests {
         let step = m.direction(&x).unwrap();
         assert!(step[0] >= -x[0] && step[1] >= -x[1]);
         assert!(-3. * step[0] - step[1] > 0.);
-    }
-}
-
-/// Eliminate a temporarily fixed coordinate in a packed Hessian.
-pub(super) fn freeze(g: &mut [f64], h: &mut [f64], axis: usize) {
-    g[axis] = 0.;
-    let mut k = 0;
-    for a in 0..g.len() {
-        for b in a..g.len() {
-            if a == axis || b == axis {
-                h[k] = if a == b { -1. } else { 0. };
-            }
-            k += 1;
-        }
     }
 }

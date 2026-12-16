@@ -1,6 +1,7 @@
 //! Optional numerical trial derivatives. A site with a known column
 //! can have negligible influence for nearly every patient. Never skip
 //! their column values or use this shortcut for interval bounds.
+use super::LogMarginal;
 use super::{key, Derivatives, Search};
 use rayon::prelude::*;
 
@@ -20,41 +21,45 @@ impl Derivatives {
         }
     }
 }
-fn missing(logs: &[f64], q: &[f64], mask: Option<&[bool]>) -> Option<Vec<usize>> {
+pub(super) fn missing(
+    logs: &[f64],
+    q: &[LogMarginal],
+    mask: Option<&[usize]>,
+) -> Option<Vec<usize>> {
     if q.len() != logs.len() || q.len() < 8 || mask.is_some_and(|s| s.len() != q.len()) {
         return None;
     }
     let pivot = logs
         .iter()
         .zip(q)
-        .map(|(x, y)| x - y)
+        .map(|(x, y)| y.ratio(*x))
         .fold(f64::NEG_INFINITY, f64::max);
     if !pivot.is_finite() {
         return None;
     }
     let mut result = Vec::new();
     for (i, (&x, &y)) in logs.iter().zip(q).enumerate() {
-        if !(x - y).is_finite() {
+        if !y.ratio(x).is_finite() {
             return None;
         }
-        if x - y >= pivot - 48. && !mask.is_some_and(|s| s[i]) {
+        if y.ratio(x) >= pivot - 48. && mask.is_none_or(|s| s[i] == 0) {
             result.push(i);
         }
     }
     (2 * result.len() < q.len()).then_some(result)
 }
 impl Search<'_> {
-    pub(super) fn ensure_ad(&mut self, x: &[f64], q: &[f64]) -> bool {
-        if !self.approximate {
+    pub(super) fn ensure_ad(&mut self, x: &[f64], q: &[LogMarginal]) -> bool {
+        if !self.approximate || self.rate.is_some() {
             return self.ensure_site(x, true, false);
         }
         let Some(p) = self.get(x) else {
             return self.ensure_site(x, true, false);
         };
-        if p.ad_tried && p.subset.is_none() {
+        if p.ad_tried && p.subset().is_none() {
             return true;
         }
-        let refresh = missing(&p.atom.ll, q, p.subset.as_deref());
+        let refresh = missing(&p.atom.ll, q, p.subset());
         if let Some(rows) = refresh {
             if rows.is_empty() {
                 return true;
@@ -78,33 +83,20 @@ impl Search<'_> {
             self.work.step_attempts += parts.iter().flatten().map(|r| r.2).sum::<usize>();
             if parts.iter().all(Option::is_some) {
                 let v = self.cache.get_mut(&key(x)).unwrap().as_mut().unwrap();
-                if v.subset.is_some() {
+                if v.subset().is_some() {
                     self.work.sparse_upgrades += 1;
                 }
-                let mask = v.subset.get_or_insert_with(|| vec![false; q.len()]);
-                let d = widths.len();
-                let derivatives = v.ad.get_or_insert_with(|| {
-                    vec![
-                        Derivatives {
-                            gradient: vec![0.; d],
-                            hessian: vec![0.; d * (d + 1) / 2]
-                        };
-                        q.len()
-                    ]
-                });
+                let derivatives = v
+                    .ad
+                    .get_or_insert_with(|| super::DerivativeTable::partial(q.len(), widths.len()));
                 for (i, ad, _) in parts.into_iter().flatten() {
-                    derivatives[i] = ad;
-                    mask[i] = true;
+                    derivatives.set(i, ad);
                 }
                 v.ad_tried = true;
                 return true;
             }
         }
-        // A more diffuse profile, or an unsupported partial solve.
-        // Never reuse a previous sparse mask as though it were complete.
-        let v = self.cache.get_mut(&key(x)).unwrap().as_mut().unwrap();
-        v.ad_tried = false;
-        v.subset = None;
+        // A full refresh replaces an incomplete table as one operation.
         self.ensure_site(x, true, false)
     }
 }
@@ -114,12 +106,15 @@ mod tests {
     #[test]
     fn changing_the_reference_can_activate_an_omitted_trajectory() {
         let logs = [-1., -2., -50., -50., -50., -50., -50., -50.];
-        let q = [-3.; 8];
+        let q = [-3.; 8].map(super::LogMarginal::plain);
         assert_eq!(super::missing(&logs, &q, None), Some(vec![0, 1]));
-        let mask = [true, true, false, false, false, false, false, false];
+        let mask = [1, 2, 0, 0, 0, 0, 0, 0];
         let mut changed = q;
-        changed[5] = -55.;
+        changed[5] = super::LogMarginal::plain(-55.);
         assert_eq!(super::missing(&logs, &changed, Some(&mask)), Some(vec![5]));
-        assert_eq!(super::missing(&logs, &logs, Some(&mask)), None);
+        assert_eq!(
+            super::missing(&logs, &logs.map(super::LogMarginal::plain), Some(&mask)),
+            None
+        );
     }
 }

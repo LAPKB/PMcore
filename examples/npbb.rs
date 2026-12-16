@@ -50,44 +50,23 @@ fn main() -> Result<()> {
         .add("clearance", 0.5, 6.)
         .add("volume", 8., 24.);
     let grid = Theta::sobol_with_seed(&domain, 64, 42)?;
-    let config = NpbbConfig::new().max_new_sites(512).local_steps(10);
     let problem = EstimationProblem::nonparametric(equation, training, grid, assays)?;
-    let result = problem.fit_with(config)?;
-    let fit = result.npbb().expect("NPBB diagnostics");
-    let bound = fit.bound();
-    println!(
-        "Cycles = {}, support points = {}, new trial sites = {}",
-        result.cycles(),
-        result.get_theta().nspp(),
-        fit.work().new_sites
-    );
-    println!("Log likelihood = {:.8}", -0.5 * result.objf());
-    println!("Verified log likelihood in {:?}", bound.likelihood_interval);
-    if let (Some(upper), Some(gap)) = (bound.global_upper, bound.gap_upper) {
-        println!("Global upper bound = {upper:?}, remaining gain at most {gap:?}");
-    } else {
-        println!("No finite global upper bound was established");
+
+    // For a deeper search, pass NpbbConfig::new().branching(true) instead.
+    let fit = problem.fit_with(NonParametricAlgorithm::npbb())?;
+    println!("Log likelihood = {:.8}", -0.5 * fit.objf());
+    println!("Support points = {}", fit.get_theta().nspp());
+
+    // Optional. Leave out this call when you only need the fitted population.
+    let proof = fit.certify()?;
+    println!("Verified log likelihood in {:?}", proof.likelihood_interval);
+    match proof.gap_upper {
+        Some(gap) => println!("Remaining gain at most {gap} log-likelihood units"),
+        None => println!("No finite global upper bound was established"),
     }
     println!(
-        "Search {:?}, verification {:?}",
-        fit.search_stop(),
-        bound.stop
-    );
-
-    // Check the saved population and its witness against this exact problem.
-    let model = npbb::RegionalModel::new(
-        result.equation().regional_source().expect("source"),
-        result.data(),
-        result.error_models(),
-        config.integration,
-    )?;
-    let saved = fit.snapshot()?;
-    let checked = saved.recheck(&model, &domain, config.verification)?;
-    anyhow::ensure!(
-        checked.likelihood_interval == bound.likelihood_interval
-            && checked.global_upper == bound.global_upper
-            && checked.gap_upper == bound.gap_upper,
-        "verification changed on replay"
+        "Proved within 0.001 LL of the global maximum? {}",
+        proof.is_certified()
     );
     Ok(())
 }

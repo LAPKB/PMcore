@@ -2,7 +2,7 @@
 //! The numerical factorization only proposes a triangular map. All
 //! coverage decisions, including the inverse box and contraction, are
 //! made on the actual binary coefficients using outward arithmetic.
-use super::{log_price, price, Cell, OdePatch, I};
+use super::{price, score_cap, Cell, OdePatch, I};
 
 pub(super) struct Chart {
     pub origin: Vec<f64>,
@@ -231,13 +231,8 @@ impl Chart {
         };
         let target = I::point(goal).fast_exp().lower();
         let slabs = self.slabs(&center, &v);
-        let logs = scores.iter().map(|s| s.bound);
-        let mut previous = price::bounded(&scores, q, &v, target, None, &slabs)
-            .and_then(|p| {
-                let l = I::point(p).ln();
-                (p.is_normal() && l.is_valid()).then_some(l.upper())
-            })
-            .or_else(|| log_price(logs, q).map(I::upper));
+        let raw = price::bounded(&scores, q, &v, target, None, &slabs);
+        let mut previous = score_cap(raw, &scores, q);
         if !centered && previous.is_none_or(|u| u > goal) {
             if let Some(h) = price::tangent_cap(patch, &scores, q, &v, target, &slabs) {
                 let t = I::point(h).ln();

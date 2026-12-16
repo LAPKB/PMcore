@@ -2,7 +2,7 @@
 //! The contracted polynomial represents finite displacements only.
 //! Its interval constant cannot substitute for an anchor evaluation.
 //! A subset solve must carry the other patients' inherited costs with it.
-use super::{log_price, price, Cell, Chart, OdePatch, RegionalModel, I};
+use super::{price, score_cap, Cell, Chart, OdePatch, RegionalModel, I};
 use pharmsol::regions::{OdeContractedPatch, RegionError};
 
 pub(super) enum Local {
@@ -226,8 +226,7 @@ impl Local {
             Self::Contracted(p) => p,
             Self::Full(p) => return super::cap(p, cell, q, goal, chart),
             Self::Partial(p, r) => {
-                // Never apply joint restrictions from the full patient
-                // vector to the shortened one. Add the entire charge back.
+                // Restore the entire omitted charge after pricing the active rows.
                 let v = super::cap(p, cell, &r.q, r.active_goal(goal), chart)?;
                 return r.restore(v);
             }
@@ -243,13 +242,8 @@ impl Local {
                 )
             })
             .unwrap_or_default();
-        let logs = scores.iter().map(|s| s.bound);
-        price::bounded(&scores, q, &v, target, None, &slabs)
-            .and_then(|u| {
-                let l = I::point(u).ln();
-                (u.is_normal() && l.is_valid()).then_some(l.upper())
-            })
-            .or_else(|| log_price(logs, q).map(I::upper))
+        let raw = price::bounded(&scores, q, &v, target, None, &slabs);
+        score_cap(raw, &scores, q)
     }
 }
 

@@ -1,14 +1,15 @@
 //! Credible new locations may be close in the parameter box but assign
 //! their likelihood to different patients. Separate trial basins by the
 //! patient contributions to the mixture directional derivative.
-use super::{Population, Search};
+use super::LogMarginal;
+use super::{Core, Population, Trial};
 use anyhow::Result;
 
-fn root_profile(ll: &[f64], q: &[f64], price: f64) -> Vec<f64> {
+fn root_profile(ll: &[f64], q: &[LogMarginal], price: f64) -> Vec<f64> {
     let normal = price + (q.len() as f64).ln();
     ll.iter()
         .zip(q)
-        .map(|(x, y)| (0.5 * (x - y - normal)).exp())
+        .map(|(x, y)| (0.5 * (y.ratio(*x) - normal)).exp())
         .collect()
 }
 fn separated(x: &[f64], other: &[Vec<f64>]) -> bool {
@@ -24,7 +25,10 @@ fn separated(x: &[f64], other: &[Vec<f64>]) -> bool {
         false
     })
 }
-impl Search<'_> {
+impl<M> Core<M>
+where
+    Self: Trial,
+{
     pub(super) fn contributions(
         &mut self,
         pop: &mut Population,
@@ -76,11 +80,7 @@ impl Search<'_> {
             if offer.price(&pop.q) <= 1e-10 {
                 continue;
             }
-            let mut sites = pop.atoms.clone();
-            sites.push(offer);
-            let next = self.correct(pop, sites)?;
-            if self.score(&next)?.0 > self.score(pop)?.1 {
-                *pop = next;
+            if self.accept_site(pop, offer)? {
                 self.work.contribution_sites += self.work.new_sites - before;
                 self.work.contribution_batches += 1;
                 self.work.exchanges += 1;
@@ -100,7 +100,7 @@ mod tests {
         let q = [-3., -4.];
         let score = |r: [f64; 2]| {
             let l = super::super::log_sum(r.iter().zip(q).map(|(x, y)| x - y)) - 2_f64.ln();
-            root_profile(&r, &q, l)
+            root_profile(&r, &q.map(LogMarginal::plain), l)
         };
         let known = vec![score([-2., -50.])];
         assert!(!separated(&score([-502., -550.]), &known));

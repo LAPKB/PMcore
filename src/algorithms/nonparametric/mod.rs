@@ -142,6 +142,10 @@ impl NonParametricAlgorithm {
     }
 
     /// Nonparametric Branch and Bound with fixed assay errors.
+    /// Fits and checks the population without subdividing the parameter domain.
+    /// To search for additional peaks, use [NpbbConfig::branching] during fitting.
+    /// Call [NonParametricResult::certify] afterward for an optional bound on the
+    /// remaining log-likelihood gain. This leaves the fitted population unchanged.
     #[cfg(feature = "npbb")]
     pub fn npbb() -> Self {
         Self::Npbb(NpbbConfig::default())

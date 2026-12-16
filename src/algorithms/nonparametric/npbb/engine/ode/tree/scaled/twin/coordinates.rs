@@ -1,14 +1,8 @@
 //! Closed, outward contractors for the two response multipliers and
 //! the optional nominal rate rho = F + (1-F) H. The set at F=1
 //! is retained even though H is then unidentified.
-use super::{clip, Cell, OdeScaling, I};
+use super::super::{clip, endpoints as pair, range, Cell, OdeScaling, I};
 
-pub(super) fn range(x: (f64, f64)) -> I {
-    I::new(x.0, x.1)
-}
-pub(super) fn pair(x: I) -> (f64, f64) {
-    (x.lower(), x.upper())
-}
 fn blend(h: I, f: I) -> I {
     let at = |u: I| u + (I::ONE - u) * h;
     at(I::point(f.lower())).hull(at(I::point(f.upper())))

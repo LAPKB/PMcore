@@ -2,7 +2,7 @@
 //! A one-coordinate projection can miss a joint face completely. Use
 //! a two-stage design on axes and pairs when the budget permits. For
 //! larger problems sample a rotating subset before the local starts.
-use super::{Population, Search, Theta};
+use super::{Core, Population, Theta, Trial};
 use anyhow::Result;
 
 fn faces(d: usize) -> Vec<Vec<(usize, usize)>> {
@@ -35,7 +35,36 @@ fn pair(d: usize, k: usize) -> [(usize, usize); 2] {
     ]
 }
 
-impl Search<'_> {
+impl<M> Core<M>
+where
+    Self: Trial,
+{
+    // Each axis gets two faces, each pair gets four. The rotating design
+    // fills in only when the full sweep cannot meet its minimum allocation.
+    fn full_boundary_unit(&self) -> Option<usize> {
+        let d = self.span.widths.len();
+        if d < 2 || self.cfg.local_steps == 0 {
+            return None;
+        }
+        let budget = 640.min(self.cfg.max_new_sites / 4);
+        let unit = budget / (2 * d * (d + 1));
+        if unit < 4 || self.cfg.max_new_sites - self.work.new_sites < budget / 2 {
+            return None;
+        }
+        Some(unit.min(32))
+    }
+
+    fn place_on_face(&self, x: &mut [f64], face: &[(usize, usize)], k: usize) {
+        for (j, &(a, b)) in self.span.bounds.iter().enumerate() {
+            if let Some(&(_, side)) = face.iter().find(|&&(axis, _)| axis == j) {
+                x[j] = if side == 0 { a } else { b };
+            } else if a > 0. && b / a > 4. && k.is_multiple_of(2) {
+                let u = (x[j] - a) / (b - a);
+                x[j] = (a.ln() + u * (b.ln() - a.ln())).exp().clamp(a, b);
+            }
+        }
+    }
+
     // At most a quarter of the remaining budget and four samples per
     // axis. The midpoint design already includes every single-axis
     // face. Use these samples for pairs. Rank and refine them through
@@ -43,47 +72,26 @@ impl Search<'_> {
     pub(super) fn partial_boundary(&mut self, pop: &Population) -> Result<()> {
         let d = self.span.widths.len();
         let spare = self.cfg.max_new_sites - self.work.new_sites;
-        let budget = 640.min(self.cfg.max_new_sites / 4);
         let count = (spare / 4).min(4 * d).min(128);
-        if d < 4
-            || self.cfg.local_steps == 0
-            || count == 0
-            || (budget / (2 * d * (d + 1)) >= 4 && spare >= budget / 2)
-        {
+        if d < 4 || self.cfg.local_steps == 0 || count == 0 || self.full_boundary_unit().is_some() {
             return Ok(());
         }
         let offset = self.pair_cursor;
         let design = Theta::sobol_with_seed(pop.theta.parameters(), count, 0xBB17 + offset)?;
         for (k, r) in design.matrix().row_iter().enumerate() {
             let mut x = r.iter().copied().collect::<Vec<_>>();
-            let endpoints = pair(d, offset + k);
-            for (j, &(a, b)) in self.span.bounds.iter().enumerate() {
-                if let Some(&(_, side)) = endpoints.iter().find(|&&(axis, _)| axis == j) {
-                    x[j] = if side == 0 { a } else { b };
-                } else if a > 0. && b / a > 4. && k % 2 == 0 {
-                    let u = (x[j] - a) / (b - a);
-                    x[j] = (a.ln() + u * (b.ln() - a.ln())).exp().clamp(a, b);
-                }
-            }
-            self.ensure_site(&x, false, false);
+            self.place_on_face(&mut x, &pair(d, offset + k), k);
+            self.offer(&x);
         }
         self.pair_cursor += count;
         Ok(())
     }
 
     pub(super) fn boundary(&mut self, pop: &mut Population) -> Result<bool> {
+        let Some(unit) = self.full_boundary_unit() else {
+            return Ok(false);
+        };
         let d = self.span.widths.len();
-        if d < 2 || self.cfg.local_steps == 0 {
-            return Ok(false);
-        }
-        // Avoid an exponential face design. Limit new boundary samples
-        // independently of the size and expense of the initial solve.
-        let budget = 640.min(self.cfg.max_new_sites / 4);
-        let unit = budget / (2 * d * (d + 1));
-        if unit < 4 || self.cfg.max_new_sites - self.work.new_sites < budget / 2 {
-            return Ok(false);
-        }
-        let unit = unit.min(32);
         let design = Theta::sobol_with_seed(pop.theta.parameters(), 2 * unit, 0xBB16)?;
         let mut launches = Vec::new();
         for group in faces(d) {
@@ -97,16 +105,9 @@ impl Search<'_> {
             let mut candidates = Vec::new();
             for (k, r) in design.matrix().row_iter().take(count).enumerate() {
                 let mut x = r.iter().copied().collect::<Vec<_>>();
-                for (j, &(a, b)) in self.span.bounds.iter().enumerate() {
-                    if let Some(&(_, side)) = group.iter().find(|&&(axis, _)| axis == j) {
-                        x[j] = if side == 0 { a } else { b };
-                    } else if a > 0. && b / a > 4. && k % 2 == 0 {
-                        let u = (x[j] - a) / (b - a);
-                        x[j] = (a.ln() + u * (b.ln() - a.ln())).exp().clamp(a, b);
-                    }
-                }
-                if self.ensure_site(&x, false, false) {
-                    let score = self.get(&x).unwrap().atom.price(&pop.q);
+                self.place_on_face(&mut x, &group, k);
+                if let Some(atom) = self.offer(&x) {
+                    let score = atom.price(&pop.q);
                     candidates.push((score, x));
                 }
             }
@@ -131,15 +132,9 @@ impl Search<'_> {
         launches.sort_by(|a, b| b.0.total_cmp(&a.0));
         for (_, x, axes) in launches {
             if let Some(col) = self.maximize_price(x, &pop.q, &axes) {
-                if col.price(&pop.q) > 1e-10 {
-                    let mut sites = pop.atoms.clone();
-                    sites.push(col);
-                    let next = self.correct(pop, sites)?;
-                    if self.score(&next)?.0 > self.score(pop)?.1 {
-                        *pop = next;
-                        self.work.exchanges += 1;
-                        return Ok(true);
-                    }
+                if col.price(&pop.q) > 1e-10 && self.accept_site(pop, col)? {
+                    self.work.exchanges += 1;
+                    return Ok(true);
                 }
             }
             if self.work.new_sites >= self.cfg.max_new_sites {

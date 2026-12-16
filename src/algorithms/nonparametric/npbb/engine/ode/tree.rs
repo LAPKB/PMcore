@@ -1,7 +1,7 @@
 //! Best-first cover. A failed trial leaves a hole until both children
 //! have valid bounds. Once a cell is bounded, all descendants inherit it.
 use super::{price, verify, OdeOptions, OdeStop, OdeWork, RegionalModel, Result, I};
-use pharmsol::regions::OdePatch;
+use pharmsol::regions::{OdePatch, OdeScore};
 use std::{cmp::Ordering, collections::BinaryHeap, sync::Arc};
 
 mod chart;
@@ -10,11 +10,31 @@ mod physical;
 mod trim;
 use local::Local;
 mod scaled;
+
+// Sample the ordered merge, never individual worker tasks. Each binary
+// subdivision assigns two child serials. Extra box checks assign none.
+#[derive(Default)]
+struct Progress(usize);
+impl Progress {
+    fn record(&mut self, work: &OdeWork, next: usize, open: usize, done: bool) {
+        if !done && work.boxes < self.0 {
+            return;
+        }
+        tracing::debug!(target: "pmcore::npbb::progress",
+            stage = "cover", boxes = work.boxes, splits = (next - 1) / 2,
+            patches = work.patches, open, done);
+        // Keep early detail, then bound the volume of diagnostic output.
+        self.0 = work.boxes.saturating_add(work.boxes.clamp(1, 64));
+    }
+}
+
 use chart::Chart;
 type Cell = Vec<(f64, f64)>;
+#[derive(Clone)]
 struct Node {
     cell: Cell,
     indices: Vec<usize>,
+    enclosure: Option<Arc<physical::analytical::Planes>>,
     windows: Vec<scaled::Window>,
     patch: Option<Arc<Local>>,
     // Physical patch valid before rotation. Release on the first
@@ -44,44 +64,41 @@ impl PartialEq for Node {
 }
 impl Eq for Node {}
 impl Node {
-    fn split(self, j: usize, at: f64, sites: &[Vec<f64>], serial: usize) -> [Self; 2] {
+    fn root(cell: Cell, count: usize, windows: Vec<scaled::Window>) -> Self {
+        Self {
+            cell,
+            indices: (0..count).collect(),
+            windows,
+            patch: None,
+            enclosure: None,
+            physical: None,
+            chart: None,
+            depth: 0,
+            serial: 0,
+            upper: f64::INFINITY,
+        }
+    }
+
+    fn split(mut self, j: usize, at: f64, sites: &[Vec<f64>], serial: usize) -> [Self; 2] {
         let (a, b) = self.cell[j];
         debug_assert!(a < at && at < b);
-        let mut left = self.cell.clone();
-        let mut right = self.cell;
-        left[j].1 = at;
-        right[j].0 = at;
+        // Both children inherit every valid bound and patch. Partition
+        // the anchors first so cloning never duplicates their storage.
         let mapped = self.chart.is_some();
+        let indices = std::mem::take(&mut self.indices);
         let (first, second) =
-            self.indices
+            indices
                 .into_iter()
                 .partition(|&i| if mapped { 0. <= at } else { sites[i][j] <= at });
-        let depth = self.depth + 1;
-        let upper = self.upper;
-        [
-            Self {
-                cell: left,
-                indices: first,
-                windows: self.windows.clone(),
-                patch: self.patch.clone(),
-                physical: self.physical.clone(),
-                chart: self.chart.clone(),
-                serial,
-                depth,
-                upper,
-            },
-            Self {
-                cell: right,
-                indices: second,
-                windows: self.windows,
-                patch: self.patch,
-                physical: self.physical,
-                chart: self.chart,
-                serial: serial + 1,
-                depth,
-                upper,
-            },
-        ]
+        self.depth += 1;
+        self.serial = serial;
+        let mut left = self.clone();
+        left.cell[j].1 = at;
+        left.indices = first;
+        self.cell[j].0 = at;
+        self.indices = second;
+        self.serial += 1;
+        [left, self]
     }
     /// Cut at event-order changes before fitting a smooth patch. Adjacent
     /// closed slabs both retain the face, even when it carries no anchor.
@@ -122,7 +139,11 @@ impl Node {
         let estimate = self
             .chart
             .as_ref()
-            .and_then(|_| self.patch.as_ref()?.pressures(&self.cell, q));
+            .and_then(|_| self.patch.as_ref()?.pressures(&self.cell, q))
+            .and_then(|w| {
+                let peak = w.iter().copied().fold(0., f64::max);
+                (peak > 0.).then_some((w, peak))
+            });
         self.cell
             .iter()
             .zip(domain)
@@ -133,14 +154,7 @@ impl Node {
                     Some(c) => {
                         let guide = (h - l) * c.priority[j];
                         match &estimate {
-                            Some(w) => {
-                                let peak = w.iter().copied().fold(0., f64::max);
-                                if peak > 0. {
-                                    guide.sqrt() * (0.01 + w[j] / peak).powf(0.25)
-                                } else {
-                                    guide
-                                }
-                            }
+                            Some((w, peak)) => guide.sqrt() * (0.01 + w[j] / peak).powf(0.25),
                             None => guide,
                         }
                     }
@@ -163,22 +177,23 @@ pub(super) struct Outcome {
 
 fn log_price(logs: impl Iterator<Item = I>, q: &[I]) -> Option<I> {
     let v = logs.zip(q).map(|(r, &s)| r - s).collect::<Vec<_>>();
-    if v.len() != q.len() || v.iter().any(|r| !r.is_valid()) {
+    if v.len() != q.len() {
         return None;
     }
-    let shifted = |end: fn(I) -> f64| {
-        let shift = I::point(v.iter().copied().map(end).fold(f64::NEG_INFINITY, f64::max));
-        shift
-            + verify::sum(
-                v.iter()
-                    .copied()
-                    .map(|r| (I::point(end(r)) - shift).fast_exp())
-                    .collect(),
-            )
-            .ln()
-    };
-    let p = I::new(shifted(I::lower).lower(), shifted(I::upper).upper());
-    p.is_valid().then_some(p)
+    verify::log_sum_exp_with(&v, I::fast_exp)
+}
+
+fn normal_log_upper(raw: f64) -> Option<f64> {
+    let log = I::point(raw).ln();
+    (raw.is_normal() && log.is_valid()).then_some(log.upper())
+}
+
+// A raw price can overflow or underflow while the logarithm is finite.
+// Full, contracted and rotated patches use the same fallback.
+// The unrotated centered retry skips this fallback.
+fn score_cap(raw: Option<f64>, scores: &[OdeScore], q: &[I]) -> Option<f64> {
+    raw.and_then(normal_log_upper)
+        .or_else(|| log_price(scores.iter().map(|s| s.bound), q).map(I::upper))
 }
 
 fn cap(
@@ -205,10 +220,7 @@ fn cap(
             }
         } else if let Ok((scores, w)) = patch.centered_scores(cell) {
             let target = I::point(goal).fast_exp().lower();
-            let raw = price::cap_to(&scores, q, &w, target).and_then(|p| {
-                let v = I::point(p).ln();
-                (p.is_normal() && v.is_valid()).then_some(v.upper())
-            });
+            let raw = price::cap_to(&scores, q, &w, target).and_then(normal_log_upper);
             return upper.into_iter().chain(raw).reduce(f64::min);
         }
     }
@@ -223,46 +235,77 @@ fn restricted(
 ) -> Option<f64> {
     let (scores, v) = patch.price_scores(cell).ok()?;
     let target = I::point(goal).fast_exp().lower();
-    let raw = if constraint.is_some() {
-        price::constrain(&scores, q, &v, target, constraint)
-    } else if target > 0. {
-        price::cap_to(&scores, q, &v, target)
-    } else {
-        price::cap(&scores, q, &v)
-    };
-    // A very small reference or log-kernel far from its mode can
-    // overflow even when a log price remains perfectly representable.
-    let logs = scores.iter().map(|s| s.bound);
-    raw.and_then(|p| {
-        let l = I::point(p).ln();
-        (l.is_valid() && p.is_normal()).then_some(l.upper())
-    })
-    .or_else(|| log_price(logs, q).map(I::upper))
+    let raw = price::bounded(&scores, q, &v, target, constraint, &[]);
+    score_cap(raw, &scores, q)
 }
 
-pub(super) fn cover(
-    model: &RegionalModel,
-    domain: &[(f64, f64)],
-    sites: &[Vec<f64>],
-    dual: &[f64],
+pub(super) use physical::rate::RateCover;
+
+/// Only an estimator may stop when this search cannot offer any more points.
+/// Verification and saved witnesses always run the full recorded budget.
+#[derive(Clone, Copy)]
+pub(super) enum Purpose {
+    Estimate,
+    Verify,
+}
+
+// A change of coordinates cannot change the physical domain, the dual
+// or the split budget. Pass them together to every cover.
+pub(super) struct Search<'a> {
+    model: &'a RegionalModel,
+    domain: &'a [(f64, f64)],
+    sites: &'a [Vec<f64>],
+    dual: &'a [f64],
     goal: f64,
     options: OdeOptions,
-) -> Result<Outcome> {
-    if options.coordinates == super::OdeCoordinates::Responses {
-        if let Some(pair) = model.ode_response_pair(domain)? {
-            return scaled::responses::cover(model, domain, sites, dual, goal, options, pair);
+}
+
+impl<'a> Search<'a> {
+    pub(super) fn new(
+        model: &'a RegionalModel,
+        domain: &'a [(f64, f64)],
+        sites: &'a [Vec<f64>],
+        dual: &'a [f64],
+        goal: f64,
+        options: OdeOptions,
+    ) -> Self {
+        Self {
+            model,
+            domain,
+            sites,
+            dual,
+            goal,
+            options,
         }
     }
-    if domain.len() >= 2
-        && matches!(
-            options.coordinates,
-            super::OdeCoordinates::Automatic
-                | super::OdeCoordinates::Rescale
-                | super::OdeCoordinates::Circuit
+
+    fn prices(&self) -> Vec<I> {
+        self.dual.iter().map(|&x| I::point(x)).collect()
+    }
+
+    pub(super) fn analytical(self, rate: Option<&RateCover>) -> Result<Outcome> {
+        physical::cover(
+            self,
+            rate.map_or(physical::Mode::Analytical, physical::Mode::Rate),
         )
-    {
-        let scale =
-            if options.coordinates == super::OdeCoordinates::Rescale {
+    }
+
+    pub(super) fn cover(self, purpose: Purpose) -> Result<Outcome> {
+        let (model, domain, options) = (self.model, self.domain, self.options);
+        if options.coordinates == super::OdeCoordinates::Responses {
+            if let Some(pair) = model.ode_response_pair(domain)? {
+                return scaled::responses::cover(self, pair);
+            }
+        }
+        if domain.len() >= 2
+            && matches!(
+                options.coordinates,
+                super::OdeCoordinates::Automatic
+                    | super::OdeCoordinates::Rescale
+                    | super::OdeCoordinates::Circuit
+            )
+        {
+            let scale = if options.coordinates == super::OdeCoordinates::Rescale {
                 model.ode_scalings(domain)?.into_iter().min_by(|a, b| {
                     let width = |i: usize| (domain[i].1 / domain[i].0).ln();
                     a.partners
@@ -278,9 +321,10 @@ pub(super) fn cover(
                     }
                 })
             };
-        if let Some(scale) = scale {
-            return scaled::cover(model, domain, sites, dual, goal, options, scale);
+            if let Some(scale) = scale {
+                return scaled::cover(self, scale);
+            }
         }
+        physical::cover(self, physical::Mode::Ode(purpose))
     }
-    physical::cover(model, domain, sites, dual, goal, options)
 }

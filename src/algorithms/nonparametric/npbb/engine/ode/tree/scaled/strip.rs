@@ -27,6 +27,16 @@ impl Line {
             errors: vec![],
         }
     }
+    // The affine tape stores prediction slopes, while the Taylor patch
+    // stores residual slopes. Only the constant terms have the same sign.
+    fn reading(&mut self, y: I, x: I, u: I, rem: I) {
+        self.c = self.c - I::point(0.5) * y.square();
+        self.energy = self.energy + I::point(0.5) * u.square();
+        self.errors.push((y, u, rem));
+        self.probe += 0.5 * x.midpoint().powi(2);
+        self.alpha[0] = self.alpha[0] + y * x;
+        self.beta[0] = self.beta[0] + u * x;
+    }
     // Linearize -|y-s μ|²/2 using d=y-m u for trial u,m.
     // The resulting affine function of s has a slope affine in
     // the same shape displacement for every patient.
@@ -122,12 +132,7 @@ impl Strip {
                 if !rem.is_valid() {
                     return None;
                 }
-                h.c = h.c - I::point(0.5) * y.square();
-                h.energy = h.energy + I::point(0.5) * u.square();
-                h.errors.push((y, u, rem));
-                h.probe += 0.5 * x.midpoint().powi(2);
-                h.alpha[0] = h.alpha[0] + y * x;
-                h.beta[0] = h.beta[0] + u * x;
+                h.reading(y, x, u, rem);
                 for (j, &g) in f.direction.iter().enumerate() {
                     if v[j] == I::ZERO {
                         continue;
@@ -178,16 +183,7 @@ impl Strip {
             return None;
         }
         let d = v.len();
-        let mut quad = Vec::new();
-        for (i, &u) in v.iter().enumerate() {
-            for (j, &z) in v.iter().enumerate().skip(i) {
-                quad.push(if i == j {
-                    u.square()
-                } else {
-                    I::point(2.) * u * z
-                });
-            }
-        }
+        let quad = super::products(&v);
         let mut patients = vec![];
         for ((r, &w), flags) in rows.iter().zip(q).zip(mask) {
             if r.readings.len() != flags.len() {
@@ -199,21 +195,14 @@ impl Strip {
                     return None;
                 }
                 let h = &mut line[usize::from(group)];
-                let rem = quad
-                    .iter()
-                    .zip(&z.curvature)
-                    .fold(I::ZERO, |s, (&p, &a)| s - p * a);
+                let rem = super::remainder(&quad, &z.curvature);
                 let x = y - z.value;
-                if !rem.is_valid() || !x.is_valid() {
+                let rem = rem?;
+                if !x.is_valid() {
                     return None;
                 }
                 let u = I::point(x.midpoint());
-                h.c = h.c - I::point(0.5) * y.square();
-                h.energy = h.energy + I::point(0.5) * u.square();
-                h.errors.push((y, u, rem));
-                h.probe += 0.5 * x.midpoint().powi(2);
-                h.alpha[0] = h.alpha[0] + y * x;
-                h.beta[0] = h.beta[0] + u * x;
+                h.reading(y, x, u, rem);
                 for (j, &g) in z.gradient.iter().enumerate() {
                     if v[j] == I::ZERO {
                         continue;
@@ -468,7 +457,7 @@ out(secondary) = b/(r*v)
                 y.into_iter()
                     .enumerate()
                     .map(|(i, (a, b))| {
-                        Subject::builder(&i.to_string())
+                        Subject::builder(i.to_string())
                             .bolus(0., 1., "iv")
                             .observation(1., a, "primary")
                             .observation(1., b, "secondary")

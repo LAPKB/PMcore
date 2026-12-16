@@ -1,6 +1,7 @@
 //! Optimize the price of an already simulated shape over two positive
 //! response multipliers. Computations here are numerical search only.
 //! A trial must still earn entry into the full physical dictionary.
+use super::LogMarginal;
 use super::{log_sum, Population, Search, Span, Theta};
 use anyhow::Result;
 use pharmsol::regions::{OdeResponsePair, OdeTrialReading};
@@ -181,12 +182,18 @@ impl Shape {
     // scales each patient Hessian is bounded below by -diag(sum X²)
     // even for Gaussian tails. Maximizing the resulting minorizer
     // amounts to two clipped steps. A stationary point can be local.
-    fn evaluate(&self, q: &[f64], s: [f64; 2], buffer: &mut [f64], calls: &mut usize) -> f64 {
+    fn evaluate(
+        &self,
+        q: &[LogMarginal],
+        s: [f64; 2],
+        buffer: &mut [f64],
+        calls: &mut usize,
+    ) -> f64 {
         *calls += 1;
         for ((v, r), &z) in buffer.iter_mut().zip(&self.rows).zip(q) {
             let a = r.residual(0, s[0]);
             let b = r.residual(1, s[1]);
-            *v = r.constant - z - 0.5 * a * a - 0.5 * b * b;
+            *v = z.adjusted(r.constant, |c| c - 0.5 * a * a - 0.5 * b * b);
         }
         for &(i, j, a) in &self.tails {
             buffer[i] += a.scaled(s[j]).0;
@@ -218,7 +225,7 @@ impl Shape {
         }
         u
     }
-    fn best(&self, q: &[f64], calls: &mut usize) -> Option<Trial> {
+    fn best(&self, q: &[LogMarginal], calls: &mut usize) -> Option<Trial> {
         if self.rows.len() != q.len() {
             return None;
         }
@@ -403,19 +410,11 @@ impl Search<'_> {
             if !self.ensure_site(&x, false, false) {
                 continue;
             }
-            if let Some(col) = self.maximize_price_to(x, &pop.q, &[], limit) {
-                if col.price(&pop.q) > 1e-10 && !sites.iter().any(|a| a.point == col.point) {
-                    sites.push(col);
-                }
-            }
+            self.append_priced_site(x, &pop.q, limit, &mut sites);
         }
-        if sites.len() > pop.atoms.len() {
-            let trial = self.correct(pop, sites)?;
-            if self.score(&trial)?.0 > self.score(pop)?.1 {
-                *pop = trial;
-                self.work.response_batches += 1;
-                return Ok(true);
-            }
+        if self.accept_extension(pop, sites)? {
+            self.work.response_batches += 1;
+            return Ok(true);
         }
         Ok(false)
     }
@@ -437,8 +436,13 @@ mod tests {
         };
         let mut work = 0;
         let mut log = [0.];
-        let true_price = shape.evaluate(&[0.], [1e9 / 999_999_999., 1.], &mut log, &mut work);
-        let missed = shape.evaluate(&[0.], [1., 1.], &mut log, &mut work);
+        let true_price = shape.evaluate(
+            &[LogMarginal::plain(0.)],
+            [1e9 / 999_999_999., 1.],
+            &mut log,
+            &mut work,
+        );
+        let missed = shape.evaluate(&[LogMarginal::plain(0.)], [1., 1.], &mut log, &mut work);
         assert!((true_price + 2.125).abs() < 1e-12 && (missed + 2.625).abs() < 1e-12);
     }
     #[test]
@@ -527,7 +531,7 @@ mod tests {
                     r.curvature[j] += u * u;
                     shape.rows.push(r);
                 }
-                let q = [-3., -4., -1., -10., -5.];
+                let q = [-3., -4., -1., -10., -5.].map(LogMarginal::plain);
                 let mut buf = [0.; 5];
                 for v in [0.1, 0.4, 1., 2., 8.] {
                     for t in [0.25, 0.7, 1., 1.5, 4.] {

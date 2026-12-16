@@ -7,8 +7,7 @@
 //! maximized, each exponential is convex separately in s and each v_j.
 //! Hence the maximum of their sum is attained at a common vertex.
 //! No claim that the original likelihood has a vertex maximizer.
-use super::{gaussian, I};
-use pharmsol::regions::{GaussianPatch, OdePatch};
+use super::{gaussian, Shape, I};
 
 struct Patient {
     constant: I,
@@ -22,18 +21,8 @@ pub(super) struct Tangent {
     vertices: usize,
 }
 impl Tangent {
-    pub(super) fn new(
-        patch: &OdePatch,
-        pivot: usize,
-        q: &[I],
-        cell: &[(f64, f64)],
-    ) -> Option<Self> {
-        let mut v = patch.displacement(cell).ok()?;
-        let rows = patch.scaled_gaussians(pivot)?;
-        v[pivot] = I::ZERO;
-        Self::build(v, pivot, rows, q)
-    }
-    fn build(v: Vec<I>, pivot: usize, rows: Vec<GaussianPatch<'_>>, q: &[I]) -> Option<Self> {
+    pub(super) fn build(shape: &Shape<'_>, pivot: usize, q: &[I]) -> Option<Self> {
+        let Shape { v, rows, products } = shape;
         let n = v.len();
         if n > 5 || pivot >= n || rows.len() != q.len() || rows.is_empty() {
             return None;
@@ -54,35 +43,20 @@ impl Tangent {
         }
         let mut patients = Vec::with_capacity(rows.len());
         let half = I::point(0.5);
-        let products = (0..n)
-            .flat_map(|i| (i..n).map(move |j| (i, j)))
-            .map(|(i, j)| {
-                if i == j {
-                    v[i].square()
-                } else {
-                    I::point(2.) * v[i] * v[j]
-                }
-            })
-            .collect::<Vec<_>>();
-        for (row, &r) in rows.into_iter().zip(q) {
+        let products = products.get_or_init(|| super::products(v));
+        for (row, &r) in rows.iter().zip(q) {
             let mut c = row.normalization - r;
             let mut a = I::ZERO;
             let mut errors = Vec::with_capacity(row.readings.len());
             let mut sums = vec![(I::ZERO, I::ZERO); vertices];
-            for (y, z) in row.readings {
+            for &(y, z) in &row.readings {
                 if z.gradient.len() != n || z.curvature.len() != products.len() {
                     return None;
                 }
                 let u = y - z.value;
                 c = c - half * y.square();
                 a = a + half * u.square();
-                let mut e = I::ZERO;
-                for (&w, &p) in z.curvature.iter().zip(&products) {
-                    e = e - w * p;
-                }
-                if !e.is_valid() {
-                    return None;
-                }
+                let e = super::remainder(&z.curvature, products)?;
                 errors.push((y, u, e));
                 for (corner, (b, h)) in corners.iter().zip(&mut sums) {
                     let mut t = u;
@@ -154,7 +128,7 @@ impl Tangent {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pharmsol::regions::OdeExpansion;
+    use pharmsol::regions::{GaussianPatch, OdeExpansion};
     #[test]
     fn signed_mixed_remainders_with_nonsymmetric_box() {
         for n in 2..=5 {
@@ -181,7 +155,7 @@ mod tests {
                     })
                     .collect::<Vec<_>>();
                 let q = vec![I::point(-2.); rows.len()];
-                let t = Tangent::build(v.clone(), p, rows, &q).unwrap();
+                let t = Tangent::build(&Shape::new(v.clone(), rows), p, &q).unwrap();
                 let cap = t.cap(I::new(0.6, 1.3)).unwrap();
                 for k in 0..41 {
                     let s = 0.6 + 0.7 * (k as f64) / 40.;

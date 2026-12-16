@@ -5,8 +5,8 @@
 //! Given l ≤ r ≤ h and r ≤ L for the actual log price r, the exponential
 //! chord gives exp(r) ≤ exp(h) + β (L − h). This holds even if L > h.
 //! Add the patient coefficients *before* maximizing over the common box.
-use super::{gaussian, price, I};
-use pharmsol::regions::{rounding_supported, GaussianBand, GaussianPatch, OdePatch, OdeScaling};
+use super::{gaussian, price, Shape, I};
+use pharmsol::regions::{rounding_supported, GaussianBand, OdeScaling};
 
 struct Row {
     offset: I,
@@ -202,7 +202,8 @@ pub(super) struct Planes {
 
 impl Planes {
     pub(super) fn new(
-        patch: &OdePatch,
+        shape: Shape<'_>,
+        anchor: &[f64],
         scale: &OdeScaling,
         q: &[I],
         cell: &[(f64, f64)],
@@ -214,8 +215,6 @@ impl Planes {
             .iter()
             .find(|&&(_, ratio)| !ratio)
             .map(|&(k, _)| (k, physical[k]));
-        let mut v = patch.displacement(cell).ok()?;
-        *v.get_mut(pivot)? = I::ZERO;
         let pair = if let Some((axis, (l, h))) = paired {
             let &(a, b) = cell.get(axis)?;
             let limits = I::new(l, h);
@@ -224,29 +223,27 @@ impl Planes {
             }
             Some(Pair {
                 axis,
-                center: I::point(patch.anchor()[axis]),
+                center: I::point(anchor[axis]),
                 shape: I::new(a, b),
                 limits,
             })
         } else {
             None
         };
-        let mut planes = Self::build(v, patch.scaled_gaussians(pivot)?, q, pair)?;
-        planes.common = Common::new(scale, physical, cell, patch.anchor());
+        let mut planes = Self::build(shape, q, pair)?;
+        planes.common = Common::new(scale, physical, cell, anchor);
         Some(planes)
     }
 
-    fn build(v: Vec<I>, data: Vec<GaussianPatch<'_>>, q: &[I], pair: Option<Pair>) -> Option<Self> {
+    fn build(shape: Shape<'_>, q: &[I], pair: Option<Pair>) -> Option<Self> {
+        let (v, data) = (shape.v, shape.rows);
         if data.is_empty() || data.len() != q.len() || !rounding_supported() {
             return None;
         }
-        let mut products = Vec::new();
-        for (i, &x) in v.iter().enumerate() {
-            products.push(x.square());
-            for &y in &v[i + 1..] {
-                products.push(I::point(2.) * x * y);
-            }
-        }
+        let products = shape
+            .products
+            .into_inner()
+            .unwrap_or_else(|| super::products(&v));
         let mut rows = Vec::with_capacity(data.len());
         for (patient, &reference) in data.into_iter().zip(q) {
             let offset = patient.normalization - reference;
@@ -262,13 +259,7 @@ impl Planes {
                 constant = constant - I::point(0.5) * y.square();
                 energy = energy + u.square();
                 linear = linear + y * u;
-                let mut e = I::ZERO;
-                for (&c, &x) in z.curvature.iter().zip(&products) {
-                    e = e - c * x;
-                }
-                if !e.is_valid() {
-                    return None;
-                }
+                let e = super::remainder(&z.curvature, &products)?;
                 errors.push((y, u, e));
                 for ((a, b), &g) in slopes.iter_mut().zip(&z.gradient) {
                     *a = *a - y * g;
@@ -386,7 +377,7 @@ impl Planes {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pharmsol::regions::OdeExpansion;
+    use pharmsol::regions::{GaussianPatch, OdeExpansion};
 
     fn linear(y: f64, u: f64, n: usize, axis: usize) -> OdeExpansion {
         let mut gradient = vec![I::ZERO; n];
@@ -482,7 +473,7 @@ mod tests {
                     readings: vec![(I::point(y), z)],
                 })
                 .collect();
-            let p = Planes::build(dx, rows, &[I::ZERO; 2], None).unwrap();
+            let p = Planes::build(Shape::new(dx, rows), &[I::ZERO; 2], None).unwrap();
             let bands = obs.map(|y| GaussianBand {
                 normalization: I::ZERO,
                 readings: vec![(I::point(y), v)],
@@ -547,8 +538,8 @@ mod tests {
             normalization: I::ZERO,
             readings: vec![(I::point(5.), I::new(2., 4.))],
         }];
-        let mut p =
-            Planes::build(vec![I::symmetric(1.), I::ZERO], vec![row], &[I::ZERO], None).unwrap();
+        let shape = Shape::new(vec![I::symmetric(1.), I::ZERO], vec![row]);
+        let mut p = Planes::build(shape, &[I::ZERO], None).unwrap();
         let s = I::new(0.9, 1.1);
         let rect = p.cap(s, &bands).unwrap();
         p.pair = Some(Pair {
@@ -576,13 +567,11 @@ mod tests {
             normalization: -I::ONE,
             readings: vec![(I::point(-0.5), I::new(0.5, 1.))],
         }];
-        let p = Planes::build(
+        let shape = Shape::new(
             vec![I::new(0.125, 0.5), I::ZERO, I::symmetric(0.25)],
             vec![row],
-            &[I::point(-1.5)],
-            None,
-        )
-        .unwrap();
+        );
+        let p = Planes::build(shape, &[I::point(-1.5)], None).unwrap();
         let h = p.cap(I::new(0.5, 1.25), &bands).unwrap();
         for j in 1..=4 {
             for k in -2..=2 {

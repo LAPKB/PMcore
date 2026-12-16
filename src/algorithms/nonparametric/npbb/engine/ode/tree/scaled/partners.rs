@@ -174,8 +174,7 @@ pub(super) fn cap(
             raw = raw.min(h);
         }
     }
-    let v = I::point(raw).ln();
-    (raw.is_normal() && v.is_valid()).then_some(v.upper())
+    super::super::normal_log_upper(raw)
 }
 
 #[cfg(test)]

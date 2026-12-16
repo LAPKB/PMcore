@@ -57,7 +57,7 @@ impl Group {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{Frontier, Window};
+    use super::super::{Frontier, Scales, Window};
     use super::*;
 
     fn model(n: usize) -> (Group, Vec<GaussianBand>) {
@@ -82,13 +82,12 @@ mod tests {
         for q in [-1_600., -800., 0., 800.] {
             let truth = -800. - q;
             let (upper, count) = g
-                .refine(
-                    &rows,
-                    &[I::point(q)],
-                    I::ONE,
-                    I::ONE,
+                .narrow(
+                    (&rows, &[I::point(q)]),
+                    Scales::Relative(I::ONE, I::ONE),
                     truth - 1.,
                     1,
+                    &mut Frontier::from(None, I::ONE),
                     |_, _, _, _| panic!("a partial vector of caps must never reach this callback"),
                 )
                 .unwrap();
@@ -147,10 +146,8 @@ mod tests {
             .any(|w| { w.x.contains(1.) && w.y.contains(1.) && w.cap < 0. }));
         let (upper, count) = g
             .narrow(
-                &rows,
-                &q,
-                I::ONE,
-                I::ONE,
+                (&rows, &q),
+                Scales::Relative(I::ONE, I::ONE),
                 -1.,
                 1,
                 &mut frontier,
@@ -179,10 +176,8 @@ mod tests {
             .into(),
         );
         let result = g.narrow(
-            &rows,
-            &q,
-            scale,
-            I::ONE,
+            (&rows, &q),
+            Scales::Relative(scale, I::ONE),
             -10.,
             1,
             &mut frontier,

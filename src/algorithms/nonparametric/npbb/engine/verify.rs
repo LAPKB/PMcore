@@ -3,6 +3,11 @@
 use pharmsol::regions::{rounding_supported, Interval as I};
 
 pub(super) fn sum(mut v: Vec<I>) -> I {
+    sum_slice(&mut v)
+}
+
+// Overwrite the terms so callers pricing many planes can reuse one buffer.
+pub(super) fn sum_slice(mut v: &mut [I]) -> I {
     if v.is_empty() {
         return I::ZERO;
     }
@@ -15,7 +20,7 @@ pub(super) fn sum(mut v: Vec<I>) -> I {
         if n % 2 == 1 {
             v[n / 2] = v[n - 1];
         }
-        v.truncate(n.div_ceil(2));
+        v = &mut v[..n.div_ceil(2)];
     }
     v[0]
 }
@@ -38,6 +43,12 @@ pub(super) fn primal(columns: &[Column<'_>]) -> Option<(f64, f64)> {
 // shift instead. Shifting each endpoint separately keeps even a wide input
 // enclosure away from log(0).
 pub(super) fn log_sum_exp(terms: &[I]) -> Option<I> {
+    log_sum_exp_with(terms, I::exp)
+}
+
+// Keep MPFR for fixed-law scores. Price searches can use the directed
+// fast exponential with exactly the same shifts and pairwise summation.
+pub(super) fn log_sum_exp_with(terms: &[I], exp: impl Fn(I) -> I) -> Option<I> {
     if terms.is_empty() || terms.iter().any(|t| !t.is_valid()) {
         return None;
     }
@@ -51,7 +62,7 @@ pub(super) fn log_sum_exp(terms: &[I]) -> Option<I> {
         );
         peak + sum(terms
             .iter()
-            .map(|&v| (I::point(edge(v)) - peak).exp())
+            .map(|&v| exp(I::point(edge(v)) - peak))
             .collect())
         .ln()
     };

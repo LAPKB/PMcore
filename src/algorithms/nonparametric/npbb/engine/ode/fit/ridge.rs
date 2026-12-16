@@ -244,8 +244,8 @@ impl Search<'_> {
             }) {
                 continue;
             }
-            if self.ensure_site(&x, false, false) {
-                candidates.push((self.get(&x).unwrap().atom.price(&pop.q), x));
+            if let Some(atom) = self.offer(&x) {
+                candidates.push((atom.price(&pop.q), x));
             }
         }
         candidates.sort_by(|x, y| y.0.total_cmp(&x.0));
@@ -272,21 +272,13 @@ impl Search<'_> {
             starts.push(x.clone());
             if self.ensure_site(&x, false, false) {
                 self.work.ridge_launches += 1;
-                if let Some(a) = self.maximize_price_to(x, &pop.q, &[], limit) {
-                    if a.price(&pop.q) > 1e-10 && !sites.iter().any(|b| b.point == a.point) {
-                        sites.push(a);
-                    }
-                }
+                self.append_priced_site(x, &pop.q, limit, &mut sites);
             }
         }
         self.work.ridge_sites += self.work.new_sites - before;
-        if sites.len() > pop.atoms.len() {
-            let next = self.correct(pop, sites)?;
-            if self.score(&next)?.0 > self.score(pop)?.1 {
-                self.work.ridge_batches += 1;
-                *pop = next;
-                return Ok(true);
-            }
+        if self.accept_extension(pop, sites)? {
+            self.work.ridge_batches += 1;
+            return Ok(true);
         }
         Ok(false)
     }
@@ -326,20 +318,24 @@ mod tests {
                     .collect(),
             ),
             ad_tried: true,
-            subset: None,
         };
-        let a = newton::ridge_curvature(&span, &p, &[0.; 2]).unwrap();
+        let a =
+            newton::ridge_curvature(&span, &p, &[super::super::LogMarginal::plain(0.); 2]).unwrap();
         let v = directions(&p.atom.point, &a);
         assert_eq!(v.len(), 1);
         assert!((v[0][0] - 1.).abs() < 1e-10 && (v[0][3] - 1.).abs() < 1e-10);
         assert!(v[0][1].abs() < 1e-10 && v[0][2].abs() < 1e-10);
-        for ad in p.ad.as_mut().unwrap() {
+        for ad in p.ad.as_mut().unwrap().dense_rows_mut() {
             ad.gradient.fill(0.);
         }
-        let a = newton::ridge_curvature(&span, &p, &[0.; 2]).unwrap();
+        let a =
+            newton::ridge_curvature(&span, &p, &[super::super::LogMarginal::plain(0.); 2]).unwrap();
         assert!(directions(&p.atom.point, &a).is_empty());
-        p.ad.as_mut().unwrap()[0].hessian[0] = f64::INFINITY;
-        assert!(newton::ridge_curvature(&span, &p, &[0.; 2]).is_none());
+        p.ad.as_mut().unwrap().dense_rows_mut()[0].hessian[0] = f64::INFINITY;
+        assert!(
+            newton::ridge_curvature(&span, &p, &[super::super::LogMarginal::plain(0.); 2])
+                .is_none()
+        );
     }
 
     #[test]
@@ -407,24 +403,9 @@ out(cp) = 1.0+u*u*(0.6-u*(1.6-0.8*u))+4000.0*v*v+(b-0.5)*(b-0.5)+(d-0.5)*(d-0.5)
             exchanges: 1,
             ..Default::default()
         };
-        let mut search = Search {
-            model: &model,
-            span: Span {
-                bounds: vec![(0., 1.); 4],
-                widths: vec![1.; 4],
-                breaks: vec![],
-            },
-            cfg,
-            approximate: true,
-            profiles: vec![],
-            responses: None,
-            pair_cursor: 0,
-            cache: Default::default(),
-            history: Default::default(),
-            work: Default::default(),
-        };
+        let mut search = super::super::unit_search(&model, 4, cfg);
         let x = [0.5; 4];
-        assert!(search.try_site(&x, true, true)?);
+        assert!(search.try_site(&x, true, true)?.is_some());
         let atom = search.get(&x).unwrap().atom.clone();
         let mut pop = Population::empty(theta).correct(vec![atom])?;
         let score = |pop: &Population| {

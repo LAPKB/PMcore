@@ -2,6 +2,7 @@
 //! patients that support an existing atom and one nearby alternative.
 //! Trace local optima as the latter patient's share varies. Only the
 //! original full-cohort price can justify a new column.
+use super::LogMarginal;
 use super::{
     blocks::{cohort, evaluate, Count},
     newton, Atom, Population, Search, Span,
@@ -21,7 +22,7 @@ struct Offer {
     point: Vec<f64>,
 }
 
-fn tasks<'a>(atoms: &'a [Atom], q: &[f64], room: usize) -> Vec<Task<'a>> {
+fn tasks<'a>(atoms: &'a [Atom], q: &[LogMarginal], room: usize) -> Vec<Task<'a>> {
     let mut tasks = vec![];
     for atom in atoms {
         let a = atom.profile(q);
@@ -173,8 +174,8 @@ impl Search<'_> {
         let mut full = vec![];
         for offer in ranked.into_iter().take(2 * quota) {
             let x = offer.point;
-            if self.ensure_site(&x, false, false) {
-                let price = self.get(&x).unwrap().atom.price(&pop.q);
+            if let Some(atom) = self.offer(&x) {
+                let price = atom.price(&pop.q);
                 full.push((price, x));
             }
         }
@@ -188,20 +189,12 @@ impl Search<'_> {
                 self.work.new_sites + (before + budget - self.work.new_sites).div_ceil(remaining);
             remaining -= 1;
             self.work.path_launches += 1;
-            if let Some(a) = self.maximize_price_to(x, &pop.q, &[], end) {
-                if a.price(&pop.q) > 1e-10 && !sites.iter().any(|b| b.point == a.point) {
-                    sites.push(a);
-                }
-            }
+            self.append_priced_site(x, &pop.q, end, &mut sites);
         }
         self.work.path_sites += self.work.new_sites - before;
-        if sites.len() > pop.atoms.len() {
-            let next = self.correct(pop, sites)?;
-            if self.score(&next)?.0 > self.score(pop)?.1 {
-                *pop = next;
-                self.work.path_batches += 1;
-                return Ok(true);
-            }
+        if self.accept_extension(pop, sites)? {
+            self.work.path_batches += 1;
+            return Ok(true);
         }
         Ok(false)
     }
@@ -227,7 +220,7 @@ mod tests {
             point: vec![0.2],
             ll: vec![base(0.2), aux(0.2), -100.],
         }];
-        let q = [0.; 3];
+        let q = [0.; 3].map(LogMarginal::plain);
         let t = tasks(&roots, &q, 2);
         assert!(tasks(&roots, &q, 1).is_empty());
         assert_eq!(t.len(), 1);

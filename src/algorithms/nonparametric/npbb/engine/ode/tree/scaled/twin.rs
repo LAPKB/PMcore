@@ -3,10 +3,10 @@
 //! shape and two scale intervals. No candidate can alter a shared dual.
 use super::{
     clip,
-    groups::{Frontier, Group},
-    shape_axis,
+    groups::{Frontier, Group, Scales},
+    range, shape_axis,
     strip::Strip,
-    Cell, OdeOptions, OdeScaling, OdeWork, Outcome, Result, I,
+    Cell, OdeScaling, OdeWork, Outcome, Result, I,
 };
 use anyhow::ensure;
 use pharmsol::regions::{rounding_supported, OdeCircuit};
@@ -15,7 +15,7 @@ mod coordinates;
 mod refinement;
 #[cfg(test)]
 mod tests;
-use coordinates::{pair, range, Coordinates};
+use coordinates::Coordinates;
 
 use super::bivariate::{Count, Planner, Step, Task};
 
@@ -43,19 +43,10 @@ impl Search<'_> {
         let coord = &self.coords;
         if !coord.contract(&mut task.cell) {
             task.upper = f64::NEG_INFINITY;
-            return Ok(Step {
-                task,
-                work,
-                closed,
-                cut: None,
-            });
+            return Ok(task.finish(work, closed, None));
         }
         let (p, j) = (coord.scale.pivot, coord.second);
-        let s = range(task.cell[p]);
-        let v = range(task.cell[j]);
-        let mut u = task.cell.clone();
-        u[p] = (1., 1.);
-        u[j] = (1., 1.);
+        let (u, [s, v]) = task.unit([p, j]);
         let mut guide = Frontier::from(Some(v), s);
         if let Some(window) = task
             .windows
@@ -76,15 +67,8 @@ impl Search<'_> {
             &mut work,
             &mut pressure,
         ) {
-            task.upper = task.upper.min(cap);
+            closed = task.retain([p, j], cap, guide);
             work.checks = n;
-            task.windows = guide.windows;
-            task.hint = guide.guide;
-            closed = guide.closed;
-            if let Some([a, b]) = guide.retained {
-                task.cell[p] = pair(a);
-                task.cell[j] = pair(b);
-            }
             split_scale = pressure.iter().copied().fold(0., f64::max) < 1e-8;
         } else if work.checks > 0 {
             // The shape resolved but its scale rectangle did not.
@@ -92,12 +76,7 @@ impl Search<'_> {
             split_scale = true;
         }
         if task.upper <= self.goal {
-            return Ok(Step {
-                task,
-                work,
-                closed,
-                cut: None,
-            });
+            return Ok(task.finish(work, closed, None));
         }
         let max = pressure.iter().copied().fold(0., f64::max);
         for (u, &w) in pressure.iter_mut().zip(self.weights) {
@@ -171,12 +150,7 @@ impl Search<'_> {
         } else {
             shape
         };
-        Ok(Step {
-            task,
-            work,
-            closed,
-            cut,
-        })
+        Ok(task.finish(work, closed, cut))
     }
     #[allow(clippy::too_many_arguments)]
     fn price(
@@ -308,10 +282,8 @@ impl Search<'_> {
             }
         }
         let answer = self.group.narrow(
-            &rows,
-            self.q,
-            s,
-            ratio,
+            (&rows, self.q),
+            Scales::Relative(s, ratio),
             self.goal,
             limit,
             guide,
@@ -398,17 +370,13 @@ impl Planner for Search<'_> {
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn cover(
-    model: &pharmsol::regions::RegionalModel,
+    search: &super::super::Search<'_>,
     original: &OdeCircuit,
     g: &Group,
-    given: &[Vec<f64>],
-    physical: &[(f64, f64)],
     scale: &OdeScaling,
     domain: &Cell,
     q: &[I],
-    goal: f64,
     weights: &[f64],
-    options: OdeOptions,
     preconditioner: &OdeWork,
 ) -> Option<Result<Outcome>> {
     let c = g.gain.as_ref().map_or(original, |x| &x.1);
@@ -421,7 +389,7 @@ pub(super) fn cover(
         Some((k, c.mixed_rate(k, f)?))
     });
     let blend = mixed.as_ref().map(|(k, _)| *k);
-    let mut coords = Coordinates::new(physical, scale, domain, g.axis, gain, blend)?;
+    let mut coords = Coordinates::new(search.domain, scale, domain, g.axis, gain, blend)?;
     let circuit = mixed.as_ref().map_or(c, |(_, c)| c);
     let free = (0..domain.len())
         .filter(|&j| {
@@ -440,7 +408,7 @@ pub(super) fn cover(
     let mut linear = scale.clone();
     linear.partners.retain(|&(k, _)| Some(k) != blend);
     let companion = if original.has_time_variation() {
-        refinement::companion(model, g, &coords, !original.all_measured())
+        refinement::companion(search.model, g, &coords, !original.all_measured())
     } else {
         None
     };
@@ -454,10 +422,10 @@ pub(super) fn cover(
             coords,
             group: g,
             q,
-            goal,
+            goal: search.goal,
             weights,
             linear,
         }
-        .run(options, work, given),
+        .run(search.options, work, search.sites),
     )
 }

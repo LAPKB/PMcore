@@ -347,6 +347,13 @@ pub enum StopReason {
     Converged,
     /// Hit the cycle limit before converging.
     MaxCycles,
+    /// A `stop` file was found on disk.
+    StopFile,
+    /// Stopped from code — [`request_stop`](crate::algorithms::nonparametric::FitController::request_stop)
+    /// or an observer returning [`CycleFlow::Stop`](crate::algorithms::nonparametric::CycleFlow::Stop).
+    Aborted,
+    // Serde formats can identify a variant by its index. Always append
+    // feature-specific reasons after the four original stop reasons.
     /// No more new trial locations could be evaluated within the site budget.
     #[cfg(feature = "npbb")]
     EvaluationLimit,
@@ -356,11 +363,22 @@ pub enum StopReason {
     /// An earlier feasible law was recovered after a failed final check.
     #[cfg(feature = "npbb")]
     VerificationLimit,
-    /// A `stop` file was found on disk.
-    StopFile,
-    /// Stopped from code — [`request_stop`](crate::algorithms::nonparametric::FitController::request_stop)
-    /// or an observer returning [`CycleFlow::Stop`](crate::algorithms::nonparametric::CycleFlow::Stop).
-    Aborted,
+}
+
+#[test]
+fn legacy_stop_reasons_keep_their_serde_indices() {
+    use serde::de::value::{Error, U32Deserializer};
+    let original = [
+        StopReason::Converged,
+        StopReason::MaxCycles,
+        StopReason::StopFile,
+        StopReason::Aborted,
+    ];
+    for (index, reason) in original.into_iter().enumerate() {
+        let wire = U32Deserializer::<Error>::new(index as u32);
+        assert_eq!(StopReason::deserialize(wire).unwrap(), reason);
+        assert_eq!(reason as usize, index);
+    }
 }
 
 impl std::fmt::Display for StopReason {

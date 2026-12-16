@@ -3,12 +3,21 @@ use std::path::Path;
 use pharmsol::Equation;
 use serde::Serialize;
 
+#[cfg(feature = "npbb")]
+use crate::algorithms::nonparametric::npbb::{OdeFit, OdeFitWork, Report};
 use crate::algorithms::Status;
 use crate::estimation::nonparametric::{CycleLog, NPPredictions, Posterior, Psi, Theta, Weights};
 
 use pharmsol::{AssayErrorModels, Data};
 
-/// Contains the results of a nonparametric estimation, including the final parameter
+/// Fitted population and diagnostics for a nonparametric estimate.
+///
+/// Enable the `npbb` feature for optional likelihood certification on
+/// supported models with fixed assay errors, including NPAG and NPOD fits.
+#[cfg_attr(
+    feature = "npbb",
+    doc = "Use [Self::certify] to check how much log likelihood a better population could still gain."
+)]
 #[derive(Debug)]
 pub struct NonParametricResult<E: Equation> {
     equation: E,
@@ -23,7 +32,7 @@ pub struct NonParametricResult<E: Equation> {
     status: Status,
     cyclelog: CycleLog,
     #[cfg(feature = "npbb")]
-    npbb: Option<Box<crate::algorithms::nonparametric::npbb::OdeFit>>,
+    npbb: Option<Report>,
 }
 
 impl<E: Equation> NonParametricResult<E> {
@@ -58,16 +67,28 @@ impl<E: Equation> NonParametricResult<E> {
         })
     }
 
-    /// Directed likelihood and verification for the exact returned NPBB law.
-    /// Other algorithms return `None`. A chained fit gets its own diagnostics.
+    /// Search work for either NPBB evaluator. Other algorithms return `None`.
     #[cfg(feature = "npbb")]
-    pub fn npbb(&self) -> Option<&crate::algorithms::nonparametric::npbb::OdeFit> {
-        self.npbb.as_deref()
+    pub fn npbb_work(&self) -> Option<&OdeFitWork> {
+        Some(match self.npbb.as_ref()? {
+            Report::Regional(fit) => fit.work(),
+            Report::Numerical(work) => work,
+        })
+    }
+
+    /// Directed score and evidence for the returned population. A native
+    /// numerical fit has [Self::npbb_work] but no directed evidence.
+    #[cfg(feature = "npbb")]
+    pub fn npbb(&self) -> Option<&OdeFit> {
+        match self.npbb.as_ref()? {
+            Report::Regional(fit) => Some(fit),
+            Report::Numerical(_) => None,
+        }
     }
 
     #[cfg(feature = "npbb")]
-    pub(crate) fn with_npbb(mut self, fit: crate::algorithms::nonparametric::npbb::OdeFit) -> Self {
-        self.npbb = Some(Box::new(fit));
+    pub(crate) fn with_npbb(mut self, report: Report) -> Self {
+        self.npbb = Some(report);
         self
     }
 

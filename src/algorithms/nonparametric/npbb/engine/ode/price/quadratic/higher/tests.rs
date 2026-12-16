@@ -28,7 +28,7 @@ fn peak(n: usize, seed: usize, diagonal: f64, face: bool) -> Case {
         })
         .collect::<Vec<_>>();
     let p = |i: usize| {
-        if face && i % 4 == 0 {
+        if face && i.is_multiple_of(4) {
             x[i].lower()
         } else if face && i % 4 == 1 {
             x[i].upper()
@@ -96,7 +96,7 @@ fn prescribed_peaks_and_singular_ridges_remain_covered() {
 #[test]
 fn mixed_signed_orthant_interval_peak_is_sharp() {
     let d = 8;
-    let sign = |i: usize| if i % 2 == 0 { 1. } else { -1. };
+    let sign = |i: usize| if i.is_multiple_of(2) { 1. } else { -1. };
     let a = |i: usize, j: usize| -sign(i) * sign(j) * if i == j { 1.25 } else { 0.25 };
     let y = |i: usize| {
         sign(i)

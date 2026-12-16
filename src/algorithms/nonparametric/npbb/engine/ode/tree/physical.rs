@@ -12,6 +12,13 @@ use anyhow::ensure;
 use pharmsol::regions::rounding_supported;
 use rayon::prelude::*;
 
+pub(super) mod analytical;
+pub(super) mod rate;
+pub(super) enum Mode<'a> {
+    Ode(super::Purpose),
+    Analytical,
+    Rate(&'a rate::RateCover),
+}
 struct Problem<'a> {
     model: &'a RegionalModel,
     domain: &'a [(f64, f64)],
@@ -34,6 +41,10 @@ struct Visit {
     proposal: Option<Vec<f64>>,
     first_failure: Option<String>,
 }
+fn midpoint_site(cell: &[(f64, f64)]) -> Vec<f64> {
+    cell.iter().map(|&(l, h)| l.midpoint(h)).collect()
+}
+
 impl Visit {
     fn new() -> Self {
         Self {
@@ -44,6 +55,29 @@ impl Visit {
             best_new: f64::NEG_INFINITY,
             proposal: None,
             first_failure: None,
+        }
+    }
+
+    // Both analytical covers supply a lower price at the real midpoint.
+    // The rounded midpoint is only a proposal and must be rescored.
+    fn offer_midpoint(&mut self, p: &Problem<'_>, x: Vec<f64>, floor: f64) {
+        self.floor = floor;
+        if !p.sites.contains(&x) {
+            self.best_new = floor;
+            self.proposal = Some(x);
+        }
+    }
+
+    fn finish_analytical(&mut self, p: &Problem<'_>, node: Node, threshold: f64) {
+        if node.upper <= threshold {
+            self.maximum = node.upper;
+        } else if let Some((axis, at)) = node
+            .event_cut(p.breaks)
+            .or_else(|| node.midpoint(p.domain, p.q))
+        {
+            self.next = Leaves::Split(node.split(axis, at, p.sites, 0));
+        } else {
+            self.next = Leaves::Open(node, OdeStop::ResolutionLimit);
         }
     }
 
@@ -111,8 +145,7 @@ impl Visit {
         let mut direct = false;
         if node.patch.is_none() && node.chart.is_none() {
             if let Ok(Some(logs)) = model.ode_screen(&node.cell) {
-                let raw = log_price(logs.iter().copied(), q).map(I::upper);
-                if let Some(upper) = raw {
+                if let Some(upper) = log_price(logs.iter().copied(), q).map(I::upper) {
                     direct = true;
                     self.work.screens += 1;
                     node.upper = node.upper.min(upper);
@@ -162,10 +195,12 @@ impl Visit {
                     .map(|&(l, h)| l.midpoint(h))
                     .collect::<Vec<_>>();
                 let point = center.iter().map(|&m| (m, m)).collect::<Vec<_>>();
-                let probe = p.logs(&point).ok().and_then(|logs| {
-                    log_price(logs.into_iter(), q).map(|p| (p.lower(), p.upper()))
-                });
-                if let Some((guide, upper)) = probe {
+                let probe = p
+                    .logs(&point)
+                    .ok()
+                    .and_then(|logs| log_price(logs.into_iter(), q));
+                if let Some(price) = probe {
+                    let guide = price.lower();
                     let feasible = match &node.chart {
                         Some(c) => c.feasible_image(&center),
                         None => Some(center),
@@ -181,7 +216,7 @@ impl Visit {
                         threshold =
                             threshold.max(self.floor + options.tolerance / (q.len() as f64));
                     }
-                    refresh = upper > threshold && node.depth >= 2;
+                    refresh = price.upper() > threshold && node.depth >= 2;
                 } else {
                     refresh = true;
                 }
@@ -263,7 +298,8 @@ impl Visit {
                     if let Some(guide) = patch
                         .anchor_logs()
                         .ok()
-                        .and_then(|ll| log_price(ll.into_iter(), q).map(I::lower))
+                        .and_then(|ll| log_price(ll.into_iter(), q))
+                        .map(I::lower)
                     {
                         let feasible = match &node.chart {
                             Some(c) => c.feasible_image(&anchor),
@@ -337,31 +373,24 @@ impl Visit {
 }
 const WIDTH: usize = 32;
 
-pub(super) fn cover(
-    model: &RegionalModel,
-    domain: &[(f64, f64)],
-    sites: &[Vec<f64>],
-    dual: &[f64],
-    goal: f64,
-    options: OdeOptions,
-) -> Result<Outcome> {
+pub(super) fn cover(search: super::Search<'_>, mode: Mode<'_>) -> Result<Outcome> {
+    let (model, domain, sites) = (search.model, search.domain, search.sites);
+    let (goal, options) = (search.goal, search.options);
+    let cover = match mode {
+        Mode::Ode(_) => OdeCover::Physical,
+        Mode::Analytical => OdeCover::Analytical,
+        Mode::Rate(_) => OdeCover::AnalyticalRate,
+    };
     let breaks = model.ode_breaks(domain)?;
-    let q = dual.iter().map(|&r| I::point(r)).collect::<Vec<_>>();
+    let q = search.prices();
     let mut work = OdeWork {
-        cover: OdeCover::Physical,
+        cover,
         ..Default::default()
     };
-    let mut queue = BinaryHeap::from([Node {
-        cell: domain.to_vec(),
-        indices: (0..sites.len()).collect(),
-        windows: vec![],
-        patch: None,
-        physical: None,
-        chart: None,
-        depth: 0,
-        serial: 0,
-        upper: f64::INFINITY,
-    }]);
+    if let Mode::Rate(r) = mode {
+        work.rate_nodes = r.nodes();
+    }
+    let mut queue = BinaryHeap::from([Node::root(domain.to_vec(), sites.len(), vec![])]);
     let mut maximum = f64::NEG_INFINITY;
     let mut next = 1;
     let mut first_failure = None;
@@ -381,13 +410,27 @@ pub(super) fn cover(
     };
     // Each visit prices one box, at most ceil(d/2) side strips and
     // one contracted box, and purchases at most one integration.
-    let max_cost = 2 + domain.len().div_ceil(2);
-    let width = if domain.len() >= 3 && options.max_patches >= 256 {
-        WIDTH
-    } else {
+    let max_cost = if matches!(mode, Mode::Rate(_)) {
         1
+    } else {
+        2 + domain.len().div_ceil(2)
     };
+    let width =
+        if matches!(mode, Mode::Rate(_)) || (domain.len() >= 3 && options.max_patches >= 256) {
+            WIDTH
+        } else {
+            1
+        };
+    // With unit waves, a shorter replay makes exactly the same decisions
+    // through the last integration if at least max_cost boxes were available
+    // when it started. No later visit can use trim or spend multiple boxes.
+    let may_finish = width == 1
+        && options.coordinates == OdeCoordinates::Responses
+        && matches!(mode, Mode::Ode(super::Purpose::Estimate));
+    let mut next_scan = 2047;
+    let mut progress = super::Progress::default();
     while let Some(head) = queue.peek() {
+        progress.record(&work, next, queue.len(), false);
         if head.upper <= threshold {
             maximum = maximum.max(head.upper);
             queue.clear();
@@ -399,6 +442,20 @@ pub(super) fn cover(
             break;
         }
         let patches = options.max_patches - work.patches;
+        if may_finish {
+            if patches > 0 {
+                next_scan = next_scan.max(work.boxes.saturating_add(max_cost));
+            } else if work.boxes >= next_scan {
+                // A fresh anchor needs a solve. A midpoint needs an inherited
+                // patch. With neither, no descendant can change the proposal.
+                // All open cells retain their upper bounds in the heap.
+                if queue.iter().all(|node| node.patch.is_none()) {
+                    reason = OdeStop::BoxLimit;
+                    break;
+                }
+                next_scan = work.boxes.saturating_mul(2);
+            }
+        }
         let size = width
             .min(queue.len())
             .min((boxes / max_cost).max(1))
@@ -414,7 +471,11 @@ pub(super) fn cover(
                 "invalid physical-cover worker arithmetic"
             );
             let mut visit = Visit::new();
-            visit.price(&problem, node, local, threshold);
+            match mode {
+                Mode::Analytical => visit.analytical(&problem, node, local, threshold)?,
+                Mode::Rate(r) => visit.rate(&problem, node, r, local, threshold)?,
+                Mode::Ode(_) => visit.price(&problem, node, local, threshold),
+            }
             Ok::<_, anyhow::Error>(visit)
         };
         let mut merge = |v: Visit, queue: &mut BinaryHeap<Node>| {
@@ -427,6 +488,7 @@ pub(super) fn cover(
             work.boxes += v.work.boxes;
             work.reused += v.work.reused;
             work.screens += v.work.screens;
+            work.rate_nodes += v.work.rate_nodes;
             maximum = maximum.max(v.maximum);
             if first_failure.is_none() {
                 first_failure = v.first_failure;
@@ -480,6 +542,7 @@ pub(super) fn cover(
         reason = OdeStop::ReferenceLimit;
     }
     work.open = queue.len();
+    progress.record(&work, next, queue.len(), true);
     work.unbounded = queue.iter().filter(|n| !n.upper.is_finite()).count();
     if let Some(node) = queue.peek() {
         maximum = maximum.max(node.upper);

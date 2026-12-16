@@ -69,20 +69,19 @@ jobs:
       - name: Install NPBB arithmetic libraries (macOS)
         if: runner.os == 'macOS'
         run: |
-          brew install pkg-config gmp mpfr
+          brew install pkgconf gmp mpfr
           echo "PKG_CONFIG_PATH=$(brew --prefix gmp)/lib/pkgconfig:$(brew --prefix mpfr)/lib/pkgconfig" >> "$GITHUB_ENV"
 
       - name: Install NPBB arithmetic libraries (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          vcpkg install mpfr:x64-windows
+          $root = $env:VCPKG_INSTALLATION_ROOT
+          if (!$root) { throw 'The Windows runner needs vcpkg' }
+          & "$root\vcpkg.exe" install mpfr:x64-windows-static-md
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          choco install pkgconfiglite -y
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          $libs = Join-Path $env:VCPKG_INSTALLATION_ROOT "installed\x64-windows"
-          "PKG_CONFIG_PATH=$libs\lib\pkgconfig" >> $env:GITHUB_ENV
-          "$libs\bin" >> $env:GITHUB_PATH
+          "VCPKG_ROOT=$root" >> $env:GITHUB_ENV
+          "VCPKGRS_TRIPLET=x64-windows-static-md" >> $env:GITHUB_ENV
 
       - name: Build (all features)
         run: cargo build --verbose --all-features

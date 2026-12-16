@@ -6,17 +6,17 @@ use anyhow::Result;
 use pharmsol::regions::RegionalModel;
 use rayon::prelude::*;
 
-struct Trial {
-    x: Vec<f64>,
-    value: f64,
-    calls: usize,
-    steps: usize,
+pub(super) struct Trial {
+    pub(super) x: Vec<f64>,
+    pub(super) value: f64,
+    pub(super) calls: usize,
+    pub(super) steps: usize,
 }
 // Fit a damped model of the observation map. The constraint model
 // uses the gradient and the curvature of its response loss, including
 // the Gaussian CDF on either side. Cache the accepted value/gradient
 // and rebuild the quadratic only after a successful trial.
-fn regularized(
+pub(super) fn damped<const LOG: bool>(
     model: &RegionalModel,
     span: &Span,
     i: usize,
@@ -25,39 +25,64 @@ fn regularized(
     limit: usize,
     hold: Option<usize>,
 ) -> Trial {
+    damped_by::<LOG>(span, x, ll, limit, hold, |y| {
+        model.ode_patient_metric(i, y).ok()
+    })
+}
+
+pub(super) fn damped_by<const LOG: bool>(
+    span: &Span,
+    x: Vec<f64>,
+    ll: f64,
+    limit: usize,
+    hold: Option<usize>,
+    mut evaluate: impl FnMut(&[f64]) -> Option<pharmsol::regions::OdeMetric>,
+) -> Trial {
+    let chart = LOG.then(|| super::scaled::Chart::new(span));
     let mut result = Trial {
         x,
         value: ll,
         calls: 1,
         steps: 0,
     };
-    let Ok(mut at) = model.ode_patient_metric(i, &result.x) else {
+    let Some(mut at) = evaluate(&result.x) else {
         return result;
     };
     result.steps += at.attempts;
+    if let Some(chart) = &chart {
+        chart.transform(&result.x, &mut at);
+    }
     let mut lambda = 0.01_f64;
     let mut fixed = hold;
     for iteration in 0..limit {
         if iteration >= (limit / 4).min(3) {
             fixed = None;
         }
-        let Some(q) = super::metric::Quadratic::new(span, &result.x, &at) else {
+        let z = chart.as_ref().map(|c| c.forward(&result.x));
+        let axis = chart.as_ref().map_or(span, |c| &c.span);
+        let Some(q) = super::metric::Quadratic::new(axis, z.as_ref().unwrap_or(&result.x), &at)
+        else {
             break;
         };
         let mut accepted = false;
         for _ in 0..8 {
-            let Some((step, gain)) = q.step(lambda, fixed) else {
+            let Some(step) = q.step(lambda, fixed) else {
                 break;
             };
+            let gain = step.gain;
             if gain <= 1e-10 {
                 break;
             }
-            let y = span.moved(&result.x, &step, 1.);
+            let mut y = match (&chart, &z) {
+                (Some(c), Some(v)) => c.moved(span, &result.x, v, &step.delta),
+                _ => span.moved(&result.x, &step.delta, 1.),
+            };
+            step.restore(span, &result.x, &mut y);
             if y == result.x {
                 break;
             }
             result.calls += 1;
-            if let Ok(t) = model.ode_patient_metric(i, &y) {
+            if let Some(t) = evaluate(&y) {
                 result.steps += t.attempts;
                 let improvement = t.log - at.log;
                 let ratio = improvement / gain;
@@ -65,6 +90,9 @@ fn regularized(
                     result.x = y;
                     result.value = t.log;
                     at = t;
+                    if let Some(chart) = &chart {
+                        chart.transform(&result.x, &mut at);
+                    }
                     let factor = if ratio > 0.75 {
                         0.25
                     } else if ratio < 0.25 {
@@ -89,7 +117,7 @@ fn regularized(
     result
 }
 
-fn individual(
+pub(super) fn individual(
     model: &RegionalModel,
     span: &Span,
     i: usize,
@@ -115,7 +143,7 @@ fn individual(
             axis = None;
         }
         if let Some(j) = axis {
-            newton::freeze(&mut at.gradients[0], &mut at.hessians[0], j);
+            newton::freeze(&mut at.gradients[0], &mut at.hessians[0], j, -1.);
         }
         let Some(dir) = newton::patient(span, &best.x, &at.gradients[0], &at.hessians[0]) else {
             if axis.take().is_some() {
@@ -167,7 +195,7 @@ fn multistart(
     faces: usize,
     metric: bool,
 ) -> Trial {
-    let search = if metric { regularized } else { individual };
+    let search = if metric { damped::<false> } else { individual };
     let mut best = Trial {
         x: Vec::new(),
         value: f64::NEG_INFINITY,
@@ -230,28 +258,7 @@ impl Search<'_> {
         let initial = launches.div_ceil(3);
         let seeds = (0..p.q.len())
             .map(|i| {
-                let mut rows = self
-                    .cache
-                    .values()
-                    .flatten()
-                    .map(|u| &u.atom)
-                    .collect::<Vec<_>>();
-                rows.sort_by(|x, y| y.ll[i].total_cmp(&x.ll[i]));
-                let mut starts = Vec::<(Vec<f64>, f64)>::new();
-                for a in rows {
-                    if starts.iter().any(|(x, _)| {
-                        x.iter()
-                            .zip(&a.point)
-                            .zip(&self.span.widths)
-                            .all(|((&s, &v), &width)| (s - v).abs() < 0.25 * width)
-                    }) {
-                        continue;
-                    }
-                    starts.push((a.point.clone(), a.ll[i]));
-                    if starts.len() >= initial {
-                        break;
-                    }
-                }
+                let starts = self.grid_starts(i, initial);
                 (i, starts)
             })
             .collect::<Vec<_>>();
@@ -286,7 +293,7 @@ impl Search<'_> {
                         trial.value = b.value;
                     }
                 }
-                let value = trial.value - p.q[i];
+                let value = p.q[i].ratio(trial.value);
                 (value, trial)
             })
             .collect::<Vec<_>>();
@@ -298,30 +305,61 @@ impl Search<'_> {
                 offers.push((price, t.x));
             }
         }
+        self.patient_offers(p, offers)
+    }
+}
+
+impl<M> super::Core<M>
+where
+    Self: super::Trial,
+{
+    pub(super) fn grid_starts(&self, i: usize, initial: usize) -> Vec<(Vec<f64>, f64)> {
+        let mut rows = self
+            .cache
+            .values()
+            .flatten()
+            .map(|u| &u.atom)
+            .collect::<Vec<_>>();
+        rows.sort_by(|x, y| y.ll[i].total_cmp(&x.ll[i]));
+        let mut starts = Vec::<(Vec<f64>, f64)>::new();
+        for a in rows {
+            if starts.iter().any(|(x, _)| {
+                x.iter()
+                    .zip(&a.point)
+                    .zip(&self.span.widths)
+                    .all(|((&s, &v), &width)| (s - v).abs() < 0.25 * width)
+            }) {
+                continue;
+            }
+            starts.push((a.point.clone(), a.ll[i]));
+            if starts.len() >= initial {
+                break;
+            }
+        }
+        starts
+    }
+    pub(super) fn patient_offers(
+        &mut self,
+        p: &mut Population,
+        mut offers: Vec<(f64, Vec<f64>)>,
+    ) -> Result<()> {
         // log k_i - log q_i > log n already guarantees positive price
         // in exact arithmetic. This ranking may also offer weaker sites.
         offers.sort_by(|x, y| y.0.total_cmp(&x.0));
         let mut sites = p.atoms.clone();
-        let initial = sites.len();
         for (_, x) in offers.into_iter().take(self.cfg.max_new_sites / 3) {
-            if self.ensure_site(&x, false, false) {
-                let a = &self.get(&x).unwrap().atom;
+            if let Some(a) = super::Trial::offer(self, &x) {
                 if a.price(&p.q) > 0. {
                     sites.push(a.clone());
                 }
             }
         }
-        if initial < sites.len() {
-            let trial = self.correct(p, sites)?;
-            if self.score(&trial)?.0 > self.score(p)?.1 {
-                self.work.patient_batches += 1;
-                *p = trial;
-            }
+        if self.accept_extension(p, sites)? {
+            self.work.patient_batches += 1;
         }
         Ok(())
     }
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;

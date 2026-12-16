@@ -2,6 +2,7 @@
 //! magnitude across a valley. Perturb its share in the variational
 //! representation of log-sum-exp, even when the price Hessian is negative.
 //! A trial (local Taylor) change is a ranking, never a proof.
+use super::LogMarginal;
 use super::{
     blocks::{cohort, evaluate, Count},
     log_sum, newton, Derivatives, Point, Population, Search, Span,
@@ -37,7 +38,7 @@ fn two_groups(p: f64, own: f64, other: f64) -> f64 {
     log_sum([own + p.ln(), other + (-p).ln_1p()].into_iter())
 }
 
-fn choose(span: &Span, point: &Point, q: &[f64]) -> Vec<Tilt> {
+fn choose(span: &Span, point: &Point, q: &[LogMarginal]) -> Vec<Tilt> {
     let d = span.widths.len();
     let Some(ad) = point.ad.as_ref() else {
         return vec![];
@@ -48,7 +49,7 @@ fn choose(span: &Span, point: &Point, q: &[f64]) -> Vec<Tilt> {
         gradient: vec![0.; d],
         hessian: vec![0.; d * (d + 1) / 2],
     };
-    for (&p, a) in alpha.iter().zip(ad) {
+    for (&p, a) in alpha.iter().zip(ad.iter()) {
         for (u, &g) in average.gradient.iter_mut().zip(&a.gradient) {
             *u += p * g;
         }
@@ -57,8 +58,8 @@ fn choose(span: &Span, point: &Point, q: &[f64]) -> Vec<Tilt> {
         }
     }
     let mut offers = vec![];
-    for (row, (&p, a)) in alpha.iter().zip(ad).enumerate() {
-        if !(p > 0. && p < 0.125) || point.subset.as_ref().is_some_and(|m| !m[row]) {
+    for (row, (&p, a)) in alpha.iter().zip(ad.iter()).enumerate() {
+        if !(p > 0. && p < 0.125) || point.subset().is_some_and(|m| m[row] == 0) {
             continue;
         }
         let mut best = None;
@@ -224,8 +225,8 @@ impl Search<'_> {
             self.work.tilt_calls += work.calls;
             self.work.tilt_steps += work.steps;
             for y in offers {
-                if self.ensure_site(&y, false, false) {
-                    let score = self.get(&y).unwrap().atom.price(&pop.q);
+                if let Some(atom) = self.offer(&y) {
+                    let score = atom.price(&pop.q);
                     ranked.push((score, y));
                 }
             }
@@ -252,20 +253,12 @@ impl Search<'_> {
                 self.work.new_sites + (before + budget - self.work.new_sites).div_ceil(left);
             left -= 1;
             self.work.tilt_launches += 1;
-            if let Some(a) = self.maximize_price_to(y, &pop.q, &[], limit) {
-                if a.price(&pop.q) > 1e-10 && !sites.iter().any(|v| v.point == a.point) {
-                    sites.push(a);
-                }
-            }
+            self.append_priced_site(y, &pop.q, limit, &mut sites);
         }
         self.work.tilt_sites += self.work.new_sites - before;
-        if sites.len() > pop.atoms.len() {
-            let next = self.correct(pop, sites)?;
-            if self.score(&next)?.0 > self.score(pop)?.1 {
-                self.work.tilt_batches += 1;
-                *pop = next;
-                return Ok(true);
-            }
+        if self.accept_extension(pop, sites)? {
+            self.work.tilt_batches += 1;
+            return Ok(true);
         }
         Ok(false)
     }
@@ -297,11 +290,10 @@ mod tests {
                 ll: vec![0., 0.004_f64.ln() - 0.5 * (0.25 / width).powi(2)],
             },
             error: vec![0.; 2],
-            ad: Some(vec![first, other]),
+            ad: Some(vec![first, other].into()),
             ad_tried: true,
-            subset: None,
         };
-        let q = [0., 0.];
+        let q = [0., 0.].map(LogMarginal::plain);
         assert!(point.atom.profile(&q)[1] < 1e-7);
         let neg = newton::ridge_curvature(&span, &point, &q).unwrap();
         assert!(neg[0] > 0.);

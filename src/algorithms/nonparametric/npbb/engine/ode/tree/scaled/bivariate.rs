@@ -1,6 +1,10 @@
 //! The same cover and budget accounting for independent multipliers
 //! and the acyclic transfer representation. Workers never mutate the heap.
-use super::{groups::Window, Cell, OdeOptions, OdeStop, OdeWork, Outcome, Result};
+use super::{
+    endpoints,
+    groups::{Frontier, Window},
+    range, Cell, OdeOptions, OdeStop, OdeWork, Outcome, Result, I,
+};
 use anyhow::ensure;
 use rayon::prelude::*;
 use std::{cmp::Ordering, collections::BinaryHeap, sync::Arc};
@@ -14,6 +18,38 @@ pub(super) struct Task<C = ()> {
     pub depth: usize,
     pub serial: usize,
 }
+impl<C> Task<C> {
+    pub(super) fn unit(&self, pivots: [usize; 2]) -> (Cell, [I; 2]) {
+        let scales = pivots.map(|i| range(self.cell[i]));
+        let mut unit = self.cell.clone();
+        for j in pivots {
+            unit[j] = (1., 1.);
+        }
+        (unit, scales)
+    }
+
+    pub(super) fn retain(&mut self, pivots: [usize; 2], cap: f64, frontier: Frontier) -> f64 {
+        self.upper = self.upper.min(cap);
+        self.windows = frontier.windows;
+        self.hint = frontier.guide;
+        if let Some(scales) = frontier.retained {
+            for (j, scale) in pivots.into_iter().zip(scales) {
+                self.cell[j] = endpoints(scale);
+            }
+        }
+        frontier.closed
+    }
+
+    pub(super) fn finish(self, work: Count, closed: f64, cut: Option<(usize, f64)>) -> Step<C> {
+        Step {
+            task: self,
+            work,
+            closed,
+            cut,
+        }
+    }
+}
+
 impl<C> Ord for Task<C> {
     fn cmp(&self, other: &Self) -> Ordering {
         self.upper
@@ -123,7 +159,9 @@ pub(super) trait Planner: Sync + Sized {
         let mut floor = f64::NEG_INFINITY;
         let mut best = None;
         let mut next_probe = wave;
+        let mut progress = super::super::Progress::default();
         while let Some(head) = queue.peek() {
+            progress.record(&work, serial, queue.len(), false);
             if head.upper <= self.goal() {
                 // The heap maximum alone covers every remaining task.
                 maximum = maximum.max(head.upper);
@@ -239,6 +277,7 @@ pub(super) trait Planner: Sync + Sized {
             }
         }
         work.open = queue.len();
+        progress.record(&work, serial, queue.len(), true);
         work.unbounded = queue.iter().filter(|x| !x.upper.is_finite()).count();
         if let Some(t) = queue.peek() {
             maximum = maximum.max(t.upper);

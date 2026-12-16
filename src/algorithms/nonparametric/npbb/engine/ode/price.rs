@@ -14,7 +14,7 @@ fn upper(x: I) -> Option<f64> {
     x.is_valid().then_some(x.upper())
 }
 
-fn intersect(x: I, y: I) -> Option<I> {
+pub(super) fn intersect(x: I, y: I) -> Option<I> {
     let high = upper(x)?.min(upper(y)?);
     let z = I::new(x.lower().max(y.lower()), high);
     z.is_valid().then_some(z)
@@ -213,16 +213,7 @@ pub(super) fn cap_to(
     displacement: &[I],
     goal: f64,
 ) -> Option<f64> {
-    constrain(scores, log_reference, displacement, goal, None)
-}
-pub(super) fn constrain(
-    scores: &[OdeScore],
-    log_reference: &[I],
-    displacement: &[I],
-    goal: f64,
-    constraint: Option<Product>,
-) -> Option<f64> {
-    bounded(scores, log_reference, displacement, goal, constraint, &[])
+    bounded(scores, log_reference, displacement, goal, None, &[])
 }
 
 pub(super) fn bounded(

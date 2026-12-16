@@ -76,7 +76,7 @@ impl Quadratic {
             .map(|(i, &z)| z * (self.g[i] - 0.5 * dot(&self.h[i * self.d..(i + 1) * self.d], s)))
             .sum()
     }
-    pub(super) fn step(&self, lambda: f64, hold: Option<usize>) -> Option<(Vec<f64>, f64)> {
+    pub(super) fn step(&self, lambda: f64, hold: Option<usize>) -> Option<MetricStep> {
         if !(lambda.is_finite() && lambda > 0.) {
             return None;
         }
@@ -103,12 +103,47 @@ impl Quadratic {
             if !gain.is_finite() || gain <= 0. {
                 return None;
             }
-            for (s, &a) in v.x.iter_mut().zip(&self.scale) {
+            for (j, (s, &a)) in v.x.iter_mut().zip(&self.scale).enumerate() {
+                // A free solution may hit a face exactly without triggering
+                // bind(). Preserve that face before undoing the scaling.
+                if v.pinned[j] == 0 && *s != 0. {
+                    let (lo, hi) = self.bounds[j];
+                    if *s == lo {
+                        v.pinned[j] = -1;
+                    } else if *s == hi {
+                        v.pinned[j] = 1;
+                    }
+                }
                 *s /= a;
             }
-            return Some((v.x, gain));
+            return Some(MetricStep {
+                delta: v.x,
+                gain,
+                pinned: v.pinned,
+            });
         }
         None
+    }
+}
+
+/// The box optimizer knows which physical endpoint it selected. A
+/// normalized displacement alone cannot encode this information exactly.
+pub(super) struct MetricStep {
+    pub(super) delta: Vec<f64>,
+    pub(super) gain: f64,
+    pinned: Vec<i8>,
+}
+impl MetricStep {
+    pub(super) fn restore(&self, span: &Span, x: &[f64], y: &mut [f64]) {
+        for (j, a) in y.iter_mut().enumerate() {
+            *a = match self.pinned[j] {
+                -1 => span.bounds[j].0,
+                1 => span.bounds[j].1,
+                2 => x[j],
+                _ if self.delta[j] == 0. => x[j],
+                _ => *a,
+            };
+        }
     }
 }
 
@@ -232,12 +267,38 @@ mod tests {
             scale: vec![1.; 2],
             bounds: vec![(0., 1.); 2],
         };
-        let (y, gain) = q.step(1e-10, None).unwrap();
+        let MetricStep { delta: y, gain, .. } = q.step(1e-10, None).unwrap();
         assert_eq!(y[0], 1.);
         assert!((y[1] - 0.3).abs() < 1e-9 && gain > q.predicted(&[1., 0.]));
-        let (y, _) = q.step(0.1, Some(0)).unwrap();
+        let y = q.step(0.1, Some(0)).unwrap().delta;
         assert_eq!(y[0], 0.);
         assert!((y[1] - 1.).abs() < 1e-12);
+    }
+
+    #[test]
+    fn returns_physical_endpoints_even_when_normalization_would_round_inside() {
+        let span = Span {
+            bounds: vec![(0., 3.), (0.5, 10.), (-0.3, 1.7), (-1., 1.)],
+            widths: vec![3., 9.5, 2., 2.],
+            breaks: vec![],
+        };
+        let chart = super::super::scaled::Chart::new(&span);
+        let x = [0.9, 1.1, 0.12, -0.0];
+        let z = chart.forward(&x);
+        let trial = OdeMetric {
+            log: -2.,
+            gradient: vec![-10., -10., 10., 10.],
+            metric: vec![0.; 10],
+            attempts: 1,
+        };
+        let q = Quadratic::new(&chart.span, &z, &trial).unwrap();
+        let step = q.step(1., Some(3)).unwrap();
+        assert_eq!(step.pinned, [-1, -1, 1, 2]);
+        let mut y = chart.moved(&span, &x, &z, &step.delta);
+        assert!(y[0] > 0.);
+        step.restore(&span, &x, &mut y);
+        assert_eq!(y, [0., 0.5, 1.7, -0.0]);
+        assert_eq!(y[3].to_bits(), x[3].to_bits());
     }
 
     #[test]
@@ -275,7 +336,7 @@ mod tests {
                 };
                 let lambda = [1e-8, 0.001, 0.5, 10.][c % 4];
                 let hold = (c % 3 == 0).then_some((c / 3) % d);
-                let (s, gain) = q.step(lambda, hold).unwrap();
+                let MetricStep { delta: s, gain, .. } = q.step(lambda, hold).unwrap();
                 assert!(gain > 0.);
                 for (i, &x) in s.iter().enumerate() {
                     let (l, h) = q.bounds[i];

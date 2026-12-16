@@ -29,7 +29,7 @@ tracing-subscriber = { version = "0.3.19", features = [
 ] }
 faer = "0.24.0"
 # Pin regional support while the upstream API is under review.
-pharmsol = { git = "https://github.com/LAPKB/pharmsol.git", rev = "8062f8b802e5e7f0bd4a2f9060eafe40b28bb4ab" }
+pharmsol = { git = "https://github.com/LAPKB/pharmsol.git", rev = "2fceb656c91952e788062f6125bed3dd77b9648a" }
 sha2 = { version = "0.10", optional = true }
 anyhow = "1.0.100"
 rayon = "1.10.0"
@@ -73,4 +73,14 @@ required-features = ["dsl"]
 [[example]]
 name = "npbb"
 path = "examples/npbb.rs"
+required-features = ["npbb"]
+
+[[example]]
+name = "npbb_drusano"
+path = "examples/npbb_drusano.rs"
+required-features = ["npbb"]
+
+[[test]]
+name = "npbb"
+path = "tests/npbb/main.rs"
 required-features = ["npbb"]

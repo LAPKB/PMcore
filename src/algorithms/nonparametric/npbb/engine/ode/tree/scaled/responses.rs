@@ -3,22 +3,15 @@
 //! verified symmetry, never the numerical trajectory, moves a scale.
 use super::{
     bivariate::{Count, Planner, Step, Task},
-    clip,
-    groups::{Frontier, Group},
-    log_price, shape_axis,
+    clip, endpoints,
+    groups::{Frontier, Group, Scales},
+    log_price, range, shape_axis,
     strip::Strip,
-    Cell, OdeOptions, OdeScaling, OdeWork, Outcome, RegionalModel, Result, I,
+    Cell, OdeScaling, OdeWork, Outcome, RegionalModel, Result, I,
 };
 use anyhow::ensure;
 use pharmsol::regions::{rounding_supported, GaussianBand, OdePatch, OdeResponsePair};
 use std::sync::Arc;
-
-fn range((l, h): (f64, f64)) -> I {
-    I::new(l, h)
-}
-fn endpoints(x: I) -> (f64, f64) {
-    (x.lower(), x.upper())
-}
 
 #[derive(Default, Clone)]
 struct Cache {
@@ -187,20 +180,11 @@ impl Planner for Search<'_> {
         let mut closed = f64::NEG_INFINITY;
         if self.contract(&mut task.cell).is_none() {
             task.upper = f64::NEG_INFINITY;
-            return Ok(Step {
-                task,
-                work,
-                closed,
-                cut: None,
-            });
+            return Ok(task.finish(work, closed, None));
         }
         let pivots = self.map.pivots();
-        let [p, q] = pivots;
-        let scales = pivots.map(|j| range(task.cell[j]));
+        let (u, scales) = task.unit(pivots);
         let [s, t] = scales;
-        let mut u = task.cell.clone();
-        u[p] = (1., 1.);
-        u[q] = (1., 1.);
         let mut weights = vec![1.; u.len()];
         let mut prefer_scale = false;
         if let Some((rows, strip)) = (limit > 0)
@@ -212,11 +196,9 @@ impl Planner for Search<'_> {
             guide.windows = task.windows.clone();
             guide.midpoint = strip.as_ref().map(Strip::guess);
             work.checks = 1;
-            if let Some((cap, n)) = self.group.independent(
-                &rows,
-                &self.dual,
-                s,
-                t,
+            if let Some((cap, n)) = self.group.narrow(
+                (&rows, &self.dual),
+                Scales::Independent(s, t),
                 self.goal,
                 limit,
                 &mut guide,
@@ -230,14 +212,7 @@ impl Planner for Search<'_> {
                 },
             ) {
                 work.checks = n;
-                task.upper = task.upper.min(cap);
-                task.windows = guide.windows;
-                task.hint = guide.guide;
-                closed = guide.closed;
-                if let Some([a, b]) = guide.retained {
-                    task.cell[p] = endpoints(a);
-                    task.cell[q] = endpoints(b);
-                }
+                closed = task.retain(pivots, cap, guide);
                 if let (Some(a), Some(at)) = (strip.as_ref(), task.hint) {
                     let diff = a.cancellation(at);
                     let peak = diff.iter().copied().fold(0., f64::max);
@@ -262,12 +237,7 @@ impl Planner for Search<'_> {
                 task.cached.data = None;
             }
         }
-        Ok(Step {
-            task,
-            work,
-            closed,
-            cut,
-        })
+        Ok(task.finish(work, closed, cut))
     }
 
     // The inverse of a rectangular hull may be infeasible. A proposed
@@ -303,14 +273,10 @@ impl Planner for Search<'_> {
     }
 }
 pub(in super::super) fn cover(
-    model: &RegionalModel,
-    physical: &[(f64, f64)],
-    given: &[Vec<f64>],
-    dual: &[f64],
-    goal: f64,
-    options: OdeOptions,
+    search: super::super::Search<'_>,
     map: OdeResponsePair,
 ) -> Result<Outcome> {
+    let physical = search.domain;
     let [p, q] = map.pivots();
     let domain = map.transform(physical)?;
     let group = Group {
@@ -330,16 +296,15 @@ pub(in super::super) fn cover(
         cover: super::super::super::OdeCover::ResponsePair,
         ..Default::default()
     };
-    let dual = dual.iter().map(|&x| I::point(x)).collect();
     Search {
-        model,
+        model: search.model,
         physical,
         domain,
         map,
         group,
         linear,
-        dual,
-        goal,
+        dual: search.prices(),
+        goal: search.goal,
     }
-    .run(options, work, given)
+    .run(search.options, work, search.sites)
 }

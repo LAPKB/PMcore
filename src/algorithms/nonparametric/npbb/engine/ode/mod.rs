@@ -1,13 +1,15 @@
 //! Continuous NPMLE bounds for ODE models. Keep the saved law, the
 //! approximate dual reference, and the certified global upper distinct.
 mod ceiling;
+mod enclosed;
 mod fit;
 mod panel;
+mod precision;
 mod price;
 mod snapshot;
 mod tree;
 
-pub(crate) use fit::{OdeCycle, OdeFitOptions};
+pub(crate) use fit::{Numerical, OdeCycle, OdeFitOptions};
 pub use fit::{OdeFit, OdeFitWork, OdeSearchStop};
 use panel::{replay, Batch};
 pub use snapshot::SavedOdeFit;
@@ -53,6 +55,22 @@ pub enum OdeCoordinates {
     /// two- or three-component formula. Automatic selection records this
     /// variant on success. A changed, ineligible model fails on replay.
     ResponseChart,
+    /// Require a verified analytical scalar response, including its
+    /// coefficient map and full rate range. Recorded on recognition.
+    AnalyticalRate,
+}
+impl OdeCoordinates {
+    fn accepts_rate(self) -> bool {
+        matches!(
+            self,
+            Self::Responses | Self::Automatic | Self::AnalyticalRate
+        )
+    }
+}
+
+enum Prepared {
+    Response(Box<ResponseChart>),
+    Rate(Box<tree::RateCover>),
 }
 
 /// Work limits never imply a proof. Tolerance is in total natural log
@@ -124,12 +142,22 @@ pub enum OdeCover {
     ResponsePair,
     /// A proved physical chart for an explicit scalar response mixture.
     ResponseChart,
+    /// Enclosures on physical boxes for a retained analytical structure.
+    Analytical,
+    /// A proved rate and coefficient over every physical subbox.
+    AnalyticalRate,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct OdeWork {
     pub cover: OdeCover,
+    /// Number of response value/derivative enclosures for an analytical table.
+    pub rate_nodes: usize,
+    /// Distinct occupied sites used for this law's score, including any
+    /// previously evaluated columns. For actual fitting dispatches, see
+    /// [OdeFitWork::replay_sites].
     pub sites: usize,
+    /// Sum of the original integration attempts at those sites.
     pub site_steps: usize,
     pub patches: usize,
     pub failed_patches: usize,
@@ -212,6 +240,20 @@ impl std::fmt::Debug for OdeWitness {
     }
 }
 impl OdeBound {
+    /// Whether this check proved the requested total log-likelihood tolerance.
+    pub fn is_certified(&self) -> bool {
+        self.stop == OdeStop::Certified
+    }
+
+    // The same law and upper have the same directed gap. Only the
+    // requested tolerance changes, so no interval arithmetic is needed.
+    pub(crate) fn at_tolerance(&self, tolerance: f64) -> Self {
+        Self {
+            stop: panel::classify(self.gap_upper, tolerance, &self.cover_stop),
+            ..self.clone()
+        }
+    }
+
     pub fn witness(&self) -> &OdeWitness {
         &self.witness
     }
@@ -220,19 +262,15 @@ impl OdeBound {
 // Only this error class may discard an unavailable numerical trial and
 // revert to a separately checked law. Proof inconsistencies remain errors.
 #[derive(Debug)]
-struct SiteReplay {
-    /// All active locations have already been dispatched, even if the
-    /// first site in input order returned an unresolved enclosure.
-    sites: usize,
-}
+struct SiteReplay;
 impl std::fmt::Display for SiteReplay {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("ODE support replay failed")
     }
 }
 
-#[derive(Clone)]
 struct Law {
+    enclosed: bool,
     ll: (f64, f64),
     marginals: Vec<f64>,
     sites: usize,
@@ -271,7 +309,7 @@ pub fn certify_ode(
     options.check()?;
     let ranges = domain(model, t)?;
     let law = replay(model, t, w)?;
-    certify_replayed(model, t, options, &ranges, &law)
+    certify_replayed(model, t, options, &ranges, &law, tree::Purpose::Verify)
 }
 
 fn certify_replayed(
@@ -280,6 +318,7 @@ fn certify_replayed(
     options: OdeOptions,
     ranges: &[(f64, f64)],
     batch: &Batch,
+    purpose: tree::Purpose,
 ) -> Result<OdeBound> {
     let law = batch.reference();
     let q = batch.select(t, options);
@@ -315,11 +354,14 @@ fn certify_replayed(
     // Resolve automatic selection once. A prior Automatic witness keeps
     // its original ODE algorithm on replay. A new successful recognition
     // is persisted explicitly and must be proved again during replay.
-    let chart = if options.max_boxes > 0 && options.coordinates == OdeCoordinates::Automatic {
-        ResponseChart::recognize(model, ranges, &q, goal.lower(), options.max_boxes)?
-    } else {
-        None
-    };
+    let chart = CoverRequest {
+        model,
+        dual: &q,
+        goal: goal.lower(),
+        enclosed: law.enclosed,
+        options,
+    }
+    .prepare(ranges)?;
     let witness = OdeWitness {
         names: t.param_names(),
         domain: bits(ranges),
@@ -330,15 +372,15 @@ fn certify_replayed(
         dual: q.iter().map(|z| z.to_bits()).collect(),
         goal: goal.lower().to_bits(),
         search_tolerance: options.tolerance.to_bits(),
-        coordinates: if chart.is_some() {
-            OdeCoordinates::ResponseChart
-        } else {
-            options.coordinates
+        coordinates: match &chart {
+            Some(Prepared::Response(_)) => OdeCoordinates::ResponseChart,
+            Some(Prepared::Rate(_)) => OdeCoordinates::AnalyticalRate,
+            None => options.coordinates,
         },
         boxes: options.max_boxes,
         patches: options.max_patches,
     };
-    witness.run(model, ranges, law, options, chart)
+    witness.run(model, ranges, law, options, chart, purpose)
 }
 
 impl OdeWitness {
@@ -367,7 +409,14 @@ impl OdeWitness {
         let ranges = domain(model, t)?;
         let options = self.checked_options(model, &ranges, limits)?;
         let batch = replay(model, t, w)?;
-        self.run(model, &ranges, batch.reference(), options, None)
+        self.run(
+            model,
+            &ranges,
+            batch.reference(),
+            options,
+            None,
+            tree::Purpose::Verify,
+        )
     }
     fn checked_options(
         &self,
@@ -412,7 +461,8 @@ impl OdeWitness {
         ranges: &[(f64, f64)],
         law: &Law,
         options: OdeOptions,
-        prepared: Option<ResponseChart>,
+        prepared: Option<Prepared>,
+        purpose: tree::Purpose,
     ) -> Result<OdeBound> {
         let q = self
             .dual
@@ -439,7 +489,95 @@ impl OdeWitness {
         // acceptance threshold is requested.
         let search = self.recorded_options();
         search.check()?;
-        let mut run = if search.max_boxes == 0 {
+        let mut run = CoverRequest {
+            model,
+            dual: &q,
+            goal,
+            enclosed: law.enclosed,
+            options: search,
+        }
+        .price(ranges, &sites, prepared, purpose)?;
+        let mut witness = self.clone();
+        if matches!(purpose, tree::Purpose::Estimate)
+            && run.work.cover == OdeCover::Physical
+            && run.stop == OdeStop::BoxLimit
+        {
+            // The physical search can finish on a reproducible prefix.
+            // Retain that ordinary box limit for independent replay.
+            witness.boxes = run.work.boxes;
+        }
+        run.work.sites = law.sites;
+        run.work.site_steps = law.steps;
+        let price_upper = run.maximum.and_then(|m| verify::from_maximum(m, &q));
+        let global_upper = run
+            .maximum
+            .zip(price_upper)
+            .map(|(m, h)| ceiling::combine(model, m, &q, h));
+        let (gap_upper, stop) =
+            panel::decision(global_upper, law.ll.0, options.tolerance, &run.stop)?;
+        Ok(OdeBound {
+            likelihood_interval: law.ll,
+            price_upper,
+            global_upper,
+            gap_upper,
+            stop,
+            work: run.work,
+            proposal: run.proposal,
+            first_failure: run.first_failure,
+            witness,
+            cover_stop: run.stop,
+        })
+    }
+}
+
+// A replay always uses the recorded dual and price target.
+struct CoverRequest<'a> {
+    model: &'a RegionalModel,
+    dual: &'a [f64],
+    goal: f64,
+    enclosed: bool,
+    options: OdeOptions,
+}
+
+impl CoverRequest<'_> {
+    fn prepare(&self, ranges: &[(f64, f64)]) -> Result<Option<Prepared>> {
+        let options = self.options;
+        let model = self.model;
+        let chart = if self.enclosed
+            && options.coordinates.accepts_rate()
+            && (options.max_boxes >= 1024
+                || (options.max_boxes > 0 && options.coordinates == OdeCoordinates::AnalyticalRate))
+        {
+            tree::RateCover::build(model, ranges).map(|r| Prepared::Rate(Box::new(r)))
+        } else if options.max_boxes > 0 && options.coordinates == OdeCoordinates::Automatic {
+            ResponseChart::recognize(model, ranges, self.dual, self.goal, options.max_boxes)?
+                .map(|r| Prepared::Response(Box::new(r)))
+        } else {
+            None
+        };
+        Ok(chart)
+    }
+
+    fn price(
+        &self,
+        ranges: &[(f64, f64)],
+        sites: &[Vec<f64>],
+        prepared: Option<Prepared>,
+        purpose: tree::Purpose,
+    ) -> Result<tree::Outcome> {
+        let model = self.model;
+        let q = self.dual;
+        let goal = self.goal;
+        let mut search = self.options;
+        // Automatic selection is resolved only on a fresh calculation.
+        // On replay with no prepared object, use the recorded options.
+        search.coordinates = match &prepared {
+            Some(Prepared::Response(_)) => OdeCoordinates::ResponseChart,
+            Some(Prepared::Rate(_)) => OdeCoordinates::AnalyticalRate,
+            None => search.coordinates,
+        };
+        let tree = tree::Search::new(model, ranges, sites, q, goal, search);
+        let run = if search.max_boxes == 0 {
             tree::Outcome {
                 maximum: None,
                 stop: OdeStop::ReplayOnly,
@@ -453,8 +591,9 @@ impl OdeWitness {
             }
         } else if search.coordinates == OdeCoordinates::ResponseChart {
             let chart = match prepared {
-                Some(chart) => chart,
-                None => ResponseChart::recognize(model, ranges, &q, goal, search.max_boxes)?
+                Some(Prepared::Response(chart)) => *chart,
+                Some(Prepared::Rate(_)) => anyhow::bail!("wrong prepared response"),
+                None => ResponseChart::recognize(model, ranges, q, goal, search.max_boxes)?
                     .ok_or_else(|| anyhow::anyhow!("no supported physical response chart"))?,
             };
             let proof = chart.run()?;
@@ -477,29 +616,23 @@ impl OdeWitness {
                 first_failure: None,
                 proposal: None,
             }
+        } else if search.coordinates == OdeCoordinates::AnalyticalRate {
+            ensure!(
+                self.enclosed,
+                "scalar-rate cover requires a retained analytical structure"
+            );
+            let rate = match prepared {
+                Some(Prepared::Rate(cover)) => *cover,
+                Some(Prepared::Response(_)) => anyhow::bail!("wrong prepared response"),
+                None => tree::RateCover::build(model, ranges)
+                    .ok_or_else(|| anyhow::anyhow!("no supported analytical rate cover"))?,
+            };
+            tree.analytical(Some(&rate))?
+        } else if self.enclosed {
+            tree.analytical(None)?
         } else {
-            tree::cover(model, ranges, &sites, &q, goal, search)?
+            tree.cover(purpose)?
         };
-        run.work.sites = law.sites;
-        run.work.site_steps = law.steps;
-        let price_upper = run.maximum.and_then(|m| verify::from_maximum(m, &q));
-        let global_upper = run
-            .maximum
-            .zip(price_upper)
-            .map(|(m, h)| ceiling::combine(model, m, &q, h));
-        let (gap_upper, stop) =
-            panel::decision(global_upper, law.ll.0, options.tolerance, &run.stop)?;
-        Ok(OdeBound {
-            likelihood_interval: law.ll,
-            price_upper,
-            global_upper,
-            gap_upper,
-            stop,
-            work: run.work,
-            proposal: run.proposal,
-            first_failure: run.first_failure,
-            witness: self.clone(),
-            cover_stop: run.stop,
-        })
+        Ok(run)
     }
 }

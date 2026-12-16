@@ -2,7 +2,8 @@
 //! Keep one active site's well-fitted coordinates and borrow a block from
 //! another. Only selected trajectories are simulated during the local search.
 //! No partial column enters the dictionary or the certificate.
-use super::{key, log_sum, newton, Atom, Derivatives, Population, Search, Span};
+use super::LogMarginal;
+use super::{key, log_sum, newton, Atom, DerivativeTable, Population, Search, Span};
 use anyhow::Result;
 use pharmsol::regions::RegionalModel;
 use rayon::prelude::*;
@@ -44,7 +45,7 @@ pub(super) fn cohort(alpha: &[f64]) -> Option<Rows> {
 
 // Unit-box curvature of the frozen objective. Used only to prioritize
 // trial recombinations. A missing AD column leaves the geometric design.
-fn curvature(d: usize, rows: &Rows, ad: Option<&[Derivatives]>) -> Vec<f64> {
+fn curvature(d: usize, rows: &Rows, ad: Option<&DerivativeTable>) -> Vec<f64> {
     let mut h = vec![0.; d * d];
     if let Some(ad) = ad {
         for &(i, w) in rows {
@@ -211,7 +212,7 @@ pub(super) fn evaluate(
     atom: &Atom,
     rows: &Rows,
     model: &RegionalModel,
-    q: &[f64],
+    q: &[LogMarginal],
     x: &[f64],
     order: usize,
     work: &mut Count,
@@ -226,7 +227,7 @@ pub(super) fn evaluate(
         let col = model.ode_patient_proposal(i, x, order).ok()?;
         work.steps += col.attempts;
         gain += w * (col.logs[0] - atom.ll[i]);
-        ratios.push(col.logs[0] - q[i]);
+        ratios.push(q[i].ratio(col.logs[0]));
         if order == 2 {
             for (s, &v) in g.iter_mut().zip(&col.gradients[0]) {
                 *s += w * v;
@@ -264,7 +265,7 @@ pub(super) fn polish(
         };
         let locked = hold > 0;
         if locked {
-            newton::freeze(&mut deriv.g, &mut deriv.h, seed.pivot);
+            newton::freeze(&mut deriv.g, &mut deriv.h, seed.pivot, -1.);
             hold -= 1;
         }
         let mut improved = false;
@@ -302,7 +303,7 @@ fn trials(
     task: &Task<'_>,
     model: &RegionalModel,
     span: &Span,
-    q: &[f64],
+    q: &[LogMarginal],
     donors: &[&Atom],
     round: usize,
     limit: usize,
@@ -360,7 +361,7 @@ impl Search<'_> {
         }
         let round = self.work.block_rounds;
         let mut order = (0..pop.atoms.len()).collect::<Vec<_>>();
-        let w = pop.weights.to_vec();
+        let w = &pop.weights;
         order.sort_by(|&a, &b| w[b].total_cmp(&w[a]));
         if round > 0 && order.len() > 32 {
             order.rotate_left(32);
@@ -383,7 +384,7 @@ impl Search<'_> {
                 continue;
             }
             remaining -= rows.len();
-            let ad = self.get(&atom.point).and_then(|p| p.ad.as_deref());
+            let ad = self.get(&atom.point).and_then(|p| p.ad.as_ref());
             tasks.push(Task {
                 atom,
                 curvature: curvature(d, &rows, ad),
@@ -424,20 +425,15 @@ impl Search<'_> {
                 continue;
             }
             quota -= 1;
-            if self.ensure_site(&x, false, false) {
-                let a = &self.get(&x).unwrap().atom;
+            if let Some(a) = self.offer(&x) {
                 if a.price(&pop.q) > 1e-10 {
                     sites.push(a.clone());
                 }
             }
         }
-        if sites.len() > pop.atoms.len() {
-            let next = self.correct(pop, sites)?;
-            if self.score(&next)?.0 > self.score(pop)?.1 {
-                self.work.block_batches += 1;
-                *pop = next;
-                return Ok(true);
-            }
+        if self.accept_extension(pop, sites)? {
+            self.work.block_batches += 1;
+            return Ok(true);
         }
         Ok(false)
     }
@@ -501,11 +497,11 @@ mod tests {
             y[j] = donor.point[j];
             assert!(peaks(&y).gain < base.gain);
         }
-        let ad = Derivatives {
+        let ad = super::super::Derivatives {
             gradient: base.g,
             hessian: base.h,
         };
-        let h = curvature(4, &vec![(0, 1.)], Some(&[ad]));
+        let h = curvature(4, &vec![(0, 1.)], Some(&vec![ad].into()));
         let seed = starts(&span, &x, &[&donor], &h, 0)
             .into_iter()
             .find(|s| s.x == [0.9, 0.3, 0.9, 0.7])

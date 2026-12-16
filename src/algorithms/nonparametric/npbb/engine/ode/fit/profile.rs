@@ -1,6 +1,7 @@
 //! Cheap search for a common positive output multiplier. The trajectory
 //! need only be computed once at s=1. These approximate profiles are
 //! never used to certify a point or to eliminate a region.
+use super::LogMarginal;
 use super::{log_sum, Span};
 use pharmsol::regions::{OdeScale, RegionalModel};
 
@@ -52,12 +53,14 @@ impl Profile {
     // A Jensen minorizer of log sum exp across *patients* gives the
     // responsibility-weighted scalar quadratic. Fixed points may be
     // local, so start at both ends and at several interior peaks.
-    pub fn best(&self, span: &Span, q: &[f64]) -> Option<(f64, Vec<f64>)> {
+    pub fn best(&self, span: &Span, q: &[LogMarginal]) -> Option<(f64, Vec<f64>)> {
         if self.terms.len() != q.len() {
             return None;
         }
         let (l, h) = self.range;
-        let term = |[a, b, c]: [f64; 3], s: f64, v: f64| c - v + s * (b - 0.5 * a * s);
+        let term = |[a, b, c]: [f64; 3], s: f64, v: LogMarginal| {
+            v.adjusted(c, |x| x + s * (b - 0.5 * a * s))
+        };
         let price = |s: f64| log_sum(self.terms.iter().zip(q).map(|(&t, &v)| term(t, s, v)));
         let mut starts = vec![l, h];
         let m = q.len().clamp(8, 32);
@@ -136,7 +139,7 @@ mod tests {
                 [1., 1.125, -0.5 * 1.125 * 1.125],
             ],
         };
-        let (r, x) = profile.best(&span, &[0., 0.]).unwrap();
+        let (r, x) = profile.best(&span, &[LogMarginal::plain(0.); 2]).unwrap();
         assert!((r + 0.125_f64.powi(2) / 2.).abs() < 1e-12 && (x[0] - 1.).abs() < 1e-6);
         assert!((x[0] * x[1] - 2.).abs() < 1e-14);
     }

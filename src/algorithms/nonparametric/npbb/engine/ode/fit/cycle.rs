@@ -3,7 +3,6 @@ use super::{
     terminal::{Checked, Completed},
     *,
 };
-use crate::estimation::nonparametric::Psi;
 use std::borrow::Cow;
 
 pub(crate) enum OdeCycle {
@@ -22,6 +21,7 @@ pub(crate) struct Running {
 enum Decision {
     Continue,
     Finish(Box<Checked>, OdeSearchStop),
+    Selected(Option<Box<Checked>>, OdeSearchStop),
     Recover,
 }
 
@@ -34,7 +34,6 @@ impl OdeCycle {
     ) -> Result<Self> {
         cfg.verification.check()?;
         let bounds = domain(model, t)?;
-        let widths = bounds.iter().map(|(l, h)| h - l).collect();
         let responses = if approximate
             && cfg.verification.coordinates == super::super::OdeCoordinates::Responses
         {
@@ -42,41 +41,66 @@ impl OdeCycle {
         } else {
             None
         };
+        let static_trial = approximate
+            && !cfg.analytical
+            && cfg.verification.coordinates == super::super::OdeCoordinates::Automatic;
+        let rate =
+            if static_trial || (cfg.analytical && cfg.verification.coordinates.accepts_rate()) {
+                model.responses().filter(|r| {
+                    r.patients().len() == model.subject_count()
+                        && r.ranges(&bounds).is_some_and(|p| {
+                            if static_trial {
+                                !p.is_empty()
+                            } else {
+                                p.len() == 1
+                            }
+                        })
+                })
+            } else {
+                None
+            };
+        let breaks = model.ode_breaks(&bounds)?;
         let mut s = Search {
-            model,
             responses,
-            span: Span {
-                breaks: model.ode_breaks(&bounds)?,
-                bounds,
-                widths,
-            },
-            cfg,
-            approximate,
-            profiles: Vec::new(),
-            pair_cursor: 0,
-            cache: BTreeMap::new(),
-            work: OdeFitWork::default(),
-            history: Default::default(),
+            rate,
+            ..Search::new(model, Span::new(bounds, breaks), cfg, approximate)
         };
         let mut sites = Vec::with_capacity(t.nspp());
         for r in t.matrix().row_iter() {
             let x = r.iter().copied().collect::<Vec<_>>();
-            ensure!(
-                s.try_site(&x, false, true)?,
-                "unresolved initial ODE location"
-            );
-            sites.push(s.get(&x).context("missing initial ODE site")?.atom.clone());
+            let site = s
+                .try_site(&x, false, true)?
+                .context("unresolved initial ODE location")?;
+            sites.push(site.atom.clone());
         }
         let empty = Population::empty(t.clone());
         let mut pop = s.correct(&empty, sites)?;
+        s.trace_move("grid", &pop);
+        let mut evidence = None;
         let interval = if approximate {
-            let before = super::super::replay(model, &pop.theta, &pop.weights)?;
-            s.work.replay_sites += before.reference().sites;
+            let mut raw = Vec::new();
+            let before = s.history.previous.score(
+                model,
+                &pop.theta,
+                &pop.weights,
+                pop.centered.then_some(&mut raw),
+                &mut s.work,
+            )?;
+            if pop.centered {
+                evidence = Some(super::WideLaw::from_raw(&pop.theta, &pop.weights, &raw)?);
+            }
             before.reference().ll
         } else {
+            if pop.centered {
+                evidence = Some(super::WideLaw::from_directed(
+                    &pop.theta,
+                    &s.directed_columns(&pop)?,
+                ));
+            }
             s.score(&pop)?
         };
-        let initial = Initial::new(&pop.theta, &pop.weights, pop.q.len(), interval);
+        let mut initial = Initial::new(&pop.theta, &pop.weights, pop.q.len(), interval);
+        initial.evidence = evidence;
         s.history.highest = Some(interval.0);
         s.patient_starts(&mut pop)?;
         Ok(Self::Active(Box::new(Running {
@@ -104,10 +128,17 @@ impl OdeCycle {
             "changed ODE problem during a fit"
         );
         let mut s = search.bind(model);
-        let decision = s.pass(&mut pop, &initial, pass)?;
+        let Some(decision) = s.guard_trial(|s| s.pass(&mut pop, &initial, pass))? else {
+            let end = s.recover(&initial, OdeSearchStop::WeightLimit)?;
+            return Ok(Self::Done(Box::new(end)));
+        };
         let result = match decision {
             Decision::Continue => {
-                if let Some(checked) = s.checkpoint(&mut pop, &initial)? {
+                let Some(checkpoint) = s.guard_trial(|s| s.checkpoint(&mut pop, &initial))? else {
+                    let end = s.recover(&initial, OdeSearchStop::WeightLimit)?;
+                    return Ok(Self::Done(Box::new(end)));
+                };
+                if let Some(checked) = checkpoint {
                     let end = s.finish(pop, &initial, checked, OdeSearchStop::TargetReached)?;
                     return Ok(Self::Done(Box::new(end)));
                 }
@@ -125,53 +156,30 @@ impl OdeCycle {
                 })));
             }
             Decision::Finish(bound, reason) => s.finish(pop, &initial, *bound, reason)?,
+            Decision::Selected(Some(law), reason) => s.complete(&initial, *law, reason)?,
+            Decision::Selected(None, reason) => s.recover(&initial, reason)?,
             Decision::Recover => s.recover(&initial, OdeSearchStop::ReplayFailed)?,
         };
         Ok(Self::Done(Box::new(result)))
     }
 
-    pub(crate) fn theta(&self) -> &Theta {
+    pub(crate) fn current(&self) -> CurrentFit<'_> {
         match self {
-            Self::Active(run) => run
-                .search
-                .history
-                .incumbent
-                .as_ref()
-                .map_or(&run.pop.theta, |x| &x.theta),
-            Self::Done(end) => end.theta(),
-        }
-    }
-    pub(crate) fn weights(&self) -> &Weights {
-        match self {
-            Self::Active(run) => run
-                .search
-                .history
-                .incumbent
-                .as_ref()
-                .map_or(&run.pop.weights, |x| &x.weights),
-            Self::Done(end) => end.weights(),
-        }
-    }
-    pub(crate) fn psi(&self) -> &Psi {
-        match self {
-            Self::Active(run) => run
-                .search
-                .history
-                .incumbent
-                .as_ref()
-                .map_or(&run.pop.psi, |x| &x.psi),
-            Self::Done(end) => &end.psi,
-        }
-    }
-    pub(crate) fn likelihood(&self) -> f64 {
-        match self {
-            Self::Active(run) => run
-                .search
-                .history
-                .incumbent
-                .as_ref()
-                .map_or(run.pop.ll, |x| x.ll),
-            Self::Done(end) => end.ll,
+            Self::Active(run) => match &run.search.history.incumbent {
+                Some(x) => CurrentFit {
+                    theta: &x.theta,
+                    weights: &x.weights,
+                    psi: &x.psi,
+                    ll: x.ll,
+                },
+                None => (&run.pop).into(),
+            },
+            Self::Done(end) => CurrentFit {
+                theta: end.theta(),
+                weights: end.weights(),
+                psi: &end.psi,
+                ll: end.ll,
+            },
         }
     }
     pub(crate) fn result(&self, model: &RegionalModel) -> Result<Cow<'_, Completed>> {
@@ -197,16 +205,9 @@ impl Running {
             .take()
             .context("missing verified cycle result")?;
         let check = Search {
-            model,
-            span: s.span.clone(),
-            cfg: s.cfg,
-            approximate: true,
-            profiles: Vec::new(),
-            responses: None,
-            pair_cursor: 0,
-            cache: BTreeMap::new(),
             history,
             work: s.work.clone(),
+            ..Search::new(model, s.span.clone(), s.cfg, true)
         };
         check.complete(&self.initial, verified, OdeSearchStop::Interrupted)
     }
@@ -221,41 +222,14 @@ impl Search<'_> {
             max_boxes: cfg.verification.max_boxes.min(2047),
             ..cfg.verification
         };
-        self.refine(pop)?;
         let more = pass < cfg.exchanges && self.work.new_sites < cfg.max_new_sites;
-        if more && approximate && self.work.block_rounds < 2 && self.block_starts(pop)? {
+        if self.exchange_pass(pop, pass)? {
             return Ok(Decision::Continue);
         }
-        if more && approximate && self.tilt_starts(pop)? {
-            return Ok(Decision::Continue);
-        }
-        if more && approximate && self.continuation(pop)? {
-            return Ok(Decision::Continue);
-        }
-        if more && approximate && self.ridge_starts(pop)? {
-            return Ok(Decision::Continue);
-        }
-        // Give the response search an opportunity before ordinary
-        // small price exchanges can consume all the remaining passes.
-        if more && approximate && self.response_starts(pop)? {
-            return Ok(Decision::Continue);
-        }
-        // A promising cached column needs no new global solve. The
-        // separate proof always uses the final, replayed population.
-        if more
-            && self
-                .cache
-                .values()
-                .flatten()
-                .any(|pt| pt.atom.price(&pop.q) > 1e-7)
-            && self.propose(pop, None, false)?
-        {
-            return Ok(Decision::Continue);
-        }
-        if more && approximate && self.propose(pop, None, true)? {
-            return Ok(Decision::Continue);
-        }
-        if more && !approximate && quick != cfg.verification {
+        // A rate cover does algebraic pricing per box. Avoid rebuilding
+        // its table and revisiting the same first 2,047 boxes on each
+        // pass. An ordinary directed ODE screen can still save solves.
+        if more && !approximate && self.rate.is_none() && quick != cfg.verification {
             let screen = self.check(pop, quick)?;
             if screen.stop == OdeStop::Certified {
                 return Ok(Decision::Finish(
@@ -265,7 +239,7 @@ impl Search<'_> {
             }
             let hint = self.history.proposal.take();
             if self.propose(pop, hint, true)? {
-                self.remember(&screen, initial);
+                self.remember(screen, initial)?;
                 return Ok(Decision::Continue);
             }
         }
@@ -295,9 +269,39 @@ impl Search<'_> {
                 OdeSearchStop::NoMove
             }
         } else {
-            self.remember(&bound, initial);
+            self.remember(bound, initial)?;
             return Ok(Decision::Continue);
         };
+        if reason == OdeSearchStop::NoMove
+            && cfg.polish_seed.is_some()
+            && self.work.polish_baseline.is_none()
+            && approximate
+            && self.span.widths.len() >= 4
+            && self.model.ode_fixed_calendar()
+            && self.cfg.local_steps > 0
+        {
+            // The same terminal selection as the ordinary path, exactly
+            // once. Any earlier fallback is kept and stops here.
+            let Some(selected) = self.terminal_candidate(pop, initial, bound)? else {
+                return Ok(Decision::Selected(None, reason));
+            };
+            self.protect(&selected);
+            if selected.stop == OdeStop::Certified || self.incumbent_meets_target()? {
+                return Ok(Decision::Selected(
+                    Some(Box::new(selected)),
+                    OdeSearchStop::TargetReached,
+                ));
+            }
+            if self.transfer_starts(pop)? {
+                return Ok(Decision::Continue);
+            }
+            let reason = if self.work.new_sites >= cfg.max_new_sites {
+                OdeSearchStop::Sites
+            } else {
+                reason
+            };
+            return Ok(Decision::Selected(Some(Box::new(selected)), reason));
+        }
         Ok(Decision::Finish(Box::new(bound), reason))
     }
 }

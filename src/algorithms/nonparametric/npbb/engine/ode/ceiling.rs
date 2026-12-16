@@ -83,12 +83,12 @@ fn relax(m: f64, q: &[f64], peaks: &[I]) -> Option<f64> {
 }
 
 pub(super) fn combine(model: &RegionalModel, maximum: f64, q: &[f64], price: f64) -> f64 {
-    // Do not infer existence or coverage by projecting away all outputs.
+    // The assay caps alone imply neither ODE existence nor coverage.
     // Called only when the price search itself has a complete cover.
     model
-        .ode_projection(&[])
+        .ode_assay_log_peaks()
         .ok()
-        .and_then(|v| relax(maximum, q, &v.omitted))
+        .and_then(|peaks| relax(maximum, q, &peaks))
         .map_or(price, |u| price.min(u))
 }
 
@@ -111,6 +111,31 @@ mod tests {
             assert!(at(&levels, f64::from(i) / 4.).unwrap() >= truth.lower());
         }
     }
+    #[test]
+    fn intersect_physical_price_with_patient_assay_peaks() -> anyhow::Result<()> {
+        use crate::prelude::{
+            AssayErrorModel, AssayErrorModels, Data, ErrorPoly, Subject, SubjectBuilderExt,
+        };
+        use pharmsol::Censor;
+
+        let src = "name = caps\nkind = ode\nparams = k\nstates = x\noutputs = cp\ndx(x) = k\nout(cp) = x\n";
+        let data = Data::new(vec![
+            Subject::builder("p").observation(0., 1., "cp").build(),
+            Subject::builder("q")
+                .censored_observation(1., 1., "cp", Censor::BLOQ)
+                .build(),
+        ]);
+        let assay = AssayErrorModel::additive_fixed(ErrorPoly::new(2., 0., 0., 0.), 0.);
+        let errors = AssayErrorModels::new().add("cp", assay)?;
+        let model = RegionalModel::new(src, &data, &errors, Default::default())?;
+        let q = [0.; 2];
+        let price = verify::from_maximum(10., &q).unwrap();
+        let capped = combine(&model, 10., &q, price);
+        let expected = -0.5 * std::f64::consts::TAU.ln() - 2_f64.ln();
+        assert!(capped < price && capped >= expected && capped - expected < 1e-12);
+        Ok(())
+    }
+
     #[test]
     fn negligible_and_unconstrained_rows_are_retained() {
         let peaks = [I::point(-1e4), I::ZERO, I::point(1e4)];

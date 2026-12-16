@@ -16,13 +16,63 @@ mod tangent;
 mod twin;
 use super::local::Inherited;
 use anyhow::ensure;
-use pharmsol::regions::{OdeBands, OdeScaling};
+use pharmsol::regions::{GaussianPatch, OdeBands, OdePatch, OdeScaling};
+use std::cell::OnceCell;
+
+// The upper triangle of v vᵀ in OdeExpansion order. Off-diagonal
+// coefficients occur twice in the quadratic form.
+fn products(v: &[I]) -> Vec<I> {
+    let mut terms = Vec::new();
+    for (i, &x) in v.iter().enumerate() {
+        terms.push(x.square());
+        for &y in &v[i + 1..] {
+            terms.push(I::point(2.) * x * y);
+        }
+    }
+    terms
+}
+
+// Negate the residual curvature to enclose the prediction remainder.
+fn remainder(a: &[I], b: &[I]) -> Option<I> {
+    let e = a.iter().zip(b).fold(I::ZERO, |s, (&x, &y)| s - x * y);
+    e.is_valid().then_some(e)
+}
+
+// Both Gaussian bounds use the same normalized patch. Neither depends
+// on the other's success. Only pack products if a bound needs them.
+struct Shape<'a> {
+    v: Vec<I>,
+    rows: Vec<GaussianPatch<'a>>,
+    products: OnceCell<Vec<I>>,
+}
+impl<'a> Shape<'a> {
+    fn new(v: Vec<I>, rows: Vec<GaussianPatch<'a>>) -> Self {
+        Self {
+            v,
+            rows,
+            products: OnceCell::new(),
+        }
+    }
+    fn prepare(patch: &'a OdePatch, pivot: usize, cell: &Cell) -> Option<Self> {
+        let mut v = patch.displacement(cell).ok()?;
+        let rows = patch.scaled_gaussians(pivot)?;
+        *v.get_mut(pivot)? = I::ZERO;
+        Some(Self::new(v, rows))
+    }
+}
 
 #[derive(Clone, Copy)]
 pub(super) struct Window {
     s: I,
     upper: f64,
 }
+fn range((l, h): (f64, f64)) -> I {
+    I::new(l, h)
+}
+fn endpoints(x: I) -> (f64, f64) {
+    (x.lower(), x.upper())
+}
+
 // Restrict only by a proven physical constraint on the scale or shape.
 // The transformed rectangle can be larger than the true image.
 fn clip(s: I, v: I) -> Option<I> {
@@ -45,14 +95,15 @@ fn log_cap(logs: impl Iterator<Item = f64>, q: &[I]) -> Option<f64> {
 fn direct(b: &OdeBands, s: I, q: &[I], goal: f64) -> Option<f64> {
     let logs = b.logs(s).ok()?;
     let raw = log_cap(logs.iter().map(|r| r.upper()), q)
-        .or_else(|| log_price(logs.iter().copied(), q).map(I::upper))?;
+        .or_else(|| log_price(logs.into_iter(), q).map(I::upper))?;
     if raw <= goal || raw > goal + 2. || s.lower() == s.upper() {
         return Some(raw);
     }
     let Some(t) = b.tangent(s).ok().flatten() else {
         return Some(raw);
     };
-    // The tangent sum is convex in scale, so check both endpoints.
+    // At fixed attenuation the tangent sum is convex in scale. Each
+    // endpoint may be bounded independently for all allowed attenuations.
     let side = |j| log_cap(t.iter().map(|v| v[j]), q);
     match (side(0), side(1)) {
         (Some(a), Some(b)) => Some(raw.min(a.max(b))),
@@ -283,15 +334,9 @@ fn peak(w: &[Window]) -> f64 {
     w.iter().map(|r| r.upper).fold(f64::NEG_INFINITY, f64::max)
 }
 
-pub(super) fn cover(
-    model: &RegionalModel,
-    physical: &[(f64, f64)],
-    given: &[Vec<f64>],
-    dual: &[f64],
-    goal: f64,
-    options: OdeOptions,
-    scale: OdeScaling,
-) -> Result<Outcome> {
+pub(super) fn cover(search: super::Search<'_>, scale: OdeScaling) -> Result<Outcome> {
+    let (model, physical, given) = (search.model, search.domain, search.sites);
+    let (goal, options) = (search.goal, search.options);
     let p = scale.pivot;
     let domain = scale.transform(physical)?;
     let norm = |cell: &Cell| {
@@ -300,7 +345,7 @@ pub(super) fn cover(
         b
     };
     let breaks = model.ode_breaks(&norm(&domain))?;
-    let q = dual.iter().map(|&x| I::point(x)).collect::<Vec<_>>();
+    let q = search.prices();
     let sites = given
         .iter()
         .map(|x| scale.forward(x))
@@ -313,20 +358,11 @@ pub(super) fn cover(
             a
         })
         .collect::<Vec<_>>();
-    let mut queue = BinaryHeap::from([Node {
-        cell: domain.clone(),
-        indices: (0..sites.len()).collect(),
-        patch: None,
-        physical: None,
-        chart: None,
-        depth: 0,
-        serial: 0,
+    let window = Window {
+        s: I::new(domain[p].0, domain[p].1),
         upper: f64::INFINITY,
-        windows: vec![Window {
-            s: I::new(domain[p].0, domain[p].1),
-            upper: f64::INFINITY,
-        }],
-    }]);
+    };
+    let mut queue = BinaryHeap::from([Node::root(domain.clone(), sites.len(), vec![window])]);
     let mut b = Budget {
         work: OdeWork {
             cover: super::super::OdeCover::OneScale,
@@ -347,10 +383,9 @@ pub(super) fn cover(
     };
     if let Some(c) = circuit.as_ref() {
         if let Some(g) = groups::Group::detect(c, &domain, p, &scale.partners) {
-            if let Some(result) = twin::cover(
-                model, c, &g, given, physical, &scale, &domain, &q, goal, &weights, options,
-                &b.work,
-            ) {
+            if let Some(result) =
+                twin::cover(&search, c, &g, &scale, &domain, &q, &weights, &b.work)
+            {
                 return result;
             }
         }
@@ -364,7 +399,9 @@ pub(super) fn cover(
     let mut proposal = None;
     let mut best_new = f64::NEG_INFINITY;
     let mut floor = f64::NEG_INFINITY;
+    let mut progress = super::Progress::default();
     while let Some(mut node) = queue.pop() {
+        progress.record(&b.work, next, queue.len() + 1, false);
         if node.upper <= b.threshold {
             b.maximum = b.maximum.max(node.upper);
             continue;
@@ -450,7 +487,6 @@ pub(super) fn cover(
             b.work.patches += 1;
             // The direct scale bands already cover the entire shape
             // and every surviving scale. Each new window is a subset.
-            // Only independent patient prices can use this restriction.
             let reuse = if fast.is_some()
                 && options.coordinates == super::super::OdeCoordinates::Automatic
             {
@@ -485,7 +521,8 @@ pub(super) fn cover(
                     if let Some(guide) = patch
                         .anchor_logs()
                         .ok()
-                        .and_then(|v| log_price(v.into_iter(), q).map(I::lower))
+                        .and_then(|v| log_price(v.into_iter(), q))
+                        .map(I::lower)
                     {
                         let mut feasible = true;
                         let mut x = center.clone();
@@ -522,7 +559,7 @@ pub(super) fn cover(
                                 .and_then(|scores| log_price(scores.iter().map(|s| s.bound), q));
                             if let Some(v) = value.filter(|v| v.lower() > best_new) {
                                 best_new = v.lower();
-                                proposal = Some(x.clone());
+                                proposal = Some(x);
                             }
                         }
                         if feasible {
@@ -536,13 +573,17 @@ pub(super) fn cover(
                     let target = reuse
                         .as_ref()
                         .map_or(b.threshold, |r| r.active_goal(b.threshold));
-                    let shared = tangent::Tangent::new(&patch, p, q, &cell);
-                    let planes =
-                        if (shared.is_none() || !scale.partners.is_empty()) && fast.is_some() {
-                            planes::Planes::new(&patch, &scale, q, &cell, physical)
-                        } else {
-                            None
-                        };
+                    let shape = Shape::prepare(&patch, p, &cell);
+                    let shared = shape
+                        .as_ref()
+                        .and_then(|s| tangent::Tangent::build(s, p, q));
+                    let planes = shape
+                        .filter(|_| {
+                            (shared.is_none() || !scale.partners.is_empty()) && fast.is_some()
+                        })
+                        .and_then(|s| {
+                            planes::Planes::new(s, patch.anchor(), &scale, q, &cell, physical)
+                        });
                     if shared.is_some() || planes.is_some() {
                         b.reduce_live(&mut node.windows, 160, reuse.as_ref(), |s| {
                             let a = shared.as_ref().and_then(|t| t.cap(s));
@@ -628,6 +669,7 @@ pub(super) fn cover(
         reason = OdeStop::ReferenceLimit;
     }
     b.work.open = queue.len();
+    progress.record(&b.work, next, queue.len(), true);
     b.work.unbounded = queue.iter().filter(|n| !n.upper.is_finite()).count();
     if let Some(node) = queue.peek() {
         b.maximum = b.maximum.max(node.upper);
