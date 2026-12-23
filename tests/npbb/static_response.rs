@@ -1,4 +1,5 @@
 //! Static ODE responses through the ordinary estimator.
+use super::support;
 use pmcore::prelude::*;
 use std::f64::consts::TAU;
 
@@ -15,10 +16,7 @@ out(cp) = fraction*(1.0/(1.0+ra*time))+(1.0-fraction)*(1.0/(1.0+rb*time))
 #[test]
 fn shared_static_proposals_have_independent_regional_checks() -> Result<()> {
     use faer::Mat;
-    use pharmsol::{
-        dsl::{compile_module_source_to_runtime, CompiledRuntimeModel},
-        Censor,
-    };
+    use pharmsol::Censor;
     for (ln, censored) in [(false, false), (true, false), (false, true)] {
         let source = if ln {
             let (fields, formula) = RATIONAL.split_once("out(cp) = ").unwrap();
@@ -26,11 +24,7 @@ fn shared_static_proposals_have_independent_regional_checks() -> Result<()> {
         } else {
             RATIONAL.into()
         };
-        let CompiledRuntimeModel::Ode(eq) =
-            compile_module_source_to_runtime(&source, None, |_, _| {})?
-        else {
-            panic!("stationary ODE")
-        };
+        let eq = support::ode(&source)?;
         let m = |time: f64| {
             let v = 0.35 / (1. + 0.2 * time) + 0.65 / (1. + 1.7 * time);
             if ln {
@@ -48,10 +42,7 @@ fn shared_static_proposals_have_independent_regional_checks() -> Result<()> {
         }
         let data = Data::new(vec![subject.build()]);
         let sd = 0.08_f64;
-        let err = AssayErrorModels::new().add(
-            "cp",
-            AssayErrorModel::additive_fixed(ErrorPoly::new(sd, 0., 0., 0.), 0.),
-        )?;
+        let err = support::assay(sd)?;
         let t = Theta::from_parts(
             Mat::from_fn(1, 3, |_, j| [0.15, 1.3, 0.5][j]),
             ParameterSpace::bounded()
@@ -90,5 +81,39 @@ fn shared_static_proposals_have_independent_regional_checks() -> Result<()> {
             );
         }
     }
+    Ok(())
+}
+
+#[test]
+fn live_rectangles_offer_physical_sites_only_during_fitting() -> Result<()> {
+    let source = RATIONAL;
+    let data = Data::new(vec![Subject::builder("p")
+        .observation(0.25, 0.8, "cp")
+        .observation(4., 0.22, "cp")
+        .build()]);
+    let grid = Theta::from_parts(
+        faer::Mat::from_fn(1, 3, |_, j| [0.1, 1., 0.8][j]),
+        ParameterSpace::bounded()
+            .add("ra", 0.05, 0.5)
+            .add("rb", 0.75, 2.)
+            .add("fraction", 0.1, 0.9),
+    )?;
+    let cfg = NpbbConfig::new()
+        .verification(npbb::OdeOptions {
+            coordinates: npbb::OdeCoordinates::ResponseChart,
+            max_boxes: 64,
+            ..Default::default()
+        })
+        .local_steps(0)
+        .max_cycles(3)
+        .max_new_sites(40);
+    let p =
+        EstimationProblem::nonparametric(support::ode(source)?, data, grid, support::assay(0.08)?)?;
+    let out = p.fit_with(cfg)?;
+    let fit = out.npbb().unwrap();
+    assert!(fit.work().rate_metrics > 0 && fit.work().new_sites <= 40);
+    let proof = out.certify_with(cfg.verification)?;
+    assert_eq!(proof.work.cover, npbb::OdeCover::ResponseChart);
+    assert!(proof.global_upper.unwrap() >= fit.report_interval().0);
     Ok(())
 }

@@ -200,13 +200,7 @@ impl Batch {
                 "missing ODE patient evaluations"
             );
             steps = steps.checked_add(n).context("ODE step count overflow")?;
-            let mut ll = Vec::with_capacity(values.len());
-            let mut error = Vec::with_capacity(values.len());
-            for &v in &values {
-                let m = v.midpoint();
-                ll.push(m);
-                error.push((v - I::point(m)).magnitude());
-            }
+            let (ll, error) = verify::split_logs(&values);
             if let Some(table) = raw.as_mut() {
                 table.push(values);
             }

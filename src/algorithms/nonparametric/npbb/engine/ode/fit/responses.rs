@@ -370,12 +370,6 @@ impl Search<'_> {
             }
         }
         ranked.sort_by(|a, b| b.0.total_cmp(&a.0));
-        let near = |x: &[f64], y: &[f64], tol: f64| {
-            x.iter()
-                .zip(y)
-                .zip(&span.widths)
-                .all(|((&u, &v), &w)| (u - v).abs() <= tol * w)
-        };
         let mut selected = Vec::<Vec<f64>>::new();
         let budget = (spare / 3).clamp(2, 384);
         let count = (budget / 12).clamp(1, 24);
@@ -387,8 +381,11 @@ impl Search<'_> {
             } else {
                 0.015
             };
-            if pop.atoms.iter().any(|a| near(&a.point, &x, tolerance))
-                || selected.iter().any(|p| near(p, &x, 0.08))
+            if pop
+                .atoms
+                .iter()
+                .any(|a| span.within(&a.point, &x, tolerance))
+                || selected.iter().any(|p| span.within(p, &x, 0.08))
             {
                 continue;
             }
@@ -404,8 +401,7 @@ impl Search<'_> {
             if self.work.new_sites >= end {
                 break;
             }
-            let limit = self.work.new_sites + (end - self.work.new_sites).div_ceil(n);
-            n -= 1;
+            let limit = self.share_limit(end, &mut n);
             self.work.response_launches += 1;
             if !self.ensure_site(&x, false, false) {
                 continue;

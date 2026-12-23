@@ -21,37 +21,48 @@ pub(super) fn exp(x: f64) -> Option<f64> {
     let y = I::point(x).fast_exp();
     y.is_valid().then_some(y.upper())
 }
+// Lower-bound the loss using the nearest prediction over a nonnegative
+// scale interval. Square before halving to handle subnormal residuals.
+#[inline]
+pub(super) fn charge(hi: f64, y: I, p: I, s: I) -> f64 {
+    let (a, b) = (s.lower(), s.upper());
+    let (l, h) = (p.lower(), p.upper());
+    let left = (l * if l >= 0. { a } else { b }).next_down();
+    let right = (h * if h >= 0. { b } else { a }).next_up();
+    let d = (left - y.upper()).max(y.lower() - right).next_down();
+    if d > 0. {
+        let loss = ((d * d).next_down().max(0.) * 0.5).next_down().max(0.);
+        (hi - loss).next_up()
+    } else {
+        hi
+    }
+}
 fn independent(rows: &[GaussianBand], q: &[I], s: I) -> Option<f64> {
     let mut total = 0.;
-    let (a, b) = (s.lower(), s.upper());
     for (p, &u) in rows.iter().zip(q) {
         let mut hi = (p.normalization.upper() - u.lower()).next_up();
         for &(y, pred) in &p.readings {
-            let (l, h) = (pred.lower(), pred.upper());
-            let left = (l * if l >= 0. { a } else { b }).next_down();
-            let right = (h * if h >= 0. { b } else { a }).next_up();
-            let d = if left > y.upper() {
-                (left - y.upper()).next_down()
-            } else if y.lower() > right {
-                (y.lower() - right).next_down()
-            } else {
-                0.
-            };
-            if d > 0. {
-                // -0.5*d can round towards a larger magnitude when d
-                // is subnormal. Round the square down before halving.
-                let loss = ((d * d).next_down().max(0.) * 0.5).next_down().max(0.);
-                hi = (hi - loss).next_up();
-            }
+            hi = charge(hi, y, pred, s);
         }
-        let c = exp(hi)?;
-        total = (total + c).next_up();
+        total = (total + exp(hi)?).next_up();
     }
     log_upper(total)
 }
 /// -z²/2 <= d²/2 − d z for any finite d. Choose a residual near the
-/// midpoint. Because s>0 the sign of d determines which interval ends
-/// to use across the entire window. Aggregate the two common endpoints.
+/// midpoint. Because s>=0 the sign of d determines which interval ends
+/// to use across the entire window. Overlap gives the zero tangent.
+#[inline]
+pub(super) fn tangent(y: I, p: I, m: f64) -> Option<(f64, f64, f64)> {
+    let below = y.lower() - m * p.upper();
+    let above = y.upper() - m * p.lower();
+    if below > 0. {
+        Some((below, y.lower(), p.upper()))
+    } else if above < 0. {
+        Some((above, y.upper(), p.lower()))
+    } else {
+        None
+    }
+}
 fn affine(rows: &[GaussianBand], q: &[I], s: I) -> Option<f64> {
     let (mut l, mut r) = (0., 0.);
     let m = s.midpoint();
@@ -59,13 +70,7 @@ fn affine(rows: &[GaussianBand], q: &[I], s: I) -> Option<f64> {
         let mut a = (p.normalization.upper() - u.lower()).next_up();
         let mut b = 0.;
         for &(y, pred) in &p.readings {
-            let below = y.lower() - m * pred.upper();
-            let above = y.upper() - m * pred.lower();
-            let (d, obs, x) = if below > 0. {
-                (below, y.lower(), pred.upper())
-            } else if above < 0. {
-                (above, y.upper(), pred.lower())
-            } else {
+            let Some((d, obs, x)) = tangent(y, pred, m) else {
                 continue;
             };
             if !d.is_finite() {

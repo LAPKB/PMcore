@@ -103,6 +103,7 @@ pub(super) struct Tables {
     pub late: Vec<bool>,
     pub anchors: [usize; 2],
     pub eta: f64,
+    pub raw_range: Vec<I>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -170,7 +171,7 @@ pub(super) struct Curve {
 
 fn choose(r: &Responses, k: &[f64], reverse: bool) -> Option<([usize; 2], Vec<bool>)> {
     let d = r.designs();
-    if !(2..=512).contains(&d) {
+    if !(2..=1024).contains(&d) {
         return None;
     }
     let mut freq = vec![0usize; d];
@@ -185,12 +186,10 @@ fn choose(r: &Responses, k: &[f64], reverse: bool) -> Option<([usize; 2], Vec<bo
             let y = r
                 .basis(i, p(if reverse { -x } else { x }))?
                 .value
-                .midpoint()
-                .ln();
-            if !y.is_finite() {
-                return None;
-            }
-            v.push(y);
+                .midpoint();
+            // The samples below only choose coordinates. An underflowed
+            // design remains in the physical enclosure and in every score.
+            v.push(y.max(f64::MIN_POSITIVE).ln());
         }
     }
     let spread = |a: usize, b: usize| {
@@ -202,8 +201,23 @@ fn choose(r: &Responses, k: &[f64], reverse: bool) -> Option<([usize; 2], Vec<bo
         }
         hi - lo
     };
-    let mut a = (0..d).max_by_key(|&i| (freq[i], std::cmp::Reverse(i)))?;
-    let mut b = (0..d).max_by(|&i, &j| spread(a, i).total_cmp(&spread(a, j)))?;
+    // Do not divide by a representative that varies by more than the
+    // reciprocal binary64 precision. The other designs remain in the bound.
+    let eligible = logshape
+        .iter()
+        .map(|v| {
+            let lo = v.iter().copied().fold(f64::INFINITY, f64::min);
+            let hi = v.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+            hi - lo <= -f64::EPSILON.ln() && lo > f64::MIN_POSITIVE.ln()
+        })
+        .collect::<Vec<_>>();
+    let stable = |i: usize| eligible[i];
+    let mut a = (0..d)
+        .filter(|&i| stable(i))
+        .max_by_key(|&i| (freq[i], std::cmp::Reverse(i)))?;
+    let mut b = (0..d)
+        .filter(|&i| stable(i))
+        .max_by(|&i, &j| spread(a, i).total_cmp(&spread(a, j)))?;
     if spread(a, b) < 1e-10 {
         return None;
     }
@@ -217,12 +231,12 @@ fn choose(r: &Responses, k: &[f64], reverse: bool) -> Option<([usize; 2], Vec<bo
         let medoid = |late: bool| {
             let cost = |j| {
                 (0..d)
-                    .filter(|&i| labels[i] == late)
+                    .filter(|&i| labels[i] == late && stable(i))
                     .map(|i| freq[i] as f64 * spread(i, j).powi(2))
                     .sum::<f64>()
             };
             (0..d)
-                .filter(|&i| labels[i] == late)
+                .filter(|&i| labels[i] == late && stable(i))
                 .min_by(|&i, &j| cost(i).total_cmp(&cost(j)))
         };
         (a, b) = (medoid(false)?, medoid(true)?);
@@ -274,7 +288,9 @@ impl Tables {
                     if !s.val.is_valid() || !s.slope.is_valid() || !s.second.is_valid() {
                         return None;
                     }
-                    if (i < 4 || (i - 4) % 3 == 0) && s.val.lower() <= 0. {
+                    // Only the two anchors and their ratios are divisors.
+                    // An individual late-response term can enclose zero.
+                    if i < 4 && s.val.lower() <= 0. {
                         return None;
                     }
                     full.push(s);
@@ -297,6 +313,7 @@ impl Tables {
             late,
             anchors,
             eta,
+            raw_range: Vec::new(),
         })
     }
     pub fn curve(&self, x: I, fast: bool, cache: &mut Cache) -> Option<Arc<Curve>> {
@@ -308,15 +325,7 @@ impl Tables {
         if x.lower() < self.knots[0] || x.upper() > self.knots[BINS] {
             return None;
         }
-        let left = self
-            .knots
-            .partition_point(|&v| v <= x.lower())
-            .saturating_sub(1)
-            .min(BINS - 1);
-        let right = self
-            .knots
-            .partition_point(|&v| v < x.upper())
-            .clamp(left + 1, BINS);
+        let (left, right) = verify::segments(&self.knots, x);
         let mid = x.midpoint();
         let idx = self
             .knots

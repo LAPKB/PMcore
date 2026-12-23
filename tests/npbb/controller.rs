@@ -1,19 +1,12 @@
 //! Use the same public fit, step, stop and reporting path as NPAG.
+use super::support;
 use faer::Mat;
 use pmcore::algorithms::{Status, StopReason};
 use pmcore::prelude::*;
 use std::f64::consts::TAU;
 
 fn location() -> ODE {
-    let (native, _) = npbb::ode_with_source! {
-        name: "location",
-        params: [u],
-        states: [central],
-        outputs: [cp],
-        diffeq: |_x, _t, dx| { dx[central] = 0.0; },
-        out: |_x, _t, y| { y[cp] = u; },
-    };
-    native
+    support::location().0
 }
 
 fn problem(eq: ODE, free: bool) -> Result<EstimationProblem<ODE, NonParametric>> {
@@ -21,18 +14,7 @@ fn problem(eq: ODE, free: bool) -> Result<EstimationProblem<ODE, NonParametric>>
         Subject::builder("A").observation(0., 0.5, "cp").build(),
         Subject::builder("B").observation(0., 1., "cp").build(),
     ]);
-    let prior = Theta::from_parts(
-        Mat::from_fn(1, 1, |_, _| 0.),
-        ParameterSpace::bounded().add("u", 0., 1.),
-    )?;
-    let poly = ErrorPoly::new(0.1, 0., 0., 0.);
-    let err = if free {
-        AssayErrorModel::additive(poly, 0.1)
-    } else {
-        AssayErrorModel::additive_fixed(poly, 0.)
-    };
-    let assay = AssayErrorModels::new().add("cp", err)?;
-    EstimationProblem::nonparametric(eq, data, prior, assay)
+    support::location_problem(eq, data, 0., free)
 }
 fn config() -> NpbbConfig {
     NpbbConfig::new()
@@ -278,10 +260,7 @@ fn a_misspecified_curve_can_be_maximized_exactly() -> Result<()> {
         Mat::from_fn(1, 1, |_, _| 1.),
         ParameterSpace::bounded().add("u", 0., 2.),
     )?;
-    let errors = AssayErrorModels::new().add(
-        "cp",
-        AssayErrorModel::additive_fixed(ErrorPoly::new(1., 0., 0., 0.), 0.),
-    )?;
+    let errors = support::assay(1.)?;
     let result = EstimationProblem::nonparametric(location(), data, prior, errors)?
         .fit_with(NonParametricAlgorithm::npbb())?;
     let opt = -TAU.ln() - 1.;
@@ -307,12 +286,8 @@ fn a_misspecified_curve_can_be_maximized_exactly() -> Result<()> {
 #[cfg(feature = "dsl")]
 #[test]
 fn single_source_dsl_uses_the_same_fit_as_the_native_declaration() -> Result<()> {
-    use pharmsol::dsl::{compile_module_source_to_runtime, CompiledRuntimeModel};
     let text = "name = location\nkind = ode\nparams = u\nstates = central\noutputs = cp\ndx(central) = 0\nout(cp) = u\n";
-    let compiled = compile_module_source_to_runtime(text, None, |_, _| {})?;
-    let CompiledRuntimeModel::Ode(model) = compiled else {
-        anyhow::bail!("expected an ODE");
-    };
+    let model = support::ode(text)?;
     let reference = problem(location(), false)?.fit_with(config())?;
     let fitted = EstimationProblem::nonparametric(
         model,
@@ -341,14 +316,8 @@ fn posterior_uses_patient_order_even_when_raw_likelihoods_underflow() -> Result<
             .map(|&(id, y)| Subject::builder(id).observation(0., y, "cp").build())
             .collect(),
     );
-    let prior = Theta::from_parts(
-        Mat::from_fn(2, 1, |i, _| i as f64),
-        ParameterSpace::bounded().add("u", 0., 1.),
-    )?;
-    let assay = AssayErrorModels::new().add(
-        "cp",
-        AssayErrorModel::additive_fixed(ErrorPoly::new(0.1, 0., 0., 0.), 0.),
-    )?;
+    let prior = support::unit_grid(&[0., 1.])?;
+    let assay = support::assay(0.1)?;
     let fit = EstimationProblem::nonparametric(location(), data, prior, assay)?
         .fit_with(config().max_new_sites(0).replay_only())?;
     // The highest conditional density in every row is below exp(-1798).
@@ -376,14 +345,8 @@ fn paired_censoring_uses_both_tails_and_one_shared_parameter() -> Result<()> {
         .censored_observation(0., 0.5, "cp", Censor::BLOQ)
         .censored_observation(1., 0.5, "cp", Censor::ALOQ)
         .build();
-    let prior = Theta::from_parts(
-        Mat::from_fn(1, 1, |_, _| 0.5),
-        ParameterSpace::bounded().add("u", 0., 1.),
-    )?;
-    let errors = AssayErrorModels::new().add(
-        "cp",
-        AssayErrorModel::additive_fixed(ErrorPoly::new(1., 0., 0., 0.), 0.),
-    )?;
+    let prior = support::unit_grid(&[0.5])?;
+    let errors = support::assay(1.)?;
     let fitted =
         EstimationProblem::nonparametric(location(), Data::new(vec![subject]), prior, errors)?
             .fit_with(NpbbConfig::new().branching(true))?;
@@ -414,10 +377,7 @@ fn a_wide_replay_reports_the_refined_law_and_keeps_the_raw_witness() -> Result<(
         .build()]);
     let space = ParameterSpace::bounded().add("k", 0.25, 2.);
     let grid = Theta::from_parts(Mat::from_fn(1, 1, |_, _| 1.), space.clone())?;
-    let errors = AssayErrorModels::new().add(
-        "cp",
-        AssayErrorModel::additive_fixed(ErrorPoly::new(0.1, 0., 0., 0.), 0.),
-    )?;
+    let errors = support::assay(0.1)?;
     let cfg = config()
         .max_new_sites(0)
         .max_cycles(1)
@@ -452,8 +412,6 @@ fn a_wide_replay_reports_the_refined_law_and_keeps_the_raw_witness() -> Result<(
 #[cfg(feature = "dsl")]
 #[test]
 fn regional_search_finds_a_narrow_peak_with_ordinary_starts_enabled() -> Result<()> {
-    use pharmsol::dsl::{compile_module_source_to_runtime, CompiledRuntimeModel};
-
     // The total predicted density for these two patients, relative to
     // prediction 1, is exp(-z²/2) cosh(z/2) <= 1, z = 1 - prediction.
     // This also bounds the mixture average. The product is maximized
@@ -463,10 +421,7 @@ fn regional_search_finds_a_narrow_peak_with_ordinary_starts_enabled() -> Result<
         "dx(x) = bolus(iv)\n",
         "out(cp) = x*exp(-(131072.0*(k-0.31415926))*(131072.0*(k-0.31415926)))\n",
     );
-    let CompiledRuntimeModel::Ode(eq) = compile_module_source_to_runtime(text, None, |_, _| {})?
-    else {
-        anyhow::bail!("expected an ODE");
-    };
+    let eq = support::ode(text)?;
     let data = Data::new(
         [0.5, 1.5]
             .into_iter()
@@ -479,10 +434,7 @@ fn regional_search_finds_a_narrow_peak_with_ordinary_starts_enabled() -> Result<
             })
             .collect(),
     );
-    let errors = AssayErrorModels::new().add(
-        "cp",
-        AssayErrorModel::additive_fixed(ErrorPoly::new(1., 0., 0., 0.), 0.),
-    )?;
+    let errors = support::assay(1.)?;
     let domain = ParameterSpace::bounded().add("k", 0., 1.);
     let grid = Theta::sobol_with_seed(&domain, 2028, 42)?;
     assert!(grid
@@ -524,7 +476,6 @@ fn regional_search_finds_a_narrow_peak_with_ordinary_starts_enabled() -> Result<
 #[cfg(feature = "dsl")]
 #[test]
 fn protected_restart_and_interruption_keep_a_verified_population() -> Result<()> {
-    use pharmsol::dsl::{compile_module_source_to_runtime, CompiledRuntimeModel};
     use sha2::{Digest, Sha256};
     let names = ["a", "b", "c", "z"];
     let domain = names
@@ -541,10 +492,7 @@ fn protected_restart_and_interruption_keep_a_verified_population() -> Result<()>
         .collect::<Vec<_>>()
         .join("+");
     let source = format!("name = restart\nkind = ode\nparams = a,b,c,z\nstates = x\noutputs = cp\ndx(x) = 0\nout(cp) = exp(-1000000.0*({offset}))\n");
-    let CompiledRuntimeModel::Ode(eq) = compile_module_source_to_runtime(&source, None, |_, _| {})?
-    else {
-        anyhow::bail!("expected an ODE")
-    };
+    let eq = support::ode(&source)?;
     let problem = || {
         EstimationProblem::nonparametric(
             eq.clone(),
@@ -552,10 +500,7 @@ fn protected_restart_and_interruption_keep_a_verified_population() -> Result<()>
                 .observation(0., 1., "cp")
                 .build()]),
             Theta::sobol_with_seed(&domain, 16, 42)?,
-            AssayErrorModels::new().add(
-                "cp",
-                AssayErrorModel::additive_fixed(ErrorPoly::new(1., 0., 0., 0.), 0.),
-            )?,
+            support::assay(1.)?,
         )
     };
     let cfg = NpbbConfig::new().replay_only();
@@ -743,10 +688,7 @@ fn an_exhausted_physical_search_records_its_exact_replay_budget() -> Result<()> 
             .add("c", 0.05, 0.95),
     )?;
     let sd = 0.15;
-    let errors = AssayErrorModels::new().add(
-        "cp",
-        AssayErrorModel::additive_fixed(ErrorPoly::new(sd, 0., 0., 0.), 0.),
-    )?;
+    let errors = support::assay(sd)?;
     let cfg = NpbbConfig::new()
         .max_cycles(1)
         .local_steps(0)
@@ -798,5 +740,30 @@ fn an_exhausted_physical_search_records_its_exact_replay_budget() -> Result<()> 
         ..recorded
     };
     assert!(saved.recheck(&model, domain, low).is_err());
+    Ok(())
+}
+
+#[test]
+fn trust_region_uses_one_bounded_step_with_the_same_cycle_and_site_limits() -> Result<()> {
+    let cfg = NpbbConfig::new()
+        .max_cycles(1)
+        .local_steps(1)
+        .max_new_sites(1);
+    assert!(!cfg.trust_region);
+    // Two Gaussian observations of u, each with sigma=0.1. The ordinary
+    // step clips to 0.35. The initial trust radius scales by sqrt(200).
+    for (enabled, expected) in [(false, 0.35), (true, 0.5 / 200_f64.sqrt())] {
+        let fit = problem(location(), false)?.fit_with(cfg.trust_region(enabled))?;
+        confirm(&fit)?;
+        let work = fit.npbb_work().unwrap();
+        assert_eq!((fit.cycles(), work.new_sites, work.relocations), (1, 1, 1));
+        assert_eq!(work.boxes, 0);
+        assert!((fit.get_theta().matrix()[(0, 0)] - expected).abs() < 1e-12);
+    }
+    for invalid in [cfg.directed(true), cfg.numerical(true)] {
+        assert!(problem(location(), false)?
+            .fit_controller(invalid.trust_region(true))
+            .is_err());
+    }
     Ok(())
 }

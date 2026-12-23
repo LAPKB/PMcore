@@ -90,6 +90,9 @@ pub enum NonParametricAlgorithm {
     /// Nonparametric Branch and Bound on a fixed ODE objective.
     #[cfg(feature = "npbb")]
     Npbb(NpbbConfig),
+    /// NPBB with prior-row masses. See [NpbbConfig::with_weights].
+    #[cfg(feature = "npbb")]
+    NpbbWarm(NpbbConfig, crate::estimation::nonparametric::Weights),
     /// Non-Parametric Optimal Design.
     Npod(NpodConfig),
     /// Non-parametric maximum a posteriori (posterior probability reweighting).
@@ -194,13 +197,9 @@ impl NonParametricAlgorithm {
                 config,
             )?),
             #[cfg(feature = "npbb")]
-            Self::Npbb(config) => Box::new(npbb::Runner::from_parts(
-                problem.model.equation,
-                problem.data,
-                problem.error_models,
-                problem.prior,
-                config,
-            )?),
+            Self::Npbb(config) => Box::new(npbb::Runner::new(problem, config, None)?),
+            #[cfg(feature = "npbb")]
+            Self::NpbbWarm(config, w) => Box::new(npbb::Runner::new(problem, config, Some(w))?),
             Self::Npmap(config) => Box::new(NPMAP::from_parts(
                 problem.model.equation,
                 problem.data,

@@ -36,6 +36,87 @@ impl System {
             }
         }
     }
+    /// A box trust region in standardized score units. Optimizing each
+    /// coordinate exactly for the local (possibly indefinite) quadratic
+    /// avoids damping *all* atoms because of curvature at just one.
+    fn bounded(&self, position: &[f64], radius: f64) -> Option<Vec<f64>> {
+        let d = position.len();
+        if !self.dense
+            || self.g.iter().chain(&self.neg).any(|s| !s.is_finite())
+            || !(radius > 0. && radius.is_finite())
+        {
+            return None;
+        }
+        let n = self.n;
+        let element = |i: usize, j: usize| self.neg[i.max(j) * n + i.min(j)];
+        let mut delta = vec![0.; n];
+        let mut gradient = self.g.clone();
+        let limit = (0..n)
+            .map(|i| {
+                let scale = element(i, i).abs().max(1.).sqrt();
+                if i >= d {
+                    let step = (radius / scale).min(1.);
+                    (-step, step)
+                } else {
+                    let v = position[i];
+                    let step = (radius / scale).min(0.35);
+                    ((-v).max(-step), (1. - v).min(step))
+                }
+            })
+            .collect::<Vec<_>>();
+        let mut best = 0.;
+        let mut answer = None;
+        for sweep in 0..32 {
+            let mut change = 0_f64;
+            for k in 0..n {
+                let i = if sweep % 2 == 0 { k } else { n - 1 - k };
+                let a = element(i, i);
+                let b = gradient[i] + a * delta[i];
+                let (l, h) = limit[i];
+                let next = if a > 0. {
+                    (b / a).clamp(l, h)
+                } else if b > 0.5 * a * (h + l) {
+                    h
+                } else if b < 0.5 * a * (h + l) {
+                    l
+                } else if a < 0. {
+                    h
+                } else {
+                    0.
+                };
+                let step = next - delta[i];
+                if step != 0. {
+                    for (j, p) in gradient.iter_mut().enumerate() {
+                        *p -= element(j, i) * step;
+                    }
+                    delta[i] = next;
+                    change = change.max(step.abs());
+                }
+            }
+            // A joint quadratic improvement can be supplied solely by
+            // logit movement. The location move must ascend on its own.
+            let slope = delta[..d]
+                .iter()
+                .zip(&self.g)
+                .map(|(x, g)| x * g)
+                .sum::<f64>();
+            let value = delta
+                .iter()
+                .zip(&self.g)
+                .zip(&gradient)
+                .map(|((&x, &p), &q)| x * (p + q))
+                .sum::<f64>();
+            if slope > 0. && slope.is_finite() && value > best && value.is_finite() {
+                answer = Some(delta[..d].to_vec());
+                best = value;
+            }
+            if change < 1e-10 {
+                break;
+            }
+        }
+        answer
+    }
+
     fn direction(self, position: &[f64]) -> Option<Vec<f64>> {
         let p = position.len();
         if self.g.iter().chain(&self.neg).any(|x| !x.is_finite()) {
@@ -173,7 +254,12 @@ fn block(span: &Span, point: &Point, q: &[LogMarginal], w: f64) -> Option<Vec<f6
     system.direction(&span.unit(&point.atom.point))
 }
 
-pub(super) fn relocate(span: &Span, points: &[&Point], pop: &Population) -> Option<Vec<f64>> {
+pub(super) fn relocate(
+    span: &Span,
+    points: &[&Point],
+    pop: &Population,
+    radius: Option<f64>,
+) -> Option<Vec<f64>> {
     let (d, k) = (span.bounds.len(), points.len());
     // Logit of the last mass is fixed for identifiability. The solved
     // mass displacement is discarded after profiling the position step.
@@ -239,7 +325,9 @@ pub(super) fn relocate(span: &Span, points: &[&Point], pop: &Population) -> Opti
         .iter()
         .flat_map(|x| span.unit(&x.atom.point))
         .collect::<Vec<_>>();
-    system.direction(&position)
+    radius
+        .and_then(|r| system.bounded(&position, r))
+        .or_else(|| system.direction(&position))
 }
 
 // If an entire relocation would exceed the remaining full-column budget,

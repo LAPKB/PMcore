@@ -12,10 +12,10 @@ use anyhow::{ensure, Result};
 use pharmsol::regions::RegionalModel;
 
 pub use ode::{
-    certify_ode, OdeBound, OdeCoordinates, OdeCover, OdeFit, OdeFitWork, OdeOptions, OdeSearchStop,
-    OdeStop, OdeWitness, OdeWork, SavedOdeFit,
+    certify_ode, OdeBound, OdeCoordinates, OdeCover, OdeFit, OdeFitWork, OdeOptions, OdePool,
+    OdeSearchStop, OdeStop, OdeWitness, OdeWork, SavedOdeFit,
 };
-pub(crate) use ode::{Numerical, OdeCycle, OdeFitOptions};
+pub(crate) use ode::{Completed, Numerical, OdeCycle, OdeFitOptions};
 pub(crate) use population::CurrentFit;
 
 // A caller can mutate the matrix and its parameter metadata separately.

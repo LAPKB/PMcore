@@ -38,10 +38,7 @@ impl Law {
 }
 
 pub(in super::super) fn intersect(x: I, y: I) -> Result<I> {
-    ensure!(x.is_valid() && y.is_valid(), "invalid ODE gain enclosure");
-    let v = I::new(x.lower().max(y.lower()), x.upper().min(y.upper()));
-    ensure!(v.is_valid(), "inconsistent ODE gain enclosures");
-    Ok(v)
+    verify::intersect(x, y).context("invalid or inconsistent ODE gain enclosures")
 }
 
 // Called only for directed columns on the same model and observations.
@@ -76,10 +73,6 @@ pub(in super::super) fn gain_from_cache(
                     "different cached patient counts"
                 );
                 for (shared, candidate) in raw[id].iter_mut().zip(interval) {
-                    ensure!(
-                        candidate.is_valid() && shared.is_valid(),
-                        "invalid cached site enclosure"
-                    );
                     *shared = intersect(*shared, candidate)?;
                 }
             }

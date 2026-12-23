@@ -1,11 +1,15 @@
 //! NPBB uses PMcore's regular nonparametric controller. One call to
 //! next_cycle advances one exchange pass, including its finite correction.
 //! Only a model with a retained declaration can enter regional verification.
-use super::engine::{CurrentFit, Numerical, OdeCycle, OdeFit, OdeFitOptions};
+use super::super::NonParametricAlgorithm;
+use super::engine::{Completed, CurrentFit, Numerical, OdeCycle, OdeFitOptions};
 use super::Report;
-use super::{Integration, OdeCoordinates, OdeOptions, OdeSearchStop, OdeStop, RegionalModel};
+use super::{Integration, OdeCoordinates, OdeOptions, OdeSearchStop, RegionalModel};
 use crate::algorithms::{NonParametricRunner, Status, StopReason};
-use crate::estimation::nonparametric::{CycleLog, NPCycle, NonParametricResult, Psi, Theta};
+use crate::estimation::nonparametric::{
+    CycleLog, NPCycle, NonParametricResult, Psi, Theta, Weights,
+};
+use crate::estimation::{EstimationProblem, NonParametric};
 use anyhow::{ensure, Context, Result};
 use pharmsol::{AssayErrorModels, Data, Equation};
 
@@ -41,6 +45,8 @@ pub struct NpbbConfig {
     pub max_cycles: usize,
     /// Maximum local iterations per position or pricing search.
     pub local_steps: usize,
+    /// Try bounded, partially accepted relocations. See [Self::trust_region].
+    pub trust_region: bool,
     /// Trial budget beyond the supplied prior. See [super::OdeFitWork::new_sites].
     pub max_new_sites: usize,
     /// Additional starts from distinct patient contributions, zero by default.
@@ -54,6 +60,8 @@ pub struct NpbbConfig {
     pub verification: OdeOptions,
     /// Use directed trial columns as well as a directed final replay.
     pub directed: bool,
+    /// Explore alternative occupied locations at a plateau. See [Self::adaptive].
+    pub adaptive: bool,
     /// Optional Sobol seed for safeguarded restarts. See [Self::polish].
     pub polish_seed: Option<u32>,
 }
@@ -64,6 +72,7 @@ impl Default for NpbbConfig {
             numerical: false,
             max_cycles: 256,
             local_steps: 26,
+            trust_region: false,
             max_new_sites: 60_000,
             contribution_starts: 0,
             prune_at_end: true,
@@ -77,6 +86,7 @@ impl Default for NpbbConfig {
                 ..OdeOptions::replay_only()
             },
             directed: false,
+            adaptive: false,
             polish_seed: None,
         }
     }
@@ -138,6 +148,33 @@ impl NpbbConfig {
     pub fn new() -> Self {
         Self::default()
     }
+    /// Search for better locations when ordinary exchanges stall. Off by default.
+    ///
+    /// The current support determines which patients to simulate together.
+    /// Full patient columns and the original weight solver decide acceptance.
+    /// An accepted batch resumes trust-region refinement. At the next plateau
+    /// try a wider set of starts, retaining the best verified population.
+    ///
+    /// Requires fast regional ODE proposals. Skips moving event calendars,
+    /// dimensions outside 4..=64, fewer than two sites and exhausted budgets.
+    /// All adaptive rounds share at most 64 × d² single-patient calls per
+    /// subject on average. Full columns use the existing site budget.
+    /// With [Self::polish], seeded trials can use slots left in the first
+    /// two rounds. Adaptive trials take the first opportunity.
+    pub fn adaptive(mut self, enabled: bool) -> Self {
+        self.adaptive = enabled;
+        self
+    }
+    /// Continue from the problem's prior with one mass per row. Positive
+    /// masses define the protected population. Zero masses offer additional sites.
+    /// Successful fits retain the starting score within 1e-8 total log
+    /// likelihood. Regional fits verify this with directed replay.
+    /// [Self::numerical] compares only native likelihoods.
+    /// To resume a fit, use its fitted support as the new prior and pass
+    /// `fit.weights().clone()`.
+    pub fn with_weights(self, weights: Weights) -> NonParametricAlgorithm {
+        NonParametricAlgorithm::NpbbWarm(self, weights)
+    }
     /// Use the native deterministic equation to score every candidate.
     /// This opt-in path supports opaque callbacks with fixed assay factors.
     /// The search uses finite differences and returns a numerical plateau or
@@ -156,6 +193,16 @@ impl NpbbConfig {
     /// Allow up to `n` local steps at each start. Default 26.
     pub fn local_steps(mut self, n: usize) -> Self {
         self.local_steps = n;
+        self
+    }
+    /// Use a box trust region for joint ODE refinement. Off by default.
+    ///
+    /// The search can retain a subset of proposed locations while shortening
+    /// the other moves. It refits the population weights before accepting a
+    /// step. This uses the same site and cycle limits and can require extra
+    /// weight solves. Requires fast ODE proposals. Independent of branching.
+    pub fn trust_region(mut self, enabled: bool) -> Self {
+        self.trust_region = enabled;
         self
     }
     /// Limit trial locations beyond the starting grid. Default 60,000.
@@ -253,8 +300,12 @@ impl NpbbConfig {
     fn options(self) -> Result<OdeFitOptions> {
         ensure!(self.max_cycles > 0, "NPBB requires at least one cycle");
         ensure!(
-            !self.directed || self.polish_seed.is_none(),
-            "NPBB safeguarded restarts require fast proposals"
+            !self.directed || (!self.adaptive && self.polish_seed.is_none()),
+            "NPBB adaptive exploration and seeded restarts require fast proposals"
+        );
+        ensure!(
+            !self.trust_region || !(self.directed || self.numerical),
+            "NPBB trust regions require fast ODE proposals"
         );
         if self.numerical {
             let defaults = Self::default();
@@ -264,8 +315,8 @@ impl NpbbConfig {
                 "numerical NPBB uses the native equation and cannot use regional settings or branching"
             );
             ensure!(
-                self.contribution_starts == 0 && self.polish_seed.is_none(),
-                "numerical NPBB does not support extra contribution starts or polished restarts"
+                self.contribution_starts == 0 && !self.adaptive && self.polish_seed.is_none(),
+                "numerical NPBB cannot use contribution starts, adaptive exploration or seeded restarts"
             );
         }
         self.verification.check()?;
@@ -274,9 +325,11 @@ impl NpbbConfig {
             verification: self.verification,
             exchanges: self.max_cycles - 1,
             local_steps: self.local_steps,
+            trust_region: self.trust_region,
             max_new_sites: self.max_new_sites,
             contribution_starts: self.contribution_starts,
             prune_at_end: self.prune_at_end,
+            adaptive: self.adaptive,
             polish_seed: self.polish_seed,
         })
     }
@@ -307,6 +360,7 @@ pub(in super::super) struct Runner<E> {
     data: Data,
     errors: AssayErrorModels,
     prior: Theta,
+    weights: Option<Weights>,
     backend: Backend,
     options: OdeFitOptions,
     cycle: usize,
@@ -360,7 +414,8 @@ fn repeated_collection_preserves_the_checkpoint_and_allows_resume() -> Result<()
         .max_new_sites(3)
         .local_steps(0)
         .cover_budget(128, 2047);
-    let mut runner = Runner::from_parts(ode, data, errors, prior, cfg)?;
+    let problem = EstimationProblem::nonparametric(ode, data, prior, errors)?;
+    let mut runner = Runner::new(problem, cfg, None)?;
     for terminal in [false, true] {
         assert_eq!(runner.next_cycle()?.is_stop(), terminal);
         let expected = serde_json::to_vec(&runner.log)?;
@@ -384,14 +439,11 @@ fn inputs<E: Equation>(equation: &E, errors: &AssayErrorModels, prior: &Theta) -
     let meta = equation
         .metadata()
         .context("NPBB requires equation metadata")?;
-    ensure!(
-        matches!(
-            meta.kind(),
-            pharmsol::ModelKind::Ode | pharmsol::ModelKind::Analytical
-        ),
-        "NPBB requires a deterministic ODE or analytical structure"
-    );
-    let analytical = matches!(meta.kind(), pharmsol::ModelKind::Analytical);
+    let analytical = match meta.kind() {
+        pharmsol::ModelKind::Ode => false,
+        pharmsol::ModelKind::Analytical => true,
+        _ => anyhow::bail!("NPBB requires a deterministic ODE or analytical structure"),
+    };
     ensure!(
         meta.parameter_names() == prior.param_names(),
         "NPBB requires prior parameters in equation order"
@@ -427,6 +479,34 @@ fn regional_model<E: Equation>(
 }
 
 impl<E: Equation> NonParametricResult<E> {
+    /// Combine this NPBB fit with other completed NPBB fits of the same problem.
+    ///
+    /// Refit the weights on their existing locations. No new search runs.
+    /// All fits need regional evidence, the same data, model, bounded
+    /// domain, fixed assay and integration settings. The finite upper
+    /// bound applies only to the supplied locations.
+    ///
+    /// ```no_run
+    /// use pmcore::prelude::*;
+    /// # fn combine(a: NonParametricResult<ODE>, b: NonParametricResult<ODE>, c: NonParametricResult<ODE>) -> Result<()> {
+    /// let pooled = a.pool(&[&b, &c])?;
+    /// println!("{:?}", pooled.likelihood_interval);
+    /// # Ok(()) }
+    /// ```
+    pub fn pool(&self, others: &[&Self]) -> Result<super::OdePool> {
+        ensure!(!others.is_empty(), "pool needs at least two completed fits");
+        let starts = std::iter::once(self)
+            .chain(others.iter().copied())
+            .map(|r| {
+                r.npbb()
+                    .context("pool requires regional NPBB fits")?
+                    .snapshot()
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let model = self.verification_model()?;
+        super::SavedOdeFit::pool(&model, self.get_theta().parameters(), &starts)
+    }
+
     /// Bound the possible gain in total log likelihood for this fixed population.
     ///
     /// The reported gap is an upper bound. Only `is_certified()` means
@@ -474,6 +554,19 @@ impl<E: Equation> NonParametricResult<E> {
     /// returned likelihood interval when numerical solvers differ.
     pub fn certify_with(&self, options: OdeOptions) -> Result<super::OdeBound> {
         options.check()?;
+        let model = self.verification_model()?;
+        if let Some(fit) = self.npbb() {
+            let (proof, _) = fit.snapshot()?.with_new_verification(
+                &model,
+                self.get_theta().parameters(),
+                options,
+            )?;
+            return Ok(proof);
+        }
+        super::certify_ode(&model, self.get_theta(), self.weights(), options)
+    }
+
+    fn verification_model(&self) -> Result<RegionalModel> {
         ensure!(
             self.get_theta().parameters() == self.prior().parameters(),
             "estimation changed the parameter domain"
@@ -488,75 +581,49 @@ impl<E: Equation> NonParametricResult<E> {
             self.prior(),
             integration,
         )?;
-        if let Some(fit) = self.npbb() {
-            let (proof, _) = fit.snapshot()?.with_new_verification(
-                &model,
-                self.get_theta().parameters(),
-                options,
-            )?;
-            return Ok(proof);
-        }
-        super::certify_ode(&model, self.get_theta(), self.weights(), options)
+        Ok(model)
     }
 }
 
-impl<E: Equation> Runner<E> {
-    pub(in super::super) fn from_parts(
-        equation: E,
-        data: Data,
-        errors: AssayErrorModels,
-        prior: Theta,
-        cfg: NpbbConfig,
-    ) -> Result<Self> {
-        let mut options = cfg.options()?;
-        let backend = if cfg.numerical {
-            inputs(&equation, &errors, &prior)?;
-            ensure!(!data.is_empty(), "numerical NPBB needs observations");
-            Backend::Numerical(None)
-        } else {
-            let (model, analytical) =
-                regional_model(&equation, &data, &errors, &prior, cfg.integration)?;
-            ensure!(
-                !analytical || cfg.polish_seed.is_none(),
-                "NPBB safeguarded restarts require ODE trial sensitivities"
-            );
-            options.analytical = analytical;
-            Backend::Regional {
-                model: Box::new(model),
-                state: None,
-                fast: !cfg.directed && !analytical,
+impl Completed {
+    // A search limit and a certificate have distinct meanings.
+    fn stop_reason(&self) -> Result<StopReason> {
+        if self.bound().is_certified() {
+            return Ok(StopReason::Converged);
+        }
+        Ok(match self.search_stop() {
+            OdeSearchStop::Exchanges => StopReason::MaxCycles,
+            OdeSearchStop::Sites => StopReason::EvaluationLimit,
+            OdeSearchStop::NoMove => StopReason::NoImprovement,
+            OdeSearchStop::ReplayFailed | OdeSearchStop::Retention | OdeSearchStop::WeightLimit => {
+                StopReason::VerificationLimit
             }
-        };
-        Ok(Self {
-            equation,
-            data,
-            errors,
-            prior,
-            backend,
-            options,
-            cycle: 0,
-            status: Status::Continue,
-            empty: Psi::new(),
-            log: CycleLog::new(),
+            OdeSearchStop::TargetReached | OdeSearchStop::Interrupted => {
+                anyhow::bail!("inconsistent NPBB stop")
+            }
         })
     }
+
     // The verified matrix exponential has removable limits at singular
     // rates. A nominal formula used for later predictions may have none.
     // Check every requested output, including missing sampling times. Use
     // the same equation and prediction traits as PMcore's regular Psi.
     // This compatibility test never enters a bound or a ranking.
-    fn check_analytical(
+    fn check_analytical<E: Equation>(
+        mut self,
         equation: &E,
         data: &Data,
         errors: &AssayErrorModels,
-        fit: OdeFit,
-        expected: &Psi,
-        logs: Option<&[Vec<pharmsol::regions::Interval>]>,
-    ) -> Result<OdeFit> {
+    ) -> Result<Self> {
         use pharmsol::Predictions;
         use rayon::prelude::*;
-        let theta = fit.theta();
-        let logs = logs.context("missing nominal score enclosure")?;
+        use std::panic::{catch_unwind, AssertUnwindSafe};
+        let theta = self.theta();
+        let expected = &self.psi;
+        let logs = self
+            .nominal
+            .as_deref()
+            .context("missing nominal score enclosure")?;
         let n = data.len();
         let k = theta.nspp();
         let matrix = expected.matrix();
@@ -580,28 +647,23 @@ impl<E: Equation> Runner<E> {
                 let mut maximum = f64::NEG_INFINITY;
                 let mut raw = Vec::with_capacity(k);
                 for (j, site) in sites.iter().enumerate() {
-                    let score = std::panic::catch_unwind(std::panic::AssertUnwindSafe(
-                        || -> Result<f64> {
-                            let predictions = equation.predict(subject, site)?;
-                            ensure!(
-                                predictions
-                                    .get_predictions()
-                                    .iter()
-                                    .all(|p| p.prediction().is_finite()
-                                        && p.state().iter().all(|v| v.is_finite())),
-                                "nonfinite analytical output or state"
-                            );
-                            Ok(predictions.log_likelihood(errors)?)
-                        },
-                    ))
-                    .map_err(|_| {
-                        anyhow::anyhow!(
-                            "analytical prediction failed at subject row {i}, support {j}"
-                        )
-                    })?
-                    .with_context(|| {
-                        format!("analytical prediction failed at subject row {i}, support {j}")
-                    })?;
+                    let predict = || -> Result<f64> {
+                        let predictions = equation.predict(subject, site)?;
+                        ensure!(
+                            predictions
+                                .get_predictions()
+                                .iter()
+                                .all(|p| p.prediction().is_finite()
+                                    && p.state().iter().all(|v| v.is_finite())),
+                            "nonfinite analytical output or state"
+                        );
+                        Ok(predictions.log_likelihood(errors)?)
+                    };
+                    let failed =
+                        || format!("analytical prediction failed at subject row {i}, support {j}");
+                    let score = catch_unwind(AssertUnwindSafe(predict))
+                        .map_err(|_| anyhow::Error::msg(failed()))?
+                        .with_context(failed)?;
                     ensure!(
                         score.is_finite(),
                         "nonfinite analytical log likelihood at subject row {i}, support {j}"
@@ -626,26 +688,72 @@ impl<E: Equation> Runner<E> {
                 }
                 Ok(())
             })?;
-        Ok(fit.checked_analytical(n.checked_mul(k).context("analytical work overflow")?))
+        let count = n.checked_mul(k).context("analytical work overflow")?;
+        self.fit = self.fit.checked_analytical(count);
+        Ok(self)
     }
-    fn cycle_record(
-        &self,
-        theta: &Theta,
-        weights: &crate::estimation::nonparametric::Weights,
-        ll: f64,
-    ) -> NPCycle {
+}
+
+impl<E: Equation> Runner<E> {
+    pub(in super::super) fn new(
+        problem: EstimationProblem<E, NonParametric>,
+        cfg: NpbbConfig,
+        weights: Option<Weights>,
+    ) -> Result<Self> {
+        let equation = problem.model.equation;
+        let data = problem.data;
+        let prior = problem.prior;
+        let errors = problem.error_models;
+        let mut options = cfg.options()?;
+        let backend = if cfg.numerical {
+            inputs(&equation, &errors, &prior)?;
+            ensure!(!data.is_empty(), "numerical NPBB needs observations");
+            Backend::Numerical(None)
+        } else {
+            let (model, analytical) =
+                regional_model(&equation, &data, &errors, &prior, cfg.integration)?;
+            ensure!(
+                !analytical || (!cfg.adaptive && cfg.polish_seed.is_none()),
+                "NPBB adaptive exploration and seeded restarts require ODE trial sensitivities"
+            );
+            ensure!(
+                !(analytical && cfg.trust_region),
+                "NPBB trust regions require fast ODE proposals"
+            );
+            options.analytical = analytical;
+            Backend::Regional {
+                model: Box::new(model),
+                state: None,
+                fast: !cfg.directed && !analytical,
+            }
+        };
+        Ok(Self {
+            equation,
+            data,
+            errors,
+            prior,
+            weights,
+            backend,
+            options,
+            cycle: 0,
+            status: Status::Continue,
+            empty: Psi::new(),
+            log: CycleLog::new(),
+        })
+    }
+    fn cycle_record(&self, fit: &CurrentFit<'_>) -> NPCycle {
         let delta = self
             .cycle
             .checked_sub(2)
             .and_then(|i| self.log.cycles().get(i))
-            .map_or(0., |last| (ll + 0.5 * last.objf()).abs());
+            .map_or(0., |last| (fit.ll + 0.5 * last.objf()).abs());
         NPCycle::new(
             self.cycle,
-            -2. * ll,
+            -2. * fit.ll,
             self.errors.clone(),
-            theta.clone(),
-            weights.clone(),
-            theta.nspp(),
+            fit.theta.clone(),
+            fit.weights.clone(),
+            fit.theta.nspp(),
             delta,
             self.status.clone(),
         )
@@ -654,31 +762,11 @@ impl<E: Equation> Runner<E> {
         let reason = match &self.backend {
             Backend::Numerical(Some(state)) => state.stop(),
             Backend::Regional {
-                state: Some(OdeCycle::Active(_)),
-                ..
-            } => None,
-            Backend::Regional {
-                state: Some(OdeCycle::Done(done)),
-                ..
-            } => {
-                // Search termination and mathematical certification are distinct.
-                let reason = if done.bound().stop == OdeStop::Certified {
-                    StopReason::Converged
-                } else {
-                    match done.search_stop() {
-                        OdeSearchStop::Exchanges => StopReason::MaxCycles,
-                        OdeSearchStop::Sites => StopReason::EvaluationLimit,
-                        OdeSearchStop::NoMove => StopReason::NoImprovement,
-                        OdeSearchStop::ReplayFailed
-                        | OdeSearchStop::Retention
-                        | OdeSearchStop::WeightLimit => StopReason::VerificationLimit,
-                        OdeSearchStop::TargetReached | OdeSearchStop::Interrupted => {
-                            anyhow::bail!("inconsistent NPBB stop")
-                        }
-                    }
-                };
-                Some(reason)
-            }
+                state: Some(state), ..
+            } => match state {
+                OdeCycle::Active(_) => None,
+                OdeCycle::Done(done) => Some(done.stop_reason()?),
+            },
             _ => anyhow::bail!("missing NPBB cycle"),
         };
         Ok(match reason {
@@ -738,6 +826,7 @@ impl<E: Equation> NonParametricRunner<E> for Runner<E> {
             Backend::Numerical(state) => *state = None,
         }
         self.prior = t;
+        self.weights = None;
         self.cycle = 0;
         self.log = CycleLog::new();
         self.status = Status::Continue;
@@ -767,13 +856,20 @@ impl<E: Equation> NonParametricRunner<E> for Runner<E> {
                     &self.data,
                     &self.errors,
                     &self.prior,
+                    self.weights.as_ref(),
                     pass,
                 )?));
             }
             Backend::Regional { model, state, fast } => {
                 let active = match state.take() {
                     Some(current) => current,
-                    None if pass == 0 => OdeCycle::begin(model, &self.prior, self.options, *fast)?,
+                    None if pass == 0 => OdeCycle::begin(
+                        model,
+                        &self.prior,
+                        self.weights.as_ref(),
+                        self.options,
+                        *fast,
+                    )?,
                     None => anyhow::bail!("cannot resume a failed NPBB cycle"),
                 };
                 *state = Some(active.advance(model)?);
@@ -798,19 +894,12 @@ impl<E: Equation> NonParametricRunner<E> for Runner<E> {
                 let Backend::Regional { model, state, .. } = &mut self.backend else {
                     anyhow::bail!("missing analytical model");
                 };
-                let mut done = match state.take().context("missing NPBB cycle")? {
-                    OdeCycle::Done(done) => done,
-                    active => Box::new(active.result(model)?.into_owned()),
+                let done = match state.take().context("missing NPBB cycle")? {
+                    OdeCycle::Done(done) => *done,
+                    OdeCycle::Active(run) => run.interrupted(model)?,
                 };
-                done.fit = Self::check_analytical(
-                    &self.equation,
-                    &self.data,
-                    &self.errors,
-                    done.fit,
-                    &done.psi,
-                    done.nominal.as_deref(),
-                )?;
-                *state = Some(OdeCycle::Done(done));
+                let checked = done.check_analytical(&self.equation, &self.data, &self.errors)?;
+                *state = Some(OdeCycle::Done(Box::new(checked)));
             }
             self.status = status;
             self.log_cycle_state();
@@ -819,46 +908,36 @@ impl<E: Equation> NonParametricRunner<E> for Runner<E> {
     }
     fn log_cycle_state(&mut self) {
         if let Some(fit) = self.backend.current() {
-            self.log
-                .push(self.cycle_record(fit.theta, fit.weights, fit.ll));
+            self.log.push(self.cycle_record(&fit));
         }
     }
     fn into_result(&self) -> Result<NonParametricResult<E>> {
-        let (theta, psi, weights, ll, report) = match &self.backend {
+        let (psi, fit, report) = match &self.backend {
             Backend::Numerical(Some(state)) => {
                 let fit = state.current();
-                (
-                    fit.theta.clone(),
-                    fit.psi.clone(),
-                    fit.weights.clone(),
-                    fit.ll,
-                    Report::Numerical(Box::new(state.work().clone())),
-                )
+                let report = Report::Numerical(Box::new(state.work().clone()));
+                (fit.psi.clone(), fit, report)
             }
             Backend::Regional {
                 model,
                 state: Some(state),
                 ..
             } => {
-                let done = state.result(model)?.into_owned();
-                let fit = if self.options.analytical && matches!(state, OdeCycle::Active(_)) {
-                    Self::check_analytical(
-                        &self.equation,
-                        &self.data,
-                        &self.errors,
-                        done.fit,
-                        &done.psi,
-                        done.nominal.as_deref(),
-                    )?
-                } else {
-                    done.fit
+                let done = match state {
+                    OdeCycle::Done(done) => done.as_ref().clone(),
+                    OdeCycle::Active(run) => {
+                        let done = run.interrupted(model)?;
+                        if self.options.analytical {
+                            done.check_analytical(&self.equation, &self.data, &self.errors)?
+                        } else {
+                            done
+                        }
+                    }
                 };
                 (
-                    fit.theta().clone(),
                     done.psi,
-                    fit.weights().clone(),
-                    done.ll,
-                    Report::Regional(Box::new(fit)),
+                    state.current(),
+                    Report::Regional(Box::new(done.fit)),
                 )
             }
             _ => anyhow::bail!("no completed NPBB cycle"),
@@ -871,17 +950,17 @@ impl<E: Equation> NonParametricRunner<E> for Runner<E> {
             .last()
             .is_none_or(|last| last.cycle() != self.cycle || last.status() != &self.status)
         {
-            log.replace_last(self.cycle_record(&theta, &weights, ll))?;
+            log.replace_last(self.cycle_record(&fit))?;
         }
         let result = NonParametricResult::new(
             self.equation.clone(),
             self.data.clone(),
             self.errors.clone(),
             self.prior.clone(),
-            theta,
+            fit.theta.clone(),
             psi,
-            weights,
-            -2. * ll,
+            fit.weights.clone(),
+            -2. * fit.ll,
             self.cycle,
             self.status.clone(),
             log,

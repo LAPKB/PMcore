@@ -43,19 +43,36 @@ impl OdeFit {
     /// Save the complete final support, including on an inconclusive or
     /// replay-only exit. Saving never implies certification.
     pub fn snapshot(&self) -> Result<SavedOdeFit> {
-        let bound = self.bound();
+        SavedOdeFit::from_verified(
+            self.replay_fingerprint,
+            self.theta(),
+            self.weights(),
+            self.bound(),
+        )
+    }
+}
+
+mod pool;
+pub use pool::OdePool;
+
+impl SavedOdeFit {
+    fn from_verified(
+        replay_fingerprint: [u8; 32],
+        theta: &Theta,
+        weights: &Weights,
+        bound: &OdeBound,
+    ) -> Result<Self> {
         let (lo, hi) = bound.likelihood_interval;
-        let mut saved = SavedOdeFit {
+        let mut saved = Self {
             format: 1,
-            replay_fingerprint: self.replay_fingerprint,
+            replay_fingerprint,
             witness: bound.witness().clone(),
-            site_bits: self
-                .theta()
+            site_bits: theta
                 .matrix()
                 .row_iter()
                 .map(|r| r.iter().map(|x| x.to_bits()).collect())
                 .collect(),
-            weight_bits: self.weights().iter().map(f64::to_bits).collect(),
+            weight_bits: weights.iter().map(f64::to_bits).collect(),
             likelihood_bits: [lo.to_bits(), hi.to_bits()],
             upper_bits: bound.global_upper.map(f64::to_bits),
             checksum: [0; 32],

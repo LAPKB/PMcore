@@ -114,14 +114,9 @@ where
             candidates.sort_by(|x, y| y.0.total_cmp(&x.0));
             let mut used = Vec::<Vec<f64>>::new();
             for (score, x) in candidates {
-                let u = self.span.unit(&x);
-                if used
-                    .iter()
-                    .any(|a| a.iter().zip(&u).all(|(s, t)| (s - t).abs() < 0.10))
-                {
+                if !super::distinct(&mut used, self.span.unit(&x), 0.10) {
                     continue;
                 }
-                used.push(u);
                 let axes = group.iter().map(|&(i, _)| i).collect::<Vec<_>>();
                 launches.push((score, x, axes));
                 if used.len() >= if group.len() == 1 { 3 } else { 1 } {
@@ -130,18 +125,11 @@ where
             }
         }
         launches.sort_by(|a, b| b.0.total_cmp(&a.0));
-        for (_, x, axes) in launches {
-            if let Some(col) = self.maximize_price(x, &pop.q, &axes) {
-                if col.price(&pop.q) > 1e-10 && self.accept_site(pop, col)? {
-                    self.work.exchanges += 1;
-                    return Ok(true);
-                }
-            }
-            if self.work.new_sites >= self.cfg.max_new_sites {
-                break;
-            }
-        }
-        Ok(false)
+        self.try_exchanges(
+            pop,
+            launches.into_iter().map(|(_, x, axes)| (x, axes)),
+            1e-10,
+        )
     }
 }
 #[cfg(test)]

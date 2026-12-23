@@ -1,4 +1,5 @@
 //! A mixed signed symmetry on nonconsecutive coordinates with a known optimum.
+use super::support;
 use faer::Mat;
 use pharmsol::Censor;
 use pmcore::prelude::*;
@@ -33,10 +34,7 @@ fn trial(source: &str, y: f64, low: f64) -> Result<(npbb::RegionalModel, Theta)>
 
 fn setup(source: &str, subject: Subject, low: f64) -> Result<(npbb::RegionalModel, Theta)> {
     let data = Data::new(vec![subject]);
-    let errors = AssayErrorModels::new().add(
-        "cp",
-        AssayErrorModel::additive_fixed(ErrorPoly::new(1., 0., 0., 0.), 0.),
-    )?;
+    let errors = support::assay(1.)?;
     let model = npbb::RegionalModel::new(source, &data, &errors, Default::default())?;
     let mut bounds = ParameterSpace::bounded();
     for (p, l, h) in DOMAIN {
@@ -136,8 +134,7 @@ fn closed_scale_windows_retain_both_physical_extrema() -> Result<()> {
                         ..options
                     },
                 )?;
-                assert_eq!(r.global_upper, rerun.global_upper);
-                assert_eq!(r.work, rerun.work);
+                support::assert_same_cover(&r, &rerun);
             }
         }
     }

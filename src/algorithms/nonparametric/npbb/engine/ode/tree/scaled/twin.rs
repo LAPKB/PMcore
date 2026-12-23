@@ -132,21 +132,7 @@ impl Search<'_> {
             .max_by(|a, b| a.2.total_cmp(&b.2))
             .map(|(i, m, _)| (i, m));
         let cut = if shape.is_none() || split_scale || task.depth >= 48 && task.depth % 6 == 0 {
-            [p, j]
-                .into_iter()
-                .filter_map(|k| {
-                    let (l, h) = task.cell[k];
-                    let m = if l > 0. && h > 4. * l {
-                        l.sqrt() * h.sqrt()
-                    } else {
-                        l.midpoint(h)
-                    };
-                    let m = if l < m && m < h { m } else { l.midpoint(h) };
-                    (l < m && m < h).then_some((k, m, (h - l) / h))
-                })
-                .max_by(|a, b| a.2.total_cmp(&b.2))
-                .map(|(i, m, _)| (i, m))
-                .or(shape)
+            super::scale_axis(&task.cell, [p, j]).or(shape)
         } else {
             shape
         };

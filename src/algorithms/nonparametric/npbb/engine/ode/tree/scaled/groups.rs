@@ -86,23 +86,8 @@ fn piece(readings: impl Iterator<Item = (I, I)>, base: f64, s: I) -> Option<Piec
     let mut sample = base;
     let mut g = 0f64;
     for (y, p) in readings {
-        let (l, h) = (p.lower(), p.upper());
-        let left = (l * if l >= 0. { a } else { b }).next_down();
-        let right = (h * if h >= 0. { b } else { a }).next_up();
-        let r = (left - y.upper())
-            .max(y.lower() - right)
-            .next_down()
-            .max(0.);
-        if r > 0. {
-            hi = (hi - ((r * r).next_down().max(0.) * 0.5).next_down().max(0.)).next_up();
-        }
-        let below = y.lower() - m * h;
-        let above = y.upper() - m * l;
-        let (v, obs, x) = if below > 0. {
-            (below, y.lower(), h)
-        } else if above < 0. {
-            (above, y.upper(), l)
-        } else {
+        hi = gaussian::charge(hi, y, p, s);
+        let Some((v, obs, x)) = gaussian::tangent(y, p, m) else {
             continue;
         };
         if !v.is_finite() {
@@ -114,26 +99,21 @@ fn piece(readings: impl Iterator<Item = (I, I)>, base: f64, s: I) -> Option<Piec
     }
     let sample = sample.exp();
     let cap = exp_upper(hi)?;
-    if cap == f64::from_bits(1) {
-        return Some(Piece {
-            cap,
-            ends: [cap; 2],
-            sample,
-        });
-    }
     let value = |x: f64| exp_upper((c + (g * x).next_up()).next_up());
-    match (value(a), value(b)) {
-        (Some(l), Some(h)) => Some(Piece {
-            cap: cap.min(l.max(h)),
-            ends: [l, h],
-            sample,
-        }),
-        _ => Some(Piece {
-            cap,
-            ends: [cap; 2],
-            sample,
-        }),
+    if cap != f64::from_bits(1) {
+        if let (Some(l), Some(h)) = (value(a), value(b)) {
+            return Some(Piece {
+                cap: cap.min(l.max(h)),
+                ends: [l, h],
+                sample,
+            });
+        }
     }
+    Some(Piece {
+        cap,
+        ends: [cap; 2],
+        sample,
+    })
 }
 #[derive(Default)]
 struct Sum {

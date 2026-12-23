@@ -9,14 +9,16 @@ mod price;
 mod snapshot;
 mod tree;
 
-pub(crate) use fit::{Numerical, OdeCycle, OdeFitOptions};
+pub(crate) use fit::{Completed, Numerical, OdeCycle, OdeFitOptions};
 pub use fit::{OdeFit, OdeFitWork, OdeSearchStop};
 use panel::{replay, Batch};
-pub use snapshot::SavedOdeFit;
+pub use snapshot::{OdePool, SavedOdeFit};
 
 use super::{
-    kernel::Atom, physical::ResponseChart, population::Population, validate_grid, verify,
-    RegionalModel, Theta, Weights,
+    kernel::Atom,
+    physical::{ResponseChart, Targets},
+    population::Population,
+    validate_grid, verify, RegionalModel, Theta, Weights,
 };
 use anyhow::{ensure, Result};
 use pharmsol::regions::{rounding_supported, Interval as I};
@@ -200,6 +202,7 @@ pub struct OdeBound {
     /// No proposed site is silently added to the evaluated population.
     pub proposal: Option<Vec<f64>>,
     pub first_failure: Option<String>,
+    targets: Targets,
     witness: OdeWitness,
     // Stop of the original cover, before applying a law-specific tolerance.
     cover_stop: OdeStop,
@@ -489,7 +492,7 @@ impl OdeWitness {
         // acceptance threshold is requested.
         let search = self.recorded_options();
         search.check()?;
-        let mut run = CoverRequest {
+        let (mut run, targets) = CoverRequest {
             model,
             dual: &q,
             goal,
@@ -523,6 +526,7 @@ impl OdeWitness {
             stop,
             work: run.work,
             proposal: run.proposal,
+            targets,
             first_failure: run.first_failure,
             witness,
             cover_stop: run.stop,
@@ -564,7 +568,8 @@ impl CoverRequest<'_> {
         sites: &[Vec<f64>],
         prepared: Option<Prepared>,
         purpose: tree::Purpose,
-    ) -> Result<tree::Outcome> {
+    ) -> Result<(tree::Outcome, Targets)> {
+        let mut targets = Vec::new();
         let model = self.model;
         let q = self.dual;
         let goal = self.goal;
@@ -597,6 +602,9 @@ impl CoverRequest<'_> {
                     .ok_or_else(|| anyhow::anyhow!("no supported physical response chart"))?,
             };
             let proof = chart.run()?;
+            if matches!(purpose, tree::Purpose::Estimate) {
+                targets = proof.targets;
+            }
             let stop = if proof.pending > proof.unresolved {
                 OdeStop::BoxLimit
             } else if proof.unresolved > 0 {
@@ -633,6 +641,6 @@ impl CoverRequest<'_> {
         } else {
             tree.cover(purpose)?
         };
-        Ok(run)
+        Ok((run, targets))
     }
 }

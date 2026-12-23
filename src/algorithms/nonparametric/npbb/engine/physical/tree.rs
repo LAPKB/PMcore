@@ -14,17 +14,17 @@ const BATCH: usize = 128;
 const QUANTUM: usize = 128;
 const MAX_DEPTH: usize = 256;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct Shard {
-    pub index: usize,
-    pub range: [f64; 2],
+    index: usize,
     pub nodes: usize,
-    pub depth: usize,
     pub pending: usize,
     pub unresolved: usize,
     /// Cap at any global maximizer in this slab. Infinite if unvisited.
     pub maximum: f64,
-    pub(super) count: price::Count,
+    pub target: Option<(f64, [f64; 2])>,
+    closed: usize,
+    splits: usize,
 }
 
 struct Task {
@@ -70,16 +70,10 @@ impl PartialOrd for Packet {
 }
 
 impl Shard {
-    fn new(index: usize, range: [f64; 2]) -> Self {
+    fn new(index: usize) -> Self {
         Self {
             index,
-            range,
-            nodes: 0,
-            depth: 0,
-            pending: 0,
-            unresolved: 0,
-            maximum: 0.,
-            count: price::Count::default(),
+            ..Self::default()
         }
     }
     // A closure with a numerical bound is different from exclusion.
@@ -111,22 +105,11 @@ impl Shard {
     }
     fn merge(&mut self, delta: &Self) {
         self.nodes += delta.nodes;
-        self.depth = self.depth.max(delta.depth);
         self.maximum = self.maximum.max(delta.maximum);
         self.unresolved += delta.unresolved;
         self.pending += delta.pending;
-        self.count.empty += delta.count.empty;
-        self.count.separate += delta.count.separate;
-        self.count.shared += delta.count.shared;
-        self.count.projected += delta.count.projected;
-        self.count.joined += delta.count.joined;
-        self.count.constrained += delta.count.constrained;
-        self.count.physical += delta.count.physical;
-        self.count.nonstationary += delta.count.nonstationary;
-        self.count.stationary_bound += delta.count.stationary_bound;
-        for (u, n) in self.count.splits.iter_mut().zip(delta.count.splits) {
-            *u += n;
-        }
+        self.closed += delta.closed;
+        self.splits += delta.splits;
     }
 }
 
@@ -152,20 +135,20 @@ fn visit(
             break;
         };
         let i = stat.index;
-        stat.depth = stat.depth.max(depth);
         stat.nodes += 1;
         let Some(d) = problem
             .chart
             .contract(x, &problem.table, cache)
             .with_context(|| format!("invalid contraction at shard {i}, depth {depth}, {x:?}"))?
         else {
-            stat.count.empty += 1;
+            stat.closed += 1;
             continue;
         };
         let step = problem
-            .price(&d, goal, &mut stat.count)
+            .price(&d, goal)
             .with_context(|| format!("invalid price at shard {i}, depth {depth}, {x:?}"))?;
         let Some((axis, next, cap)) = stat.admit(step, parent, goal)? else {
+            stat.closed += 1;
             continue;
         };
         if depth == MAX_DEPTH || axis >= d.state.len() {
@@ -186,7 +169,7 @@ fn visit(
         let mut right = next;
         left[axis] = I::new(u.lower(), pivot);
         right[axis] = I::new(pivot, u.upper());
-        stat.count.splits[axis] += 1;
+        stat.splits += 1;
         work.push(Task {
             state: right,
             depth: depth + 1,
@@ -201,24 +184,19 @@ fn visit(
     Ok(())
 }
 
-pub(super) fn run(problem: &Problem, goal: f64, settings: PhysicalOptions) -> Result<Vec<Shard>> {
-    let n = settings.shards;
-    let [l, h] = ends(problem.chart.root[0]);
-    let mut bounds = vec![l];
-    for i in 1..n {
-        bounds.push(l + (h - l) * (i as f64 / n as f64));
-    }
-    bounds.push(h);
-    ensure!(
-        bounds.windows(2).all(|a| a[0] < a[1]),
-        "log-anchor partition resolution"
-    );
+pub(super) fn run(
+    problem: &Problem,
+    goal: f64,
+    max_nodes: usize,
+    bounds: &[f64],
+) -> Result<Vec<Shard>> {
+    let n = bounds.len() - 1;
     let mut queue = BinaryHeap::new();
     let mut slabs = Vec::with_capacity(n);
     for i in 0..n {
         let mut state = problem.chart.root;
         state[0] = I::new(bounds[i], bounds[i + 1]);
-        slabs.push(Shard::new(i, ends(state[0])));
+        slabs.push(Shard::new(i));
         queue.push(Packet::new(
             i,
             i,
@@ -230,7 +208,7 @@ pub(super) fn run(problem: &Problem, goal: f64, settings: PhysicalOptions) -> Re
         ));
     }
     let mut serial = n;
-    let mut left = settings.max_nodes;
+    let mut left = max_nodes;
     let mut open = n;
     let caches = (0..rayon::current_num_threads())
         .map(|_| Mutex::new(Cache::new()))
@@ -248,7 +226,7 @@ pub(super) fn run(problem: &Problem, goal: f64, settings: PhysicalOptions) -> Re
             .into_par_iter()
             .map(|mut packet| -> Result<_> {
                 let shard = packet.slab;
-                let mut stat = Shard::new(shard, slabs[shard].range);
+                let mut stat = Shard::new(shard);
                 let worker = rayon::current_thread_index().unwrap_or(0);
                 let mut cache = caches[worker]
                     .lock()
@@ -268,7 +246,7 @@ pub(super) fn run(problem: &Problem, goal: f64, settings: PhysicalOptions) -> Re
             left -= stat.nodes;
             let shard = stat.index;
             slabs[shard].merge(&stat);
-            open += 2 * stat.count.splits.iter().sum::<usize>() + stat.unresolved;
+            open += 2 * stat.splits + stat.unresolved;
             open -= stat.nodes;
             if stack.len() > 1 && queue.len() < WIDTH {
                 let other = stack.split_off(stack.len() / 2);
@@ -283,25 +261,21 @@ pub(super) fn run(problem: &Problem, goal: f64, settings: PhysicalOptions) -> Re
     }
     for packet in queue {
         let s = &mut slabs[packet.slab];
+        // Keep one live rectangle per slab. This guide never changes a cap.
+        if s.target.is_none_or(|(price, _)| packet.priority > price) {
+            if let Some(t) = packet.stack.iter().find(|t| t.parent == packet.priority) {
+                s.target = Some((t.parent, [t.state[0].midpoint(), t.state[1].midpoint()]));
+            }
+        }
         s.maximum = s.maximum.max(packet.priority);
         s.pending += packet.stack.len();
     }
     for s in &slabs {
-        let split = s.count.splits.iter().sum::<usize>();
+        // Each split creates two children. Every visited node must be
+        // closed, split or explicitly retained with an unresolved price.
         ensure!(
-            s.nodes - s.unresolved + s.pending == 2 * split + 1
-                && s.nodes
-                    == split
-                        + s.unresolved
-                        + s.count.empty
-                        + s.count.shared
-                        + s.count.projected
-                        + s.count.joined
-                        + s.count.constrained
-                        + s.count.separate
-                        + s.count.physical
-                        + s.count.nonstationary
-                        + s.count.stationary_bound,
+            s.nodes - s.unresolved + s.pending == 2 * s.splits + 1
+                && s.nodes == s.splits + s.unresolved + s.closed,
             "inconsistent proof accounting for shard {}",
             s.index
         );
@@ -322,7 +296,7 @@ mod tests {
     fn stationary_price_survives_frontier_accounting() -> Result<()> {
         // The ordinary cap fails the goal. The restricted cap bounds a
         // possible maximizer and is the largest price in this slab.
-        let mut slab = Shard::new(0, [0., 1.]);
+        let mut slab = Shard::new(0);
         let mut batch = slab.clone();
         let goal = 4.;
         for (price, decision) in [

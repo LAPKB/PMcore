@@ -239,19 +239,12 @@ impl Search<'_> {
             if left == 0 {
                 break;
             }
-            let near = |x: &[f64]| {
-                x.iter()
-                    .zip(&y)
-                    .zip(&self.span.widths)
-                    .all(|((&u, &v), &w)| (u - v).abs() < 1e-3 * w)
-            };
+            let near = |x: &[f64]| self.span.near(x, &y, 1e-3);
             if pop.atoms.iter().any(|a| near(&a.point)) || seen.iter().any(|x| near(x)) {
                 continue;
             }
             seen.push(y.clone());
-            let limit =
-                self.work.new_sites + (before + budget - self.work.new_sites).div_ceil(left);
-            left -= 1;
+            let limit = self.share_limit(before + budget, &mut left);
             self.work.tilt_launches += 1;
             self.append_priced_site(y, &pop.q, limit, &mut sites);
         }

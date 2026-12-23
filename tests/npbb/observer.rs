@@ -1,8 +1,7 @@
 //! A terminal NPBB callback must describe a law PMcore can return.
+use super::support;
 use faer::Mat;
-use pharmsol::dsl::{
-    compile_module_source_to_runtime, CompiledRuntimeModel, RuntimeAnalyticalModel,
-};
+use pharmsol::dsl::RuntimeAnalyticalModel;
 use pmcore::algorithms::{Status, StopReason};
 use pmcore::prelude::*;
 
@@ -10,39 +9,15 @@ fn oral(
     ka: f64,
     missing: bool,
 ) -> Result<EstimationProblem<RuntimeAnalyticalModel, NonParametric>> {
-    let source = r#"
-name = oral
-kind = analytical
-params = ke, ka
-states = depot, central
-outputs = cp
-bolus(oral) -> depot
-structure = one_compartment_with_absorption
-out(cp) = central
-"#;
-    let CompiledRuntimeModel::Analytical(runtime) =
-        compile_module_source_to_runtime(source, None, |_, _| {})?
-    else {
-        panic!("expected analytical driver")
-    };
-    let ke = 0.25_f64;
-    let p = Subject::builder("p").bolus(0., 6., "oral");
-    let p = if missing {
-        p.observation(0., 0., "cp").missing_observation(2., "cp")
-    } else {
-        p.observation(2., 12. * ke * (-2. * ke).exp(), "cp")
-    };
+    let runtime = support::analytical(support::ORAL)?;
     let theta = Theta::from_parts(
-        Mat::from_fn(1, 2, |_, j| [ke, ka][j]),
+        Mat::from_fn(1, 2, |_, j| [support::KE, ka][j]),
         ParameterSpace::bounded()
             .add("ke", 0.1, 0.4)
             .add("ka", 0.2, 1.),
     )?;
-    let assay = AssayErrorModels::new().add(
-        "cp",
-        AssayErrorModel::additive_fixed(ErrorPoly::new(0.2, 0., 0., 0.), 0.),
-    )?;
-    EstimationProblem::nonparametric(runtime, Data::new(vec![p.build()]), theta, assay)
+    let assay = support::assay(0.2)?;
+    EstimationProblem::nonparametric(runtime, support::oral_data(missing), theta, assay)
 }
 
 #[test]

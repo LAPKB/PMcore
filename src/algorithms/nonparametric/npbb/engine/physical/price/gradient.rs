@@ -73,17 +73,22 @@ pub(super) fn intersect(
     }
     let fast = |i: usize| zone[i];
     for person in &problem.patients {
+        let residuals = || {
+            person.rows.iter().map(|r| {
+                let u = &rows[r.design];
+                let z = (r.observed - u.prediction) * r.precision;
+                let der = if person.log_scale {
+                    r.precision / u.range
+                } else {
+                    r.precision
+                };
+                (r, u, z, der)
+            })
+        };
         let mut z_scale = I::ZERO;
         let mut z_fast = I::ZERO;
         let mut dist = I::ZERO;
-        for r in &person.rows {
-            let u = &rows[r.design];
-            let z = (r.observed - u.prediction) * r.precision;
-            let der = if person.log_scale {
-                r.precision / u.range
-            } else {
-                r.precision
-            };
+        for (r, u, z, der) in residuals() {
             let k = if person.log_scale {
                 r.precision
             } else {
@@ -96,14 +101,7 @@ pub(super) fn intersect(
             dist = dist + z.square();
         }
         let fx = valid(exp(person.log_factor - p(0.5) * dist))?;
-        for r in &person.rows {
-            let u = &rows[r.design];
-            let z = (r.observed - u.prediction) * r.precision;
-            let der = if person.log_scale {
-                r.precision / u.range
-            } else {
-                r.precision
-            };
+        for (r, u, z, der) in residuals() {
             let corr = if person.log_scale {
                 -r.precision
             } else {

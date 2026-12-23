@@ -2,6 +2,17 @@ use super::*;
 use crate::prelude::{npbb, AssayErrorModel, AssayErrorModels, Data, ErrorPoly, Subject};
 use pharmsol::SubjectBuilderExt;
 #[test]
+fn scale_split_respects_zero_and_honors_relative_width() {
+    let pick = super::super::scale_axis;
+    let mut bounds = vec![(0., 2.), (1., 16.)];
+    assert_eq!(pick(&bounds, [0, 1]), Some((0, 1.)));
+    bounds[0] = (1., 1_f64.next_up());
+    assert_eq!(pick(&bounds, [0, 1]), Some((1, 4.)));
+    bounds[1] = (0., 0.);
+    assert_eq!(pick(&bounds, [0, 1]), None);
+}
+
+#[test]
 fn charge_an_unresolved_scale_root() -> Result<()> {
     let source = r#"
 name = explosive_scale

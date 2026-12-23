@@ -16,7 +16,7 @@ use pharmsol::{AssayErrorModels, Data};
 /// supported models with fixed assay errors, including NPAG and NPOD fits.
 #[cfg_attr(
     feature = "npbb",
-    doc = "Use [Self::certify] to check how much log likelihood a better population could still gain."
+    doc = "Use [Self::pool] to combine completed NPBB fits and [Self::certify] to bound the remaining gain."
 )]
 #[derive(Debug)]
 pub struct NonParametricResult<E: Equation> {

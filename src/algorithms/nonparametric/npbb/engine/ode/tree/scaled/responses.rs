@@ -131,21 +131,7 @@ impl Search<'_> {
         if shape.is_some() && !prefer_scale && (t.depth < 24 || !t.depth.is_multiple_of(5)) {
             return shape;
         }
-        [p, q]
-            .into_iter()
-            .filter_map(|j| {
-                let (l, h) = t.cell[j];
-                let m = if h > 4. * l {
-                    l.sqrt() * h.sqrt()
-                } else {
-                    l.midpoint(h)
-                };
-                let m = if l < m && m < h { m } else { l.midpoint(h) };
-                (l < m && m < h).then_some((j, m, (h - l) / h))
-            })
-            .max_by(|a, b| a.2.total_cmp(&b.2))
-            .map(|(j, m, _)| (j, m))
-            .or(shape)
+        super::scale_axis(&t.cell, [p, q]).or(shape)
     }
 }
 impl Planner for Search<'_> {

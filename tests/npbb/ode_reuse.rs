@@ -1,5 +1,6 @@
 //! The saved support is deliberately suboptimal. An independent law at
 //! an unsearched location gives a rigorous lower bound on the optimum.
+use super::support;
 use faer::Mat;
 use pharmsol::{regions::Interval as I, Censor};
 use pmcore::prelude::*;
@@ -34,10 +35,7 @@ fn subset_reuse_covers_a_better_law_away_from_the_saved_sites() -> Result<()> {
             .add("c", 0.125, 0.5),
     )?;
     let weights = Weights::from_vec(vec![0.25; 4]);
-    let assays = AssayErrorModels::new().add(
-        "cp",
-        AssayErrorModel::additive_fixed(ErrorPoly::new(SD, 0., 0., 0.), 0.),
-    )?;
+    let assays = support::assay(SD)?;
     let norm = (I::point(2.) * I::pi()).ln() * I::point(0.5) + I::point(SD).ln();
     let mut witness = I::ZERO;
     let mut subjects = vec![];
@@ -134,10 +132,7 @@ out(cp) = amount / v
     )?;
     let w = Weights::from_vec(vec![0.25; 4]);
     let sd = 0.03125;
-    let assay = AssayErrorModels::new().add(
-        "cp",
-        AssayErrorModel::additive_fixed(ErrorPoly::new(sd, 0., 0., 0.), 0.),
-    )?;
+    let assay = support::assay(sd)?;
     let norm = (I::point(2.) * I::pi()).ln() * I::point(0.5) + I::point(sd).ln();
     let mut lower = I::ZERO;
     let mut subjects = vec![];
@@ -170,7 +165,6 @@ out(cp) = amount / v
     assert!(c.global_upper.is_some_and(|v| v >= lower.lower()));
     assert_ne!(c.stop, npbb::OdeStop::Certified);
     let d = c.witness().recheck(&m, &theta, &w, cfg)?;
-    assert_eq!(c.global_upper, d.global_upper);
-    assert_eq!(c.work, d.work);
+    support::assert_same_cover(&c, &d);
     Ok(())
 }

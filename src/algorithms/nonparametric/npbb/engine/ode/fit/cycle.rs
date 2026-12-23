@@ -3,7 +3,6 @@ use super::{
     terminal::{Checked, Completed},
     *,
 };
-use std::borrow::Cow;
 
 pub(crate) enum OdeCycle {
     Active(Box<Running>),
@@ -25,15 +24,81 @@ enum Decision {
     Recover,
 }
 
+// Only ratios matter. Rescale by an exact power of two if summing
+// or normalizing the input directly could overflow or lose a component.
+pub(super) fn prepare_mass(w: &Weights, sites: usize) -> Result<Weights> {
+    ensure!(
+        w.len() == sites && w.iter().all(|v| v.is_finite() && v >= 0.),
+        "invalid starting weights"
+    );
+    let total = w.iter().sum::<f64>();
+    ensure!(total > 0., "empty starting law");
+    const LARGE: f64 = f64::from_bits((1023 + 600) << 52);
+    const FACTOR: f64 = f64::from_bits((1023 + 512) << 52);
+    let factor = if total > LARGE {
+        1. / FACTOR
+    } else if total < 1. / LARGE {
+        FACTOR
+    } else {
+        1.
+    };
+    let scaled = Weights::from_vec(w.iter().map(|x| x * factor).collect());
+    let sum = scaled.iter().sum::<f64>();
+    ensure!(
+        sum > 0.
+            && sum.is_finite()
+            && scaled
+                .iter()
+                .zip(w.iter())
+                .all(|(p, q)| p / factor == q && (q == 0. || p / sum > 0.)),
+        "starting weight would underflow during normalization"
+    );
+    Ok(scaled)
+}
+
+// Assemble positive rows separately so a rejected extra location can
+// neither shift subsequent weights nor alter the protected population.
+pub(super) fn initial_sites(
+    empty: &Population,
+    mass: Option<&Weights>,
+    mut evaluate: impl FnMut(&[f64], bool) -> Result<Option<Atom>>,
+) -> Result<(Vec<Atom>, Option<Population>)> {
+    let mut sites = Vec::with_capacity(empty.theta.nspp());
+    let mut active = Vec::new();
+    for (i, r) in empty.theta.matrix().row_iter().enumerate() {
+        let x = r.iter().copied().collect::<Vec<_>>();
+        let weight = mass.map(|w| w[i]);
+        let optional = weight == Some(0.);
+        let Some(site) = evaluate(&x, optional)? else {
+            ensure!(optional, "unresolved initial ODE location");
+            continue;
+        };
+        if weight.is_some_and(|w| w > 0.) {
+            active.push(site.clone());
+        }
+        sites.push(site);
+    }
+    let given = if let Some(w) = mass {
+        let psi = Population::table(&active)?;
+        let positive = Weights::from_vec(w.iter().filter(|&v| v > 0.).collect());
+        Some(empty.assemble(active, psi, positive)?)
+    } else {
+        None
+    };
+    Ok((sites, given))
+}
+
 impl OdeCycle {
     pub(crate) fn begin(
         model: &RegionalModel,
         t: &Theta,
+        supplied: Option<&Weights>,
         cfg: OdeFitOptions,
         approximate: bool,
     ) -> Result<Self> {
         cfg.verification.check()?;
         let bounds = domain(model, t)?;
+        let mass = supplied.map(|w| prepare_mass(w, t.nspp())).transpose()?;
         let responses = if approximate
             && cfg.verification.coordinates == super::super::OdeCoordinates::Responses
         {
@@ -65,29 +130,28 @@ impl OdeCycle {
             rate,
             ..Search::new(model, Span::new(bounds, breaks), cfg, approximate)
         };
-        let mut sites = Vec::with_capacity(t.nspp());
-        for r in t.matrix().row_iter() {
-            let x = r.iter().copied().collect::<Vec<_>>();
-            let site = s
-                .try_site(&x, false, true)?
-                .context("unresolved initial ODE location")?;
-            sites.push(site.atom.clone());
-        }
         let empty = Population::empty(t.clone());
+        let (sites, given) = initial_sites(&empty, mass.as_ref(), |x, _| {
+            Ok(s.try_site(x, false, true)?.map(|pt| pt.atom.clone()))
+        })?;
+        s.work.skipped_initial_offers = t.nspp() - sites.len();
         let mut pop = s.correct(&empty, sites)?;
-        s.trace_move("grid", &pop);
+        // Score the supplied law before admitting any extra site. Numerical
+        // ranking changes the search trajectory only, never this reference.
+        let centered = given.as_ref().unwrap_or(&pop).centered;
         let mut evidence = None;
-        let interval = if approximate {
+        let (theta, weights) = mass.as_ref().map_or((&pop.theta, &pop.weights), |w| (t, w));
+        let interval = if approximate || supplied.is_some() {
             let mut raw = Vec::new();
             let before = s.history.previous.score(
                 model,
-                &pop.theta,
-                &pop.weights,
-                pop.centered.then_some(&mut raw),
+                theta,
+                supplied.unwrap_or(weights),
+                centered.then_some(&mut raw),
                 &mut s.work,
             )?;
-            if pop.centered {
-                evidence = Some(super::WideLaw::from_raw(&pop.theta, &pop.weights, &raw)?);
+            if centered {
+                evidence = Some(super::WideLaw::from_raw(theta, weights, &raw)?);
             }
             before.reference().ll
         } else {
@@ -99,10 +163,19 @@ impl OdeCycle {
             }
             s.score(&pop)?
         };
-        let mut initial = Initial::new(&pop.theta, &pop.weights, pop.q.len(), interval);
+        let mut initial = Initial::new(theta, weights, pop.q.len(), interval);
         initial.evidence = evidence;
         s.history.highest = Some(interval.0);
-        s.patient_starts(&mut pop)?;
+        if let Some(given) = given {
+            if !s.improves(&pop, &given)? {
+                pop = given;
+            }
+        }
+        s.trace_move("grid", &pop);
+        s.work.warm_start = approximate && supplied.is_some() && s.span.widths.len() >= 4;
+        if !s.work.warm_start {
+            s.patient_starts(&mut pop)?;
+        }
         Ok(Self::Active(Box::new(Running {
             search: s.bind(()),
             initial,
@@ -182,18 +255,12 @@ impl OdeCycle {
             },
         }
     }
-    pub(crate) fn result(&self, model: &RegionalModel) -> Result<Cow<'_, Completed>> {
-        match self {
-            Self::Active(run) => Ok(Cow::Owned(run.interrupted(model)?)),
-            Self::Done(done) => Ok(Cow::Borrowed(done.as_ref())),
-        }
-    }
 }
 
 impl Running {
     // Collecting a result between cycles must not start another exchange
     // or a new regional search. The returnable law has already been replayed.
-    fn interrupted(&self, model: &RegionalModel) -> Result<Completed> {
+    pub(crate) fn interrupted(&self, model: &RegionalModel) -> Result<Completed> {
         ensure!(
             model.replay_fingerprint() == self.problem,
             "changed ODE problem during a fit"
@@ -238,6 +305,7 @@ impl Search<'_> {
                 ));
             }
             let hint = self.history.proposal.take();
+            self.chart_starts(pop, &screen);
             if self.propose(pop, hint, true)? {
                 self.remember(screen, initial)?;
                 return Ok(Decision::Continue);
@@ -262,28 +330,42 @@ impl Search<'_> {
             OdeSearchStop::Sites
         } else if pass >= cfg.exchanges {
             OdeSearchStop::Exchanges
-        } else if (approximate && hint.is_none()) || !self.propose(pop, hint, !approximate)? {
+        } else {
+            let lifted = self.chart_starts(pop, &bound);
+            if (lifted || !approximate || hint.is_some())
+                && self.propose(pop, hint, !approximate)?
+            {
+                self.remember(bound, initial)?;
+                return Ok(Decision::Continue);
+            }
             if self.work.new_sites >= cfg.max_new_sites {
                 OdeSearchStop::Sites
             } else {
                 OdeSearchStop::NoMove
             }
-        } else {
-            self.remember(bound, initial)?;
-            return Ok(Decision::Continue);
         };
         if reason == OdeSearchStop::NoMove
-            && cfg.polish_seed.is_some()
-            && self.work.polish_baseline.is_none()
+            && (cfg.adaptive || cfg.polish_seed.is_some())
+            && (self.work.polish_baseline.is_none() || self.history.profile_budget.is_some())
             && approximate
             && self.span.widths.len() >= 4
             && self.model.ode_fixed_calendar()
             && self.cfg.local_steps > 0
         {
-            // The same terminal selection as the ordinary path, exactly
-            // once. Any earlier fallback is kept and stops here.
-            let Some(selected) = self.terminal_candidate(pop, initial, bound)? else {
-                return Ok(Decision::Selected(None, reason));
+            // A tie can retain the current law at an intermediate plateau.
+            // Never continue from a different, rejected working population.
+            let selected = match self.terminal_candidate(pop, initial, bound)? {
+                Some(checked) => checked,
+                None => match &self.history.incumbent {
+                    Some(old)
+                        if self.history.profile_budget.is_some()
+                            && super::law_key(&old.theta, &old.weights)
+                                == super::law_key(&pop.theta, &pop.weights) =>
+                    {
+                        old.clone()
+                    }
+                    _ => return Ok(Decision::Selected(None, reason)),
+                },
             };
             self.protect(&selected);
             if selected.stop == OdeStop::Certified || self.incumbent_meets_target()? {
@@ -291,6 +373,10 @@ impl Search<'_> {
                     Some(Box::new(selected)),
                     OdeSearchStop::TargetReached,
                 ));
+            }
+            if cfg.adaptive && self.profile_starts(pop)? {
+                self.cfg.trust_region = true;
+                return Ok(Decision::Continue);
             }
             if self.transfer_starts(pop)? {
                 return Ok(Decision::Continue);

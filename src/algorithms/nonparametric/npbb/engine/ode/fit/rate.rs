@@ -1,7 +1,7 @@
 //! Shared responses on recognised scalar analytical and stationary models.
 //! Separate directed scalar columns from the numerical proposal metric.
 //! Replay returned laws through the independent analytical or ODE enclosure.
-use super::{DerivativeTable, Derivatives, Search, I};
+use super::{DerivativeTable, Derivatives, Search, Span, I};
 use pharmsol::regions::{rounding_supported, Responses};
 
 fn logs(r: &Responses, x: &[f64]) -> Option<Vec<I>> {
@@ -130,5 +130,76 @@ impl Search<'_> {
             hessians,
             attempts: 0,
         })
+    }
+}
+
+// Project two response coordinates back to physical parameters by a
+// damped minimum-norm Jacobian step. A rectangle need not be attainable.
+// Only the ordinary offer, pricing and reweighting can accept a location.
+fn lift(
+    r: &Responses,
+    span: &Span,
+    x: &[f64],
+    ids: [usize; 2],
+    target: [f64; 2],
+) -> Option<Vec<f64>> {
+    let mut jac = r.trial_jacobian(x)?;
+    let mut residual = target;
+    for (&id, t) in ids.iter().zip(&mut residual) {
+        let (y, row) = jac.get_mut(id)?;
+        if !r.log_scale() {
+            if *y <= 0. {
+                return None;
+            }
+            for v in row.iter_mut() {
+                *v /= *y;
+            }
+            *y = y.ln();
+        }
+        *t -= *y;
+        for (v, width) in row.iter_mut().zip(&span.widths) {
+            *v *= width;
+        }
+    }
+    let [a, b] = ids.map(|i| &jac[i].1);
+    let dot = |u: &[f64], v: &[f64]| u.iter().zip(v).map(|(x, y)| x * y).sum::<f64>();
+    let (aa, ab, bb) = (dot(a, a) + 1e-10, dot(a, b), dot(b, b) + 1e-10);
+    let det = aa * bb - ab * ab;
+    if !(det.is_finite() && det > 0.) {
+        return None;
+    }
+    let [s, t] = residual;
+    let (u, v) = ((bb * s - ab * t) / det, (aa * t - ab * s) / det);
+    let delta = a
+        .iter()
+        .zip(b)
+        .map(|(i, j)| i * u + j * v)
+        .collect::<Vec<_>>();
+    delta
+        .iter()
+        .all(|v| v.is_finite())
+        .then(|| span.moved(x, &delta, 1.))
+}
+
+impl Search<'_> {
+    pub(super) fn chart_starts(&mut self, p: &super::Population, bound: &super::OdeBound) -> bool {
+        if bound.targets.is_empty() || self.work.new_sites >= self.cfg.max_new_sites {
+            return false;
+        }
+        let Some(r) = self.model.responses() else {
+            return false;
+        };
+        let before = self.work.new_sites;
+        for (j, &(ids, y)) in bound.targets.iter().enumerate() {
+            if self.work.new_sites >= self.cfg.max_new_sites {
+                break;
+            }
+            let x = &p.atoms[j % p.atoms.len()].point;
+            self.work.rate_metrics += 1;
+            if let Some(trial) = lift(&r, &self.span, x, ids, y) {
+                self.offer(&trial);
+            }
+        }
+        self.work.new_sites > before
     }
 }

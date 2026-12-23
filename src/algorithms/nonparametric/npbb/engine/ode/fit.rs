@@ -16,6 +16,7 @@ mod newton;
 mod patients;
 mod planes;
 mod profile;
+mod profile_search;
 mod rate;
 mod responses;
 mod ridge;
@@ -26,6 +27,7 @@ use table::DerivativeTable;
 mod terminal;
 mod tilt;
 mod transfer;
+mod trust;
 use super::super::{
     kernel::{log_sum, LogMarginal},
     CurrentFit,
@@ -36,6 +38,7 @@ use super::{
 use anyhow::{ensure, Context, Result};
 use pharmsol::regions::Interval as I;
 use std::collections::BTreeMap;
+pub(crate) use terminal::Completed;
 pub use terminal::OdeSearchStop;
 
 #[derive(Clone, Copy, Debug)]
@@ -47,6 +50,7 @@ pub(crate) struct OdeFitOptions {
     pub exchanges: usize,
     /// Iterations in each local position or pricing solve.
     pub local_steps: usize,
+    pub trust_region: bool,
     /// Distinct trial locations beyond the supplied starting grid.
     pub max_new_sites: usize,
     /// Optional final price searches from distinct patient contribution
@@ -56,6 +60,7 @@ pub(crate) struct OdeFitOptions {
     /// Only on the final law, after the last exchange. A refit must
     /// retain the original value up to 1e-8 *total* LL, outward.
     pub prune_at_end: bool,
+    pub adaptive: bool,
     pub polish_seed: Option<u32>,
 }
 impl Default for OdeFitOptions {
@@ -65,22 +70,27 @@ impl Default for OdeFitOptions {
             verification: Default::default(),
             exchanges: 12,
             local_steps: 10,
+            trust_region: false,
             max_new_sites: 256,
             contribution_starts: 0,
             prune_at_end: true,
+            adaptive: false,
             polish_seed: None,
         }
     }
 }
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct OdeFitWork {
-    /// An update failed the terminal safeguard and the
-    /// already feasible starting law was returned after a fresh check.
+    /// Returned the starting law or its checked support reduction.
     pub retained_initial: bool,
     /// An earlier replayed exchange was preferred to a later trial.
     pub retained_verified: bool,
     /// Distinct initial sites attempted, including unresolved offers.
     pub initial_sites: usize,
+    /// Zero-mass prior rows skipped because their scores were unresolved.
+    pub skipped_initial_offers: usize,
+    /// A weighted restart skipped patient and block starts in four or more dimensions.
+    pub warm_start: bool,
     /// Search locations charged after initialization. For native equations
     /// this includes finite-difference perturbations, even for one patient.
     /// A location can require many patient simulations.
@@ -108,6 +118,10 @@ pub struct OdeFitWork {
     /// simplification and the verifier's optional separate dual.
     pub weight_solves: usize,
     pub relocations: usize,
+    /// Extra weight solves on partial trust-region moves.
+    pub subset_trials: usize,
+    /// Partial moves accepted in preference to the full trial.
+    pub subset_steps: usize,
     pub exchanges: usize,
     /// Whole-law verification attempts, including unresolved ones and
     /// repeated checks of a fallback. Excludes initial point scoring.
@@ -152,9 +166,9 @@ pub struct OdeFitWork {
     /// SHA-256 of the occupied rows protected before the optional restarts.
     /// Each row is its natural parameters and weight as little-endian f64.
     pub polish_baseline: Option<[u8; 32]>,
-    /// Additional restart rounds, at most two per fit.
+    /// Adaptive and seeded restart rounds. Only the first two may be seeded.
     pub restart_batches: usize,
-    /// Patient requests across restart rounds, counting repeated donors.
+    /// Patient memberships across restart rounds, counting repeated patients.
     pub restart_patients: usize,
     /// Single-patient calls during the restarts, included in patient_calls.
     pub restart_calls: usize,
@@ -263,7 +277,8 @@ impl OdeFit {
     pub fn weights(&self) -> &Weights {
         &self.weights
     }
-    /// Directed likelihood of the corrected initial grid.
+    /// Directed likelihood of the supplied weighted population, or the
+    /// corrected initial grid when no starting masses were given.
     pub fn initial_interval(&self) -> (f64, f64) {
         self.initial_interval
     }
@@ -328,6 +343,18 @@ impl Span {
             breaks,
         }
     }
+    fn near(&self, x: &[f64], y: &[f64], radius: f64) -> bool {
+        x.iter()
+            .zip(y)
+            .zip(&self.widths)
+            .all(|((&s, &t), &w)| (s - t).abs() < radius * w)
+    }
+    fn within(&self, x: &[f64], y: &[f64], radius: f64) -> bool {
+        x.iter()
+            .zip(y)
+            .zip(&self.widths)
+            .all(|((&s, &t), &w)| (s - t).abs() <= radius * w)
+    }
     fn unit(&self, x: &[f64]) -> Vec<f64> {
         x.iter()
             .zip(&self.bounds)
@@ -356,6 +383,18 @@ impl Span {
             .collect()
     }
 }
+// Starts in unit-box coordinates, including logarithmic charts.
+fn distinct(starts: &mut Vec<Vec<f64>>, u: Vec<f64>, radius: f64) -> bool {
+    if starts
+        .iter()
+        .any(|a| a.iter().zip(&u).all(|(s, t)| (s - t).abs() < radius))
+    {
+        return false;
+    }
+    starts.push(u);
+    true
+}
+
 type Key = Vec<u64>;
 fn key<'a>(x: impl IntoIterator<Item = &'a f64>) -> Key {
     x.into_iter()
@@ -470,15 +509,14 @@ impl<M> Core<M> {
             history: self.history,
         }
     }
-
-    fn get(&self, x: &[f64]) -> Option<&Point> {
-        self.cache.get(&key(x))?.as_ref()
-    }
 }
 
 // The population calculations do not require a validated ODE extension.
 // Only the regional backend can create point or domain proofs.
 trait Trial {
+    fn cache_key(x: &[f64]) -> Key {
+        key(x)
+    }
     fn offer(&mut self, x: &[f64]) -> Option<&Atom>;
     fn ensure_ad(&mut self, x: &[f64], q: &[LogMarginal]) -> bool;
     fn improves(&self, next: &Population, previous: &Population) -> Result<bool>;
@@ -509,63 +547,48 @@ impl Trial for Search<'_> {
         Search::output_profiles(self, pop)
     }
     fn special_starts(&mut self, pop: &mut Population) -> Result<bool> {
-        if self.work.block_rounds < 2 && self.block_starts(pop)? {
-            return Ok(true);
-        }
-        if self.tilt_starts(pop)? {
-            return Ok(true);
-        }
-        if self.continuation(pop)? {
-            return Ok(true);
-        }
-        if self.ridge_starts(pop)? {
-            return Ok(true);
-        }
-        // Give the response search an opportunity before ordinary
-        // small price exchanges can consume all the remaining passes.
-        if self.response_starts(pop)? {
-            return Ok(true);
-        }
-
-        Ok(false)
+        // Try response shapes before ordinary exchanges consume the budget.
+        Ok(
+            (!self.work.warm_start && self.work.block_rounds < 2 && self.block_starts(pop)?)
+                || self.tilt_starts(pop)?
+                || self.continuation(pop)?
+                || self.ridge_starts(pop)?
+                || self.response_starts(pop)?,
+        )
     }
 }
 impl<M> Core<M>
 where
     Self: Trial,
 {
+    fn get(&self, x: &[f64]) -> Option<&Point> {
+        self.cache.get(&Self::cache_key(x))?.as_ref()
+    }
+
     fn exchange_pass(&mut self, pop: &mut Population, pass: usize) -> Result<bool> {
         let cfg = self.cfg;
         let approximate = self.approximate;
         self.refine(pop)?;
         let more = pass < cfg.exchanges && self.work.new_sites < cfg.max_new_sites;
-        if more && approximate && self.special_starts(pop)? {
+        if !more {
+            return Ok(false);
+        }
+        if approximate && self.special_starts(pop)? {
             return Ok(true);
         }
-        // A promising cached column needs no new global solve. The
-        // separate proof always uses the final, replayed population.
-        if more
-            && self
-                .cache
-                .values()
-                .flatten()
-                .any(|pt| pt.atom.price(&pop.q) > 1e-7)
+        // A promising cached column needs no new global solve.
+        if self
+            .cache
+            .values()
+            .flatten()
+            .any(|pt| pt.atom.price(&pop.q) > 1e-7)
             && self.propose(pop, None, false)?
         {
             return Ok(true);
         }
-        if more && approximate && self.propose(pop, None, true)? {
-            return Ok(true);
-        }
-        if more
-            && approximate
-            && self.work.polish_baseline.is_some()
-            && self.transfer_starts(pop)?
-        {
-            return Ok(true);
-        }
-
-        Ok(false)
+        Ok(approximate
+            && (self.propose(pop, None, true)?
+                || (self.work.polish_baseline.is_some() && self.transfer_starts(pop)?)))
     }
 }
 
@@ -736,16 +759,7 @@ impl Search<'_> {
                     }
                 }
             };
-            let mut error = Vec::with_capacity(logs.len());
-            let ll = logs
-                .into_iter()
-                .map(|r| {
-                    let m = r.midpoint();
-                    error.push((r - I::point(m)).magnitude());
-                    m
-                })
-                .collect();
-            (ll, error)
+            verify::split_logs(&logs)
         };
         let site = self.cache.entry(k).or_insert(Some(Point {
             atom: Atom {
@@ -869,10 +883,8 @@ where
             }
             let mut sites = p.atoms.clone();
             sites[i] = col.clone();
-            if let Ok(trial) = self.correct(p, sites) {
-                if self.improves(&trial, best.as_ref().unwrap_or(p))? {
-                    best = Some(trial);
-                }
+            if let Some(trial) = self.better_move(p, sites, best.as_ref().unwrap_or(p))? {
+                best = Some(trial);
             }
         }
         if let Some(t) = best {
@@ -883,9 +895,41 @@ where
         }
         Ok(false)
     }
-    fn refine(&mut self, p: &mut Population) -> Result<()> {
+    // Failed optional relocation trials leave the feasible population intact.
+    fn better_move(
+        &mut self,
+        p: &Population,
+        sites: Vec<Atom>,
+        best: &Population,
+    ) -> Result<Option<Population>> {
+        let Ok(next) = self.correct(p, sites) else {
+            return Ok(None);
+        };
+        Ok(self.improves(&next, best)?.then_some(next))
+    }
+
+    fn line_search(&mut self, p: &Population, direction: &[f64]) -> Result<Option<Population>> {
         let d = self.span.widths.len();
-        for _ in 0..self.cfg.local_steps {
+        for k in 0..10 {
+            let mut trial = Vec::with_capacity(p.atoms.len());
+            for (site, delta) in p.atoms.iter().zip(direction.chunks_exact(d)) {
+                let x = self.span.moved(&site.point, delta, 0.5_f64.powi(k));
+                let Some(col) = self.offer(&x) else { break };
+                trial.push(col.clone());
+            }
+            if trial.len() == p.atoms.len() {
+                if let Some(next) = self.better_move(p, trial, p)? {
+                    return Ok(Some(next));
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    fn refine(&mut self, p: &mut Population) -> Result<()> {
+        let mut radius = 0.5;
+        let trust = self.cfg.trust_region;
+        for pass in 0..self.cfg.local_steps {
             if self.work.new_sites >= self.cfg.max_new_sites {
                 break;
             }
@@ -898,7 +942,9 @@ where
                 .map(|a| self.get(&a.point))
                 .collect::<Option<Vec<_>>>()
                 .context("missing active site")?;
-            let Some(mut direction) = newton::relocate(&self.span, &points, p) else {
+            // Every fourth trust pass tries the ordinary Newton direction.
+            let bound = (trust && pass % 4 != 3).then_some(radius);
+            let Some(mut direction) = newton::relocate(&self.span, &points, p, bound) else {
                 if self.event_faces(p)? {
                     continue;
                 }
@@ -910,39 +956,51 @@ where
                 p,
                 self.cfg.max_new_sites - self.work.new_sites,
             );
-            let mut moved = false;
-            for k in 0..10 {
-                let mut trial = Vec::with_capacity(p.atoms.len());
-                for (site, delta) in p.atoms.iter().zip(direction.chunks_exact(d)) {
-                    let x = self.span.moved(&site.point, delta, 0.5_f64.powi(k));
-                    let Some(col) = self.offer(&x) else {
-                        break;
-                    };
-                    trial.push(col.clone());
-                }
-                if trial.len() != p.atoms.len() {
-                    continue;
-                }
-                let Ok(next) = self.correct(p, trial) else {
-                    continue;
-                };
-                if self.improves(&next, p)? {
-                    self.work.relocations += 1;
-                    *p = next;
-                    self.trace_move("relocation", p);
-                    moved = true;
-                    break;
-                }
-            }
-            if !moved && !self.event_faces(p)? {
+            let next = if trust {
+                self.trust_step(p, &direction, &mut radius)?
+            } else {
+                self.line_search(p, &direction)?
+            };
+            if let Some(next) = next {
+                self.work.relocations += 1;
+                *p = next;
+                self.trace_move(if trust { "trust" } else { "relocation" }, p);
+            } else if !self.event_faces(p)? {
                 break;
             }
         }
         Ok(())
     }
-    fn maximize_price(&mut self, x: Vec<f64>, q: &[LogMarginal], face: &[usize]) -> Option<Atom> {
-        self.maximize_price_to(x, q, face, self.cfg.max_new_sites)
+    fn try_exchanges(
+        &mut self,
+        pop: &mut Population,
+        starts: impl IntoIterator<Item = (Vec<f64>, Vec<usize>)>,
+        threshold: f64,
+    ) -> Result<bool> {
+        let limit = self.cfg.max_new_sites;
+        for (x, face) in starts {
+            if let Some(a) = self.maximize_price_to(x, &pop.q, &face, limit) {
+                if a.price(&pop.q) > threshold && self.accept_site(pop, a)? {
+                    self.work.exchanges += 1;
+                    return Ok(true);
+                }
+            }
+            if self.work.new_sites >= limit {
+                break;
+            }
+        }
+        Ok(false)
     }
+
+    // Re-distribute unused evaluations when an earlier start exits early.
+    // Ridge and tilt may still search cached columns at an exhausted limit.
+    fn share_limit(&self, end: usize, left: &mut usize) -> usize {
+        let used = self.work.new_sites;
+        let limit = used + (end - used).div_ceil(*left);
+        *left -= 1;
+        limit
+    }
+
     // These batches polish unconstrained starts against the same population.
     // Preserve insertion order and screen duplicates only after polishing.
     fn append_priced_site(
@@ -953,7 +1011,7 @@ where
         sites: &mut Vec<Atom>,
     ) {
         if let Some(site) = self.maximize_price_to(x, q, &[], limit) {
-            if site.price(q) > 1e-10 && !sites.iter().any(|a| a.point == site.point) {
+            if site.price(q) > 1e-10 && !sites.iter().any(|a| a.compare(&site).is_eq()) {
                 sites.push(site);
             }
         }
@@ -1126,23 +1184,24 @@ where
         hint: Option<Vec<f64>>,
         thorough: bool,
     ) -> Result<bool> {
-        let mut candidates = hint.into_iter().collect::<Vec<_>>();
-        let mid = self
+        if let Some(x) = hint {
+            self.offer(&x);
+        }
+        let mut mid = self
             .span
             .bounds
             .iter()
             .map(|&(l, h)| l.midpoint(h))
             .collect::<Vec<_>>();
-        candidates.push(mid.clone());
-        for (i, &(l, h)) in self.span.bounds.iter().enumerate() {
+        self.offer(&mid);
+        for i in 0..mid.len() {
+            let center = mid[i];
+            let (l, h) = self.span.bounds[i];
             for y in [l, h] {
-                let mut x = mid.clone();
-                x[i] = y;
-                candidates.push(x);
+                mid[i] = y;
+                self.offer(&mid);
             }
-        }
-        for x in candidates {
-            self.offer(&x);
+            mid[i] = center;
         }
         if thorough {
             // A user-supplied initial grid may exceed the sampler's
@@ -1155,77 +1214,58 @@ where
             }
             self.extra_starts(p);
         }
-        let mut ranked = self
+        let scores = self
             .cache
             .values()
             .flatten()
             .map(|c| &c.atom)
-            .filter(|a| !p.atoms.iter().any(|b| b.point == a.point))
-            .map(|a| (a.price(&p.q), a.point.clone()))
+            .filter(|a| !p.atoms.iter().any(|b| b.compare(a).is_eq()))
+            .map(|a| (a.price(&p.q), &a.point));
+        if !thorough {
+            // First in descending price order, including ties, without a full sort.
+            let first = scores
+                .min_by(|a, b| b.0.total_cmp(&a.0))
+                .map(|(_, x)| (x.clone(), Vec::new()));
+            return self.try_exchanges(p, first, 0.);
+        }
+        let mut ranked = scores
+            .map(|(price, x)| (price, x.clone()))
             .collect::<Vec<_>>();
         ranked.sort_by(|a, b| b.0.total_cmp(&a.0));
         let mut used: Vec<Vec<f64>> = vec![];
         let d = self.span.widths.len();
         let mut starts = Vec::new();
         for (_, x) in &ranked {
-            let at = self.span.unit(x);
-            if used
-                .iter()
-                .any(|u| u.iter().zip(&at).all(|(a, b)| (a - b).abs() < 0.08))
-            {
+            if !distinct(&mut used, self.span.unit(x), 0.08) {
                 continue;
             }
-            used.push(at);
             starts.push((x.clone(), Vec::new()));
-            if !thorough || used.len() >= (2 * d + 2).min(16) {
+            if used.len() >= (2 * d + 2).min(16) {
                 break;
             }
         }
-        if thorough {
-            let mut faces = Vec::<(usize, f64)>::new();
-            for (_, x) in &ranked {
-                if faces.len() >= (2 * d + self.span.breaks.len()).min(36) {
+        let mut faces = Vec::<(usize, f64)>::new();
+        for (_, x) in &ranked {
+            if faces.len() >= (2 * d + self.span.breaks.len()).min(36) {
+                break;
+            }
+            if p.atoms.iter().any(|a| self.span.near(&a.point, x, 0.02)) {
+                continue;
+            }
+            for (j, &c) in x.iter().enumerate() {
+                let (l, h) = self.span.bounds[j];
+                if (c == l || c == h || self.span.breaks.contains(&(j, c)))
+                    && !faces.contains(&(j, c))
+                {
+                    starts.push((x.clone(), vec![j]));
+                    faces.push((j, c));
                     break;
                 }
-                if p.atoms.iter().any(|a| {
-                    a.point
-                        .iter()
-                        .zip(x)
-                        .zip(&self.span.widths)
-                        .all(|((&s, &v), &w)| (s - v).abs() < 0.02 * w)
-                }) {
-                    continue;
-                }
-                for (j, &c) in x.iter().enumerate() {
-                    let (l, h) = self.span.bounds[j];
-                    if (c == l || c == h || self.span.breaks.contains(&(j, c)))
-                        && !faces.contains(&(j, c))
-                    {
-                        starts.push((x.clone(), vec![j]));
-                        faces.push((j, c));
-                        break;
-                    }
-                }
             }
         }
-        for (x, face) in starts {
-            if let Some(a) = self.maximize_price(x, &p.q, &face) {
-                if a.price(&p.q) > 0. && self.accept_site(p, a)? {
-                    self.work.exchanges += 1;
-                    return Ok(true);
-                }
-            }
-            if self.work.new_sites >= self.cfg.max_new_sites {
-                break;
-            }
-        }
-        if thorough {
-            if self.boundary(p)? {
-                return Ok(true);
-            }
-            return self.contributions(p, &ranked);
-        }
-        Ok(false)
+        Ok(self.try_exchanges(p, starts, 0.)?
+            || self.boundary(p)?
+            || self.contributions(p, &ranked)?)
     }
 }
 
@@ -1313,7 +1353,7 @@ mod tests {
             if k == 2 {
                 points[1] = &missing;
             }
-            let step = newton::relocate(&span, &points, &pop).unwrap();
+            let step = newton::relocate(&span, &points, &pop, None).unwrap();
             // The second partial gradient is zero, but its coupled step
             // is half the first one. A diagonal approximation misses it.
             assert!(step[0] > 0. && (step[1] - 0.5 * step[0]).abs() < 1e-12);
@@ -1334,8 +1374,7 @@ mod tests {
         assert_eq!(step, [0., 0., 0.1, 0., 0., 0.]);
     }
 
-    #[test]
-    fn terminal_batch_recovers_an_orphaned_trial_only_after_replay() -> Result<()> {
+    fn cached_model() -> Result<RegionalModel> {
         let source = r#"
 name = cached
 kind = ode
@@ -1353,7 +1392,41 @@ out(cp) = amount
             "cp",
             AssayErrorModel::additive_fixed(ErrorPoly::new(0.25, 0., 0., 0.), 0.),
         )?;
-        let model = RegionalModel::new(source, &data, &errors, Default::default())?;
+        Ok(RegionalModel::new(
+            source,
+            &data,
+            &errors,
+            Default::default(),
+        )?)
+    }
+
+    #[test]
+    fn short_search_retains_first_price_tie_and_handles_empty_cache() -> Result<()> {
+        let model = cached_model()?;
+        let cfg = OdeFitOptions {
+            max_new_sites: 0,
+            local_steps: 0,
+            ..Default::default()
+        };
+        let mut s = unit_search(&model, 2, cfg);
+        assert!(s.ensure_site(&[0.25; 2], false, true));
+        let mut current =
+            Population::empty(grid()).correct(vec![s.get(&[0.25; 2]).unwrap().atom.clone()])?;
+        assert!(!s.propose(&mut current, None, false)?);
+        // The only observation is at t = 0. v has no effect on price.
+        for v in [0.75, 0.25, 0.5] {
+            assert!(s.ensure_site(&[0.75, v], false, true));
+        }
+        assert!(s.propose(&mut current, None, false)?);
+        assert!(current.atoms.iter().any(|a| a.point == [0.75, 0.25]));
+        assert_eq!(s.work.exchanges, 1);
+        assert_eq!(s.work.new_sites, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn terminal_batch_recovers_an_orphaned_trial_only_after_replay() -> Result<()> {
+        let model = cached_model()?;
         let verification = OdeOptions::replay_only();
         let cfg = OdeFitOptions {
             max_new_sites: 1,

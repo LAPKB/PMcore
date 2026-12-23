@@ -266,6 +266,8 @@ impl std::ops::Deref for Completed {
 
 #[derive(Default, Clone)]
 pub(super) struct History {
+    // All profile rounds share the allowance set at the first plateau.
+    pub(super) profile_budget: Option<usize>,
     pub(super) previous: LastReplay,
     pub(super) incumbent: Option<Checked>,
     best: Option<OdeBound>,
@@ -440,11 +442,13 @@ impl Search<'_> {
         self.work.screens += fresh.work.screens;
         self.work.boxes += fresh.work.boxes;
         self.history.record(&fresh)?;
-        if let Some(b) = prior {
+        if let Some(mut b) = prior {
             if fresh
                 .global_upper
                 .is_none_or(|u| b.global_upper.is_some_and(|v| v < u))
             {
+                // A proof can outlive its pricing law. Chart starts belong to this pass.
+                b.targets = fresh.targets;
                 self.work.inherited_bounds += 1;
                 return Checked::new(t, w, &batch, b, &mut raw, self);
             }
@@ -524,6 +528,10 @@ impl Search<'_> {
     // population. Preserve a matching incumbent for collection or abort.
     pub(super) fn protect(&mut self, current: &Checked) {
         use sha2::{Digest, Sha256};
+        self.history.incumbent = Some(current.clone());
+        if self.work.polish_baseline.is_some() {
+            return; // Keep the first law's fingerprint for the whole fit.
+        }
         let mut h = Sha256::new();
         for (row, w) in current
             .theta
@@ -537,7 +545,6 @@ impl Search<'_> {
             h.update(w.to_le_bytes());
         }
         self.work.polish_baseline = Some(h.finalize().into());
-        self.history.incumbent = Some(current.clone());
     }
 
     // Both laws can use the best current cover, including one discovered
@@ -1548,6 +1555,23 @@ mod tests {
         b.pop();
         assert!(same_support_loss(&a, &b, 1).is_none());
     }
+    #[test]
+    fn inherited_upper_does_not_inherit_chart_starts() -> Result<()> {
+        let m = fixture("u", 0.5)?;
+        let w = Weights::uniform(1);
+        let mut s = search(&m);
+        let old = s.check_law(&site(0.5)?, &w, s.cfg.verification)?;
+        let saved = s.history.best.as_mut().unwrap();
+        saved.targets.push(([0, 1], [1., 2.]));
+        // A replay without branching generates no fresh search targets.
+        let new = s.check_law(&site(0.)?, &w, OdeOptions::replay_only())?;
+        assert_eq!(s.work.inherited_bounds, 1);
+        assert_eq!(new.global_upper, old.global_upper);
+        assert_ne!(new.stop, OdeStop::Certified);
+        assert!(new.targets.is_empty());
+        Ok(())
+    }
+
     #[test]
     fn earlier_proof_retains_its_own_witness_and_replays_the_new_law() -> Result<()> {
         let m = fixture("u", 0.5)?;

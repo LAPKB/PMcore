@@ -206,7 +206,16 @@ impl Chart {
         } = layout;
         let sep = step[1].lower().min(span.lower());
         let hull = domain[0].hull(domain[1]).hull(domain[2]);
-        let table = Tables::build(r, hull, reverse)?;
+        let mut table = Tables::build(r, hull, reverse)?;
+        // A slow component may keep the response positive even when a
+        // single fast exponential has no positive binary64 lower bound.
+        table.raw_range = (0..r.designs())
+            .map(|i| {
+                let at = |k: I| Some(r.basis(i, if reverse { -k } else { k })?.value);
+                let earlier = alpha * at(domain[0])? + (I::ONE - alpha) * at(domain[1])?;
+                valid(scale * ((I::ONE - beta) * earlier + beta * at(domain[2])?))
+            })
+            .collect::<Option<_>>()?;
         // Integrate -(log L/E)' >= eta between either grouped rate
         // and the last rate. This common lower bound also holds after
         // averaging the two values of E/L with the unknown share p.

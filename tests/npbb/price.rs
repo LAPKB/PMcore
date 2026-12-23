@@ -1,6 +1,7 @@
 //! An upper for the continuous price must cover *every* feasible point,
 //! even when the imported finite dual and branch guides are deliberately
 //! poor. These controls have closed-form solutions independent of AD.
+use super::support;
 use faer::Mat;
 use pharmsol::{regions::Interval as I, Censor};
 use pmcore::prelude::*;
@@ -39,10 +40,7 @@ fn subjects(y: [f64; 3], censor: bool) -> Data {
 }
 
 fn model(source: &str, data: Data) -> Result<npbb::RegionalModel> {
-    let err = AssayErrorModels::new().add(
-        "cp",
-        AssayErrorModel::additive_fixed(ErrorPoly::new(SD, 0., 0., 0.), 0.),
-    )?;
+    let err = support::assay(SD)?;
     Ok(npbb::RegionalModel::new(
         source,
         &data,
@@ -265,11 +263,10 @@ out(cp) = left + c + d * e
         assert!(a.work.failed_patches > 0 && a.work.unbounded > 0);
         assert!(a.global_upper.is_none() && a.gap_upper.is_none());
         assert_ne!(a.stop, npbb::OdeStop::Certified);
-        assert_eq!(a.work, b.work);
+        support::assert_same_cover(&a, &b);
         assert_eq!(a.first_failure, b.first_failure);
         assert_eq!(a.stop, b.stop);
         assert_eq!(a.price_upper, b.price_upper);
-        assert_eq!(a.global_upper, b.global_upper);
         assert_eq!(a.proposal, b.proposal);
         if n == 4097 {
             assert_eq!(a.work.patches, 257);

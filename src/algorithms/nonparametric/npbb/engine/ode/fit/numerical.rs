@@ -14,6 +14,7 @@ struct Native<'a, E> {
 pub(crate) struct Numerical {
     core: Core<()>,
     pop: Population,
+    initial: Option<Population>,
     stop: Option<StopReason>,
 }
 impl Numerical {
@@ -27,6 +28,7 @@ impl Numerical {
         Ok(Self {
             core: Core::new((), Span::new(bounds, Vec::new()), cfg, true),
             pop: Population::empty(t.clone()),
+            initial: None,
             stop: None,
         })
     }
@@ -45,6 +47,7 @@ impl Numerical {
         data: &Data,
         errors: &AssayErrorModels,
         prior: &Theta,
+        supplied: Option<&Weights>,
         pass: usize,
     ) -> Result<Self> {
         ensure!(self.stop.is_none(), "numerical search has stopped");
@@ -55,19 +58,20 @@ impl Numerical {
             limited: false,
         });
         if pass == 0 {
-            let sites = prior
-                .matrix()
-                .row_iter()
-                .map(|r| {
-                    let point = r.iter().copied().collect::<Vec<_>>();
-                    Ok(s.column(&point, true)?
-                        .context("missing initial numerical site")?
-                        .clone())
-                })
-                .collect::<Result<Vec<_>>>()?;
-            self.pop = s.correct(&self.pop, sites)?;
+            let mass = supplied
+                .map(|w| cycle::prepare_mass(w, prior.nspp()))
+                .transpose()?;
+            let (sites, given) = cycle::initial_sites(&self.pop, mass.as_ref(), |x, optional| {
+                Ok(s.column(x, true, !optional)?.cloned())
+            })?;
+            s.work.skipped_initial_offers = prior.nspp() - sites.len();
+            self.pop = s.correct(given.as_ref().unwrap_or(&self.pop), sites)?;
+            self.initial = given;
             s.trace_move("grid", &self.pop);
-            s.numerical_starts(&mut self.pop)?;
+            s.work.warm_start = supplied.is_some() && s.span.widths.len() >= 4;
+            if !s.work.warm_start {
+                s.numerical_starts(&mut self.pop)?;
+            }
         }
         let changed = s.exchange_pass(&mut self.pop, pass)?;
         if !changed {
@@ -90,6 +94,30 @@ impl Numerical {
         if let Some(smaller) = self.pop.compressed()? {
             self.pop = smaller;
             s.trace_move("compression", &self.pop);
+        }
+        // A controller can collect any cycle. Both alternatives must meet
+        // the original floor after QR, even when rounded totals tie.
+        if let Some(initial) = &self.initial {
+            let retained = self.pop.retains(initial);
+            if !retained || initial.better_by(&self.pop, 0.) {
+                let fallback = match initial.compressed() {
+                    Ok(None) => self.initial.take(),
+                    Ok(Some(reduced)) => Some(reduced),
+                    Err(_) if retained => None,
+                    Err(e) => return Err(e),
+                };
+                if let Some(better) = fallback.filter(|p| p.better_by(&self.pop, 0.)) {
+                    self.pop = better;
+                    s.work.retained_initial = true;
+                    self.stop.get_or_insert(StopReason::NoImprovement);
+                    s.trace_move("retained", &self.pop);
+                } else {
+                    ensure!(
+                        retained,
+                        "no numerical reduction retained the starting score"
+                    );
+                }
+            }
         }
         ensure!(
             (-2. * self.pop.ll).is_finite(),
@@ -147,8 +175,8 @@ impl<E: Equation> Native<'_, E> {
     }
 }
 impl<E: Equation> Core<Native<'_, E>> {
-    fn column(&mut self, x: &[f64], initial: bool) -> Result<Option<&Atom>> {
-        let id = key(x);
+    fn column(&mut self, x: &[f64], initial: bool, required: bool) -> Result<Option<&Atom>> {
+        let id = Self::cache_key(x);
         if !self.cache.contains_key(&id) {
             if initial {
                 self.work.initial_sites += 1;
@@ -168,7 +196,7 @@ impl<E: Equation> Core<Native<'_, E>> {
                     error: Vec::new(),
                     ad_tried: false,
                 }),
-                Err(e) if initial => return Err(e),
+                Err(e) if required => return Err(e),
                 Err(_) => {
                     self.work.failed_calls += 1;
                     None
@@ -316,7 +344,7 @@ impl<E: Equation> Core<Native<'_, E>> {
         }
         let d = x.len();
         let updates = self.finite(x, &rows)?;
-        let pt = self.cache.get_mut(&key(x))?.as_mut()?;
+        let pt = self.cache.get_mut(&Self::cache_key(x))?.as_mut()?;
         if subset {
             let table = pt
                 .ad
@@ -332,8 +360,13 @@ impl<E: Equation> Core<Native<'_, E>> {
     }
 }
 impl<E: Equation> Trial for Core<Native<'_, E>> {
+    // Opaque callbacks can inspect the sign bit of zero.
+    fn cache_key(x: &[f64]) -> Key {
+        x.iter().map(|z| z.to_bits()).collect()
+    }
+
     fn offer(&mut self, x: &[f64]) -> Option<&Atom> {
-        self.column(x, false).ok().flatten()
+        self.column(x, false, false).ok().flatten()
     }
     fn ensure_ad(&mut self, x: &[f64], q: &[LogMarginal]) -> bool {
         self.slope(x, q).is_some()

@@ -1,19 +1,13 @@
 //! Independent tests of the full dual cover, including the F=1
 //! degeneracy, censoring fallback and schedule-independent batching.
+use super::support;
 use faer::Mat;
 use pmcore::prelude::*;
 use rayon::ThreadPoolBuilder;
 use std::f64::consts::TAU;
 
 fn errors(sd: f64) -> Result<AssayErrorModels> {
-    let mut e = AssayErrorModels::new();
-    for label in ["first", "second"] {
-        e = e.add(
-            label,
-            AssayErrorModel::additive_fixed(ErrorPoly::new(sd, 0., 0., 0.), 0.),
-        )?;
-    }
-    Ok(e)
+    support::fixed(&["first", "second"], sd)
 }
 fn options(boxes: usize) -> npbb::OdeOptions {
     npbb::OdeOptions {
@@ -68,8 +62,7 @@ out(second) = x/(v*r)
         },
     )?;
     assert_eq!(automatic.work.cover, npbb::OdeCover::TwoScales);
-    assert_eq!(automatic.work, result.work);
-    assert_eq!(automatic.global_upper, result.global_upper);
+    support::assert_same_cover(&automatic, &result);
     let optimum = -2. * TAU.ln() - 0.25;
     assert!(result.likelihood_interval.0 <= optimum && optimum <= result.likelihood_interval.1);
     assert_eq!(result.stop, npbb::OdeStop::Certified, "{result:?}");
@@ -125,7 +118,6 @@ out(second) = z/(v*r)
         let pool = |n| ThreadPoolBuilder::new().num_threads(n).build().unwrap();
         let initial = pool(1).install(|| npbb::certify_ode(&m, &theta, &w, config))?;
         let clone = pool(2).install(|| initial.witness().recheck(&m, &theta, &w, config))?;
-        assert_eq!(initial.global_upper, clone.global_upper);
         assert_eq!(initial.proposal, clone.proposal);
         let hint = initial.proposal.as_ref().expect("off-grid proposal");
         assert_ne!(hint, &[0.75, 0.5, 1.25, 1., 2.]);
@@ -134,7 +126,7 @@ out(second) = z/(v*r)
             .zip(theta.parameters().finite_ranges())
             .all(|(&x, (l, h))| l <= x && x <= h));
         assert_eq!(m.ode_values(hint)?.0.len(), 3);
-        assert_eq!(initial.work, clone.work);
+        support::assert_same_cover(&initial, &clone);
         assert!(
             initial.work.shapes > 16
                 && initial.work.scale_checks > 0
@@ -218,8 +210,7 @@ out(second) = x/(v*r)
     let two = ThreadPoolBuilder::new().num_threads(2).build()?;
     let result = one.install(|| npbb::certify_ode(&m, &theta, &w, config))?;
     let replay = two.install(|| result.witness().recheck(&m, &theta, &w, config))?;
-    assert_eq!(result.global_upper, replay.global_upper);
-    assert_eq!(result.work, replay.work);
+    support::assert_same_cover(&result, &replay);
     assert_eq!(result.proposal, replay.proposal);
     let best = -TAU.ln();
     assert!(
@@ -293,8 +284,7 @@ out(second) = x/(v*r)
     assert!(r.global_upper.unwrap() >= exact, "{r:?}");
     assert_eq!(r.stop, npbb::OdeStop::Certified, "{r:?}");
     let other = two.install(|| r.witness().recheck(&m, &inferior, &mass, config))?;
-    assert_eq!(other.work, r.work);
-    assert_eq!(other.global_upper, r.global_upper);
+    support::assert_same_cover(&other, &r);
     assert!(other.gap_upper.unwrap() > 3.);
     assert_ne!(other.stop, npbb::OdeStop::Certified);
     Ok(())

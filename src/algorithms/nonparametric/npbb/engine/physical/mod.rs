@@ -132,22 +132,19 @@ impl Problem {
 
 type Cache = HashMap<(bool, u64, u64), Arc<Curve>>;
 
-#[derive(Clone, Copy)]
-struct PhysicalOptions {
-    max_nodes: usize,
-    shards: usize,
-}
-
 // Automatic bridge for a recognized static observation expression. No
 // dataset names or stoichiometric assumptions enter this selection. The
 // compiled chart proves the necessary response, order and separation facts.
 pub(super) struct ResponseChart {
     problem: Problem,
     goal: f64,
-    settings: PhysicalOptions,
+    max_nodes: usize,
+    bounds: Vec<f64>,
 }
 
+pub(super) type Targets = Vec<([usize; 2], [f64; 2])>;
 pub(super) struct ChartCover {
+    pub targets: Targets,
     pub maximum_log_price: f64,
     pub nodes: usize,
     pub pending: usize,
@@ -185,35 +182,20 @@ impl ResponseChart {
         if !peaks.is_valid() {
             return Ok(None);
         }
-        let [lo, hi] = ends(problem.chart.root[0]);
         // The first batch visits every root, even for a one-box limit.
-        // Reduce the partition if the anchor interval is extremely narrow.
-        let mut shards = max_nodes.min(64);
-        loop {
-            let at = |i| {
-                if i == shards {
-                    hi
-                } else {
-                    lo + (hi - lo) * (i as f64 / shards as f64)
-                }
-            };
-            if (0..shards).all(|i| at(i) < at(i + 1)) {
-                break;
-            }
-            if shards == 1 {
-                return Ok(None);
-            }
-            shards /= 2;
-        }
+        let Some(bounds) = verify::partition(problem.chart.root[0], max_nodes.min(64)) else {
+            return Ok(None);
+        };
         Ok(Some(Self {
             problem,
             goal: target.lower(),
-            settings: PhysicalOptions { max_nodes, shards },
+            max_nodes,
+            bounds,
         }))
     }
 
     pub(super) fn run(self) -> Result<ChartCover> {
-        let slabs = tree::run(&self.problem, self.goal, self.settings)?;
+        let slabs = tree::run(&self.problem, self.goal, self.max_nodes, &self.bounds)?;
         // Every root is visited, and every admitted split has a finite
         // cap. An excluded node may omit all its nonstationary points.
         // Only the maximum over *all* slabs bounds the global price.
@@ -223,7 +205,14 @@ impl ResponseChart {
         );
         let peak = slabs.iter().map(|s| s.maximum).fold(0., f64::max);
         let price = valid(p(peak).ln()).context("invalid physical log price")?;
+        let mut live = slabs.iter().filter_map(|s| s.target).collect::<Vec<_>>();
+        live.sort_by(|a, b| b.0.total_cmp(&a.0));
         Ok(ChartCover {
+            targets: live
+                .into_iter()
+                .take(8)
+                .map(|(_, y)| (self.problem.table.anchors, y))
+                .collect(),
             maximum_log_price: price.upper(),
             nodes: slabs.iter().map(|s| s.nodes).sum(),
             pending: slabs.iter().map(|s| s.pending).sum(),

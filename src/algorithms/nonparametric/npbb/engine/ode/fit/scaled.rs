@@ -21,13 +21,8 @@ impl Chart {
             .zip(&log)
             .map(|(&(l, h), &w)| if w { (l.ln(), h.ln()) } else { (l, h) })
             .collect::<Vec<_>>();
-        let widths = bounds.iter().map(|&(l, h)| h - l).collect();
         Self {
-            span: Span {
-                bounds,
-                widths,
-                breaks: vec![],
-            },
+            span: Span::new(bounds, vec![]),
             log,
         }
     }

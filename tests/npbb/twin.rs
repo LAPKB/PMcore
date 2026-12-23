@@ -2,6 +2,7 @@
 //! one. Use an independent triangular ODE solution to check the global
 //! upper, including at a repeated loss rate and both extremes of F.
 
+use super::support;
 use faer::Mat;
 use pharmsol::regions::Interval as I;
 use pmcore::prelude::*;
@@ -59,13 +60,7 @@ out(second) = z*(0.5-b)/(v*r)
             "dx(z)"
         },
     );
-    let mut errors = AssayErrorModels::new();
-    for label in ["first", "second"] {
-        errors = errors.add(
-            label,
-            AssayErrorModel::additive_fixed(ErrorPoly::new(SD, 0., 0., 0.), 0.),
-        )?;
-    }
+    let errors = support::fixed(&["first", "second"], SD)?;
     let truth = solve(hidden, ratio, baseline);
     let mut ll = [I::ZERO; 4];
     let normalizer = -I::point(0.5) * (I::point(2.) * I::pi()).ln() - I::point(SD).ln();

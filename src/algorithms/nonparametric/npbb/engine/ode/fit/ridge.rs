@@ -236,12 +236,7 @@ impl Search<'_> {
             if candidates.len() >= screening || self.work.new_sites >= before + screening {
                 break;
             }
-            if sites.iter().any(|a| {
-                x.iter()
-                    .zip(&a.point)
-                    .zip(&self.span.widths)
-                    .all(|((&s, &t), &w)| (s - t).abs() <= 1e-4 * w)
-            }) {
+            if sites.iter().any(|a| self.span.within(&x, &a.point, 1e-4)) {
                 continue;
             }
             if let Some(atom) = self.offer(&x) {
@@ -255,20 +250,13 @@ impl Search<'_> {
             if left == 0 {
                 break;
             }
-            let near = |y: &[f64], eps| {
-                x.iter()
-                    .zip(y)
-                    .zip(&self.span.widths)
-                    .all(|((&s, &t), &w)| (s - t).abs() <= eps * w)
-            };
+            let near = |y: &[f64], eps| self.span.within(&x, y, eps);
             if sites.iter().any(|a| near(&a.point, 1e-5))
                 || starts.iter().any(|y: &Vec<f64>| near(y, 1. / 64.))
             {
                 continue;
             }
-            let limit =
-                self.work.new_sites + (before + budget - self.work.new_sites).div_ceil(left);
-            left -= 1;
+            let limit = self.share_limit(before + budget, &mut left);
             starts.push(x.clone());
             if self.ensure_site(&x, false, false) {
                 self.work.ridge_launches += 1;

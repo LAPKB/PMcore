@@ -185,9 +185,7 @@ impl Search<'_> {
             if remaining == 0 || self.work.new_sites >= before + budget {
                 break;
             }
-            let end =
-                self.work.new_sites + (before + budget - self.work.new_sites).div_ceil(remaining);
-            remaining -= 1;
+            let end = self.share_limit(before + budget, &mut remaining);
             self.work.path_launches += 1;
             self.append_priced_site(x, &pop.q, end, &mut sites);
         }

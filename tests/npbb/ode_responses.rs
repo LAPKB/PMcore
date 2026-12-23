@@ -1,4 +1,5 @@
 //! Independent, known optima for two-response ODE pricing.
+use super::support;
 use faer::Mat;
 use pharmsol::Censor;
 use pmcore::prelude::*;
@@ -21,13 +22,7 @@ out(induced) = z
 const OBS: f64 = 0.5671432904097838;
 const SD: f64 = 0.5;
 fn model(censored: bool, source: &str) -> Result<npbb::RegionalModel> {
-    let mut err = AssayErrorModels::new();
-    for label in ["cp", "induced"] {
-        err = err.add(
-            label,
-            AssayErrorModel::additive_fixed(ErrorPoly::new(SD, 0., 0., 0.), 0.),
-        )?;
-    }
+    let err = support::fixed(&["cp", "induced"], SD)?;
     let data = Data::new(
         [0.75, 1.25]
             .into_iter()
@@ -107,9 +102,8 @@ fn nonlinear_hidden_state_and_both_censoring_tails() -> Result<()> {
             .num_threads(2)
             .build()?
             .install(|| p.witness().recheck(&m, &t, &w, given))?;
-        assert_eq!(p.work, q.work);
+        support::assert_same_cover(&p, &q);
         assert_eq!(p.proposal, q.proposal);
-        assert_eq!(p.global_upper, q.global_upper);
     }
     Ok(())
 }
@@ -171,13 +165,7 @@ dx(x) = 0.0
 out(cp) = x/v
 out(induced) = x*b
 "#;
-    let mut err = AssayErrorModels::new();
-    for label in ["cp", "induced"] {
-        err = err.add(
-            label,
-            AssayErrorModel::additive_fixed(ErrorPoly::new(SD, 0., 0., 0.), 0.),
-        )?;
-    }
+    let err = support::fixed(&["cp", "induced"], SD)?;
     let data = Data::new(vec![Subject::builder("p")
         .observation(1., 0.89, "cp")
         .observation(1., 1.07, "induced")
@@ -187,13 +175,8 @@ out(induced) = x*b
         .add("v", 0.25, 4.)
         .add("b", 0.25, 4.);
     let start = Theta::from_parts(Mat::from_fn(1, 2, |_, _| 0.5), domain)?;
-    use pharmsol::dsl::{compile_module_source_to_runtime, CompiledRuntimeModel};
     let run = |coordinates| -> Result<_> {
-        let CompiledRuntimeModel::Ode(eq) =
-            compile_module_source_to_runtime(source, None, |_, _| {})?
-        else {
-            panic!("expected ODE")
-        };
+        let eq = support::ode(source)?;
         let cfg = NpbbConfig::new()
             .integration(model.integration())
             .max_cycles(11)
@@ -243,13 +226,7 @@ out(cp) = alpha*x*{b:.17e}
 out(aux) = beta*x*{a:.17e}
 "#
         );
-        let mut err = AssayErrorModels::new();
-        for label in ["cp", "aux"] {
-            err = err.add(
-                label,
-                AssayErrorModel::additive_fixed(ErrorPoly::new(1., 0., 0., 0.), 0.),
-            )?;
-        }
+        let err = support::fixed(&["cp", "aux"], 1.)?;
         let data = Data::new(vec![Subject::builder("0")
             .observation(0., 1., "cp")
             .observation(0., 1., "aux")

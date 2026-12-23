@@ -173,14 +173,9 @@ fn trial(search: &Search<'_>, raw: &[Vec<f64>], donor: &Donor, pop: &Population)
             best = value;
             offer.x = x.clone();
         }
-        let unit = chart.span.unit(&chart.forward(&x));
-        if used
-            .iter()
-            .any(|a| a.iter().zip(&unit).all(|(s, t)| (s - t).abs() < 0.10))
-        {
+        if !super::distinct(&mut used, chart.span.unit(&chart.forward(&x)), 0.10) {
             continue;
         }
-        used.push(unit);
         let t = damped::<true>(model, span, i, x, value, steps, None);
         offer.calls += t.calls;
         offer.steps += t.steps;

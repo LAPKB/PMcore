@@ -97,15 +97,19 @@ impl Population {
     }
 
     pub(super) fn improves(&self, old: &Self) -> bool {
+        self.better_by(old, MOVE)
+    }
+
+    pub(super) fn better_by(&self, old: &Self, margin: f64) -> bool {
         if self.centered || old.centered {
             let gain = self.gain(old);
-            gain.is_finite() && gain > MOVE
+            gain.is_finite() && gain > margin
         } else {
-            self.ll > old.ll + MOVE
+            self.ll > old.ll + margin
         }
     }
 
-    fn retains(&self, old: &Self) -> bool {
+    pub(super) fn retains(&self, old: &Self) -> bool {
         if self.centered || old.centered {
             let gain = self.gain(old);
             gain.is_finite() && gain >= -WEIGHT_TOLERANCE
@@ -177,16 +181,21 @@ impl Population {
         })
     }
 
+    pub(super) fn table(atoms: &[Atom]) -> Result<Psi> {
+        ensure!(!atoms.is_empty(), "no feasible supports");
+        Psi::from_log_likelihoods(ndarray::Array2::from_shape_fn(
+            (atoms[0].ll.len(), atoms.len()),
+            |(i, j)| atoms[j].ll[i],
+        ))
+    }
+
     /// Solve on the entire dictionary. Zero mass removes a location from
     /// the next local search. No occupied site is excluded by a price screen.
     pub fn correct(&self, mut atoms: Vec<Atom>) -> Result<Self> {
         atoms.sort_by(Atom::compare);
-        atoms.dedup_by(|a, b| a.point == b.point);
-        ensure!(!atoms.is_empty(), "no feasible supports");
-        let mut psi = Psi::from_log_likelihoods(ndarray::Array2::from_shape_fn(
-            (atoms[0].ll.len(), atoms.len()),
-            |(i, j)| atoms[j].ll[i],
-        ))?;
+        // Use the same identity as sorting and locating the starting masses.
+        atoms.dedup_by(|a, b| a.compare(b).is_eq());
+        let mut psi = Self::table(&atoms)?;
         let mut warm = vec![0.; atoms.len()];
         for (prev, w) in self.atoms.iter().zip(self.weights.iter()) {
             if let Ok(j) = atoms.binary_search_by(|a| a.compare(prev)) {

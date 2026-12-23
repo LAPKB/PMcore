@@ -1,4 +1,5 @@
 //! Public controls for analytical structures using the ordinary NPBB runner.
+use super::support::{self, assay, ORAL};
 use faer::Mat;
 use pmcore::prelude::*;
 use std::f64::consts::TAU;
@@ -13,23 +14,6 @@ bolus(iv) -> central
 structure = one_compartment
 out(cp) = central
 "#;
-const ORAL: &str = r#"
-name = oral
-kind = analytical
-params = ke, ka
-states = depot, central
-outputs = cp
-bolus(oral) -> depot
-structure = one_compartment_with_absorption
-out(cp) = central
-"#;
-
-fn assay(sd: f64) -> Result<AssayErrorModels> {
-    Ok(AssayErrorModels::new().add(
-        "cp",
-        AssayErrorModel::additive_fixed(ErrorPoly::new(sd, 0., 0., 0.), 0.),
-    )?)
-}
 fn data(y: f64) -> Data {
     Data::new(vec![Subject::builder("p")
         .bolus(0., 2., "iv")
@@ -80,17 +64,13 @@ fn analytical_prices_cover_the_continuous_truth_and_replay() -> Result<()> {
 
 #[test]
 fn repeated_absorption_rate_has_a_finite_regional_score() -> Result<()> {
-    let k = 0.25_f64;
-    let y = 6. * 2. * k * (-2. * k).exp();
-    let s = Subject::builder("p")
-        .bolus(0., 6., "oral")
-        .observation(2., y, "cp")
-        .build();
-    let m = npbb::RegionalModel::new(ORAL, &Data::new(vec![s]), &assay(0.2)?, Default::default())?;
-    let space = ParameterSpace::bounded()
-        .add("ke", 0.1, 1.)
-        .add("ka", 0.1, 1.);
-    let t = Theta::from_parts(Mat::from_fn(1, 2, |_, _| k), space)?;
+    let m = npbb::RegionalModel::new(
+        ORAL,
+        &support::oral_data(false),
+        &assay(0.2)?,
+        Default::default(),
+    )?;
+    let t = equal_rate_grid()?;
     let b = npbb::certify_ode(
         &m,
         &t,
@@ -106,12 +86,7 @@ fn repeated_absorption_rate_has_a_finite_regional_score() -> Result<()> {
 #[cfg(feature = "dsl")]
 #[test]
 fn analytical_source_fits_through_pmcore_and_replays_its_witness() -> Result<()> {
-    use pharmsol::dsl::{compile_module_source_to_runtime, CompiledRuntimeModel};
-    let CompiledRuntimeModel::Analytical(eq) =
-        compile_module_source_to_runtime(DECAY, None, |_, _| {})?
-    else {
-        panic!("expected deterministic analytical driver")
-    };
+    let eq = support::analytical(DECAY)?;
     let mut cfg = NpbbConfig::new()
         .max_cycles(12)
         .local_steps(20)
@@ -154,18 +129,14 @@ fn analytical_source_fits_through_pmcore_and_replays_its_witness() -> Result<()>
     let bound = diag
         .snapshot()?
         .recheck(&m, result.prior().parameters(), cfg.verification)?;
-    assert_eq!(bound.global_upper, diag.bound().global_upper);
-    assert_eq!(bound.work, diag.bound().work);
+    support::assert_same_cover(&bound, diag.bound());
     Ok(())
 }
 
 #[cfg(feature = "dsl")]
 #[test]
 fn every_supported_structure_uses_the_pmcore_runner() -> Result<()> {
-    use pharmsol::{
-        dsl::{compile_module_source_to_runtime, CompiledRuntimeModel},
-        Equation, Predictions,
-    };
+    use pharmsol::{Equation, Predictions};
     let structures = [
         ("one_compartment", "ke", vec![0.2], 1),
         ("one_compartment_cl", "v, cl", vec![10., 2.], 1),
@@ -241,11 +212,7 @@ fn every_supported_structure_uses_the_pmcore_runner() -> Result<()> {
         let data = Data::new(vec![subject.clone()]);
         let assay = assay(0.5)?;
 
-        let CompiledRuntimeModel::Analytical(runtime) =
-            compile_module_source_to_runtime(&src, None, |_, _| {})?
-        else {
-            panic!("expected analytical driver")
-        };
+        let runtime = support::analytical(&src)?;
         let ll = runtime
             .predict(&subject, &p)?
             .get_predictions()
@@ -283,34 +250,26 @@ fn every_supported_structure_uses_the_pmcore_runner() -> Result<()> {
         let checked =
             diag.snapshot()?
                 .recheck(&m, result.prior().parameters(), cfg.verification)?;
-        assert_eq!(checked.global_upper, bound.global_upper);
-        assert_eq!(checked.work, bound.work);
+        support::assert_same_cover(&checked, bound);
     }
     Ok(())
 }
 
+fn equal_rate_grid() -> Result<Theta> {
+    let space = ParameterSpace::bounded()
+        .add("ke", 0.1, 1.)
+        .add("ka", 0.1, 1.);
+    Theta::from_parts(Mat::from_fn(1, 2, |_, _| support::KE), space)
+}
+
 #[cfg(feature = "dsl")]
-#[test]
-fn singular_nominal_trajectory_cannot_escape_validation() -> Result<()> {
-    use pharmsol::dsl::{compile_module_source_to_runtime, CompiledRuntimeModel};
-    let CompiledRuntimeModel::Analytical(runtime) =
-        compile_module_source_to_runtime(ORAL, None, |_, _| {})?
-    else {
-        panic!("expected analytical driver")
-    };
-    let k = 0.25_f64;
-    let y = 12. * k * (-2. * k).exp();
-    let data = Data::new(vec![Subject::builder("p")
-        .bolus(0., 6., "oral")
-        .observation(2., y, "cp")
-        .build()]);
-    let t = Theta::from_parts(
-        Mat::from_fn(1, 2, |_, _| k),
-        ParameterSpace::bounded()
-            .add("ke", 0.1, 1.)
-            .add("ka", 0.1, 1.),
+fn check_equal_rates(missing: bool) -> Result<()> {
+    let problem = EstimationProblem::nonparametric(
+        support::analytical(ORAL)?,
+        support::oral_data(missing),
+        equal_rate_grid()?,
+        assay(0.2)?,
     )?;
-    let problem = EstimationProblem::nonparametric(runtime, data, t, assay(0.2)?)?;
     let cfg = NpbbConfig::new()
         .max_cycles(1)
         .max_new_sites(0)
@@ -318,16 +277,30 @@ fn singular_nominal_trajectory_cannot_escape_validation() -> Result<()> {
     match problem.fit_with(cfg) {
         Ok(fit) => {
             // A future nominal kernel may implement the removable limit.
-            let expected = -0.5 * TAU.ln() - 0.2_f64.ln();
+            let k = support::KE;
             let pred = fit
                 .equation()
                 .predict(fit.data().iter().next().unwrap(), &[k, k])?;
-            let got = pred.get_predictions()[0].log_likelihood(fit.error_models())?;
+            let rows = pred.get_predictions();
+            let (got, expected) = if missing {
+                (rows[1].prediction(), 12. * k * (-2. * k).exp())
+            } else {
+                (
+                    rows[0].log_likelihood(fit.error_models())?,
+                    -0.5 * TAU.ln() - 0.2_f64.ln(),
+                )
+            };
             assert!(got.is_finite() && (got - expected).abs() < 1e-10);
         }
         Err(e) => assert!(e.to_string().contains("analytical"), "{e:?}"),
     }
     Ok(())
+}
+
+#[cfg(feature = "dsl")]
+#[test]
+fn singular_nominal_trajectory_cannot_escape_validation() -> Result<()> {
+    check_equal_rates(false)
 }
 
 #[test]
@@ -366,9 +339,8 @@ fn opposite_censoring_limits_need_the_same_parameter_and_replay_across_workers()
     let a = run(1)?;
     let b = run(3)?;
     assert_eq!(a.likelihood_interval, b.likelihood_interval);
-    assert_eq!(a.global_upper, b.global_upper);
     assert_eq!(a.proposal, b.proposal);
-    assert_eq!(a.work, b.work);
+    support::assert_same_cover(&a, &b);
     assert!(a.likelihood_interval.0 <= exact && exact <= a.likelihood_interval.1);
     assert!(
         a.global_upper
@@ -417,41 +389,7 @@ fn shared_price_bound_with_noncoincident_patient_maxima() -> Result<()> {
 #[cfg(feature = "dsl")]
 #[test]
 fn singular_unscored_outputs_are_checked_too() -> Result<()> {
-    use pharmsol::dsl::{compile_module_source_to_runtime, CompiledRuntimeModel};
-    let CompiledRuntimeModel::Analytical(runtime) =
-        compile_module_source_to_runtime(ORAL, None, |_, _| {})?
-    else {
-        panic!("expected analytical driver")
-    };
-    let subject = Subject::builder("p")
-        .bolus(0., 6., "oral")
-        .observation(0., 0., "cp")
-        .missing_observation(2., "cp")
-        .build();
-    let k = 0.25_f64;
-    let t = Theta::from_parts(
-        Mat::from_fn(1, 2, |_, _| k),
-        ParameterSpace::bounded()
-            .add("ke", 0.1, 1.)
-            .add("ka", 0.1, 1.),
-    )?;
-    let problem =
-        EstimationProblem::nonparametric(runtime, Data::new(vec![subject]), t, assay(0.2)?)?;
-    let cfg = NpbbConfig::new()
-        .max_cycles(1)
-        .max_new_sites(0)
-        .replay_only();
-    match problem.fit_with(cfg) {
-        Ok(fit) => {
-            let pred = fit
-                .equation()
-                .predict(fit.data().iter().next().unwrap(), &[k, k])?;
-            let got = pred.get_predictions()[1].prediction();
-            assert!(got.is_finite() && (got - 12. * k * (-2. * k).exp()).abs() < 1e-10);
-        }
-        Err(e) => assert!(e.to_string().contains("analytical"), "{e:?}"),
-    }
-    Ok(())
+    check_equal_rates(true)
 }
 
 #[test]
@@ -478,12 +416,7 @@ fn undefined_volume_face_cannot_be_pruned_or_certified() -> Result<()> {
     assert_ne!(b.stop, npbb::OdeStop::Certified);
     #[cfg(feature = "dsl")]
     {
-        use pharmsol::dsl::{compile_module_source_to_runtime, CompiledRuntimeModel};
-        let CompiledRuntimeModel::Analytical(runtime) =
-            compile_module_source_to_runtime(&source, None, |_, _| {})?
-        else {
-            panic!("expected analytical driver")
-        };
+        let runtime = support::analytical(&source)?;
         let r = EstimationProblem::nonparametric(runtime, data, t, assay)?
             .fit_with(cfg.max_cycles(1).local_steps(0).max_new_sites(0))?;
         let verified =
@@ -554,8 +487,7 @@ fn scalar_rate_chart_validates_the_physical_clearance_and_volume_pair() -> Resul
         };
         let b = run(1)?;
         let repeated = run(3)?;
-        assert_eq!(b.work, repeated.work);
-        assert_eq!(b.global_upper, repeated.global_upper);
+        support::assert_same_cover(&b, &repeated);
         assert_eq!(b.proposal, repeated.proposal);
         assert_eq!(b.work.cover, npbb::OdeCover::AnalyticalRate);
         assert!(b.work.rate_nodes >= 1025 && b.work.screens > 0);
@@ -587,12 +519,7 @@ fn scalar_rate_chart_validates_the_physical_clearance_and_volume_pair() -> Resul
 #[cfg(feature = "dsl")]
 #[test]
 fn witness_replays_the_chosen_rate_cover_independent_of_requested_tolerance() -> Result<()> {
-    use pharmsol::dsl::{compile_module_source_to_runtime, CompiledRuntimeModel};
-    let CompiledRuntimeModel::Analytical(eq) =
-        compile_module_source_to_runtime(DECAY, None, |_, _| {})?
-    else {
-        panic!("expected analytical driver")
-    };
+    let eq = support::analytical(DECAY)?;
     let cfg = NpbbConfig::new().cover_budget(32, 2047);
     let result =
         EstimationProblem::nonparametric(eq, data(2. * (-0.4_f64).exp()), grid(1.3)?, assay(0.1)?)?
@@ -605,9 +532,8 @@ fn witness_replays_the_chosen_rate_cover_independent_of_requested_tolerance() ->
         ..cfg.verification
     };
     let b = saved.recheck(&m, result.prior().parameters(), stricter)?;
-    assert_eq!(f.bound().work, b.work);
+    support::assert_same_cover(f.bound(), &b);
     assert_eq!(b.work.cover, npbb::OdeCover::AnalyticalRate);
-    assert_eq!(b.global_upper, f.bound().global_upper);
     assert!(
         f.work().rate_columns > 0
             && f.work().rate_metrics > 0
@@ -640,14 +566,9 @@ fn off_knot_data() -> Data {
 #[cfg(feature = "dsl")]
 #[test]
 fn analytical_estimation_and_optional_verification_have_separate_budgets() -> Result<()> {
-    use pharmsol::dsl::{compile_module_source_to_runtime, CompiledRuntimeModel};
     let exact = -TAU.ln() - 2. * 0.1_f64.ln() - 0.64;
     for boxes in [2047, 32_767] {
-        let CompiledRuntimeModel::Analytical(equation) =
-            compile_module_source_to_runtime(DECAY, None, |_, _| {})?
-        else {
-            panic!("expected deterministic analytical driver")
-        };
+        let equation = support::analytical(DECAY)?;
         let start = Theta::from_parts(
             Mat::from_fn(1, 1, |_, _| 1.),
             ParameterSpace::bounded().add("ke", 0., 1.),

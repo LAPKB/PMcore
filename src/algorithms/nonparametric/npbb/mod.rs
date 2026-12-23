@@ -7,6 +7,9 @@
 //! fitted population, call [result.certify()](crate::estimation::nonparametric::NonParametricResult::certify).
 //! Call [NonParametricResult::npbb_work] for the work counters, or
 //! [NonParametricResult::npbb] for a regional fit and its evidence.
+//! Use [SavedOdeFit::pool] to reweight existing locations across regional
+//! fits. Use [NpbbConfig::with_weights] to continue from fitted masses.
+//! [NpbbConfig::trust_region] allows partial joint moves with fast ODE trials.
 //! Use [NpbbConfig::numerical] for deterministic native callbacks that
 //! cannot be enclosed. The numerical fit does not certify optimality.
 //!

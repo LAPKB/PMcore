@@ -2,7 +2,7 @@
 //! queue. Each parameter box maps to a rectangle containing every
 //! (rate, coefficient) pair. No inversion or independence is assumed.
 mod gaussian;
-use super::super::super::price::intersect;
+use super::super::super::{price::intersect, verify};
 use super::{Node, Problem, RegionalModel, Result, Visit};
 use anyhow::ensure;
 use pharmsol::regions::{rounding_supported, Interval as I, Jet, Responses};
@@ -109,35 +109,9 @@ struct Scalar {
     nodes: Vec<Vec<Jet>>,
     curvature: Vec<Vec<I>>,
 }
-fn lattice(range: I, n: usize) -> Option<Vec<f64>> {
-    let (a, b) = (range.lower(), range.upper());
-    if !range.is_valid() || a >= b {
-        return None;
-    }
-    let mut knots = vec![a];
-    for i in 1..n {
-        let t = i as f64 / n as f64;
-        let x = a + (b - a) * t;
-        if !x.is_finite() || x <= knots[i - 1] || x >= b {
-            return None;
-        }
-        knots.push(x);
-    }
-    knots.push(b);
-    Some(knots)
-}
 impl Scalar {
     fn build(r: &Responses, k: I) -> Option<Self> {
-        let mut n = bands(r.designs())?;
-        let knots = loop {
-            if let Some(v) = lattice(k, n) {
-                break v;
-            }
-            if n == 1 {
-                return None;
-            }
-            n /= 2;
-        };
+        let knots = verify::partition(k, bands(r.designs())?)?;
         let (nodes, curvature) = (0..r.designs())
             .into_par_iter()
             .map(|j| {
@@ -169,16 +143,7 @@ impl Scalar {
         r: &Responses,
         calls: &mut usize,
     ) -> Option<Vec<Prediction>> {
-        let left = self
-            .knots
-            .partition_point(|&x| x <= k.lower())
-            .saturating_sub(1)
-            .min(self.knots.len() - 2);
-        let right = self
-            .knots
-            .partition_point(|&x| x < k.upper())
-            .max(left + 1)
-            .min(self.knots.len() - 1);
+        let (left, right) = verify::segments(&self.knots, k);
         let nearest = |x: f64| {
             let i = self.knots.partition_point(|&v| v < x).clamp(left, right);
             if i > left && x - self.knots[i - 1] < self.knots[i] - x {

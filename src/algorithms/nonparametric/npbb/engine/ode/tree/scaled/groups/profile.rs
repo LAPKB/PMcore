@@ -89,13 +89,7 @@ fn anchor(group: &Group, rows: &[GaussianBand], q: &[I], x: I, y: I, ratio: I) -
             let mut k = [0.; 2];
             for (&(obs, p), &second) in r.readings.iter().zip(mask) {
                 let i = usize::from(second);
-                let below = obs.lower() - at[i] * p.upper();
-                let above = obs.upper() - at[i] * p.lower();
-                let (d, a) = if below > 0. {
-                    (below, p.upper())
-                } else if above < 0. {
-                    (above, p.lower())
-                } else {
+                let Some((d, _, a)) = super::gaussian::tangent(obs, p, at[i]) else {
                     continue;
                 };
                 l -= 0.5 * d * d;

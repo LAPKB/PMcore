@@ -2,6 +2,36 @@
 //! the objective of a virtual feasible law is a global upper bound.
 use pharmsol::regions::{rounding_supported, Interval as I};
 
+// Only materialize strictly increasing partitions, with the exact input
+// endpoints. Halve the requested count when adjacent cuts round together.
+pub(super) fn partition(x: I, mut n: usize) -> Option<Vec<f64>> {
+    let (a, b) = (x.lower(), x.upper());
+    while n > 0 {
+        let mut edges = vec![a];
+        edges.extend((1..n).map(|i| a + (b - a) * (i as f64 / n as f64)));
+        edges.push(b);
+        if edges.windows(2).all(|w| w[0] < w[1]) {
+            return Some(edges);
+        }
+        n /= 2;
+    }
+    None
+}
+
+// Indices of the enclosing cuts in a strictly increasing partition.
+// Include at least one segment, even for a singleton at a cut.
+pub(super) fn segments(knots: &[f64], x: I) -> (usize, usize) {
+    let last = knots.len() - 1;
+    let left = knots
+        .partition_point(|&v| v <= x.lower())
+        .saturating_sub(1)
+        .min(last - 1);
+    let right = knots
+        .partition_point(|&v| v < x.upper())
+        .clamp(left + 1, last);
+    (left, right)
+}
+
 pub(super) fn sum(mut v: Vec<I>) -> I {
     sum_slice(&mut v)
 }
@@ -23,6 +53,27 @@ pub(super) fn sum_slice(mut v: &mut [I]) -> I {
         v = &mut v[..n.div_ceil(2)];
     }
     v[0]
+}
+
+// The interval radius includes rounding of the computed midpoint.
+// Half the width alone need not enclose both original endpoints.
+pub(super) fn split_logs(logs: &[I]) -> (Vec<f64>, Vec<f64>) {
+    logs.iter()
+        .map(|&x| {
+            let m = x.midpoint();
+            (m, (x - I::point(m)).magnitude())
+        })
+        .unzip()
+}
+
+// For two enclosures of the same quantity. Empty and invalid intersections
+// are both failures here. Physical feasibility checks must distinguish them.
+pub(super) fn intersect(x: I, y: I) -> Option<I> {
+    if !x.is_valid() || !y.is_valid() {
+        return None;
+    }
+    let z = I::new(x.lower().max(y.lower()), x.upper().min(y.upper()));
+    z.is_valid().then_some(z)
 }
 
 pub(super) struct Column<'a> {
@@ -49,22 +100,36 @@ pub(super) fn log_sum_exp(terms: &[I]) -> Option<I> {
 // Keep MPFR for fixed-law scores. Price searches can use the directed
 // fast exponential with exactly the same shifts and pairwise summation.
 pub(super) fn log_sum_exp_with(terms: &[I], exp: impl Fn(I) -> I) -> Option<I> {
+    shifted_sum(
+        terms,
+        &mut Vec::with_capacity(terms.len()),
+        |_, x| exp(x),
+        None,
+    )
+}
+
+// Use one scratch buffer for both endpoints and across successive patients.
+// Subtract the normalizer before selecting each endpoint to preserve rounding.
+fn shifted_sum(
+    terms: &[I],
+    scratch: &mut Vec<I>,
+    scale: impl Fn(usize, I) -> I,
+    normalizer: Option<I>,
+) -> Option<I> {
     if terms.is_empty() || terms.iter().any(|t| !t.is_valid()) {
         return None;
     }
-    let at = |edge: fn(I) -> f64| {
-        let peak = I::point(
-            terms
-                .iter()
-                .copied()
-                .map(edge)
-                .fold(f64::NEG_INFINITY, f64::max),
+    let mut at = |edge: fn(I) -> f64| {
+        let values = terms.iter().copied().map(edge);
+        let peak = I::point(values.clone().fold(f64::NEG_INFINITY, f64::max));
+        scratch.clear();
+        scratch.extend(
+            values
+                .enumerate()
+                .map(|(i, v)| scale(i, I::point(v) - peak)),
         );
-        peak + sum(terms
-            .iter()
-            .map(|&v| exp(I::point(edge(v)) - peak))
-            .collect())
-        .ln()
+        let total = peak + sum_slice(scratch).ln();
+        normalizer.map_or(total, |n| total - n)
     };
     let result = I::new(at(I::lower).lower(), at(I::upper).upper());
     result.is_valid().then_some(result)
@@ -104,43 +169,30 @@ pub(super) fn marginals(columns: &[Column<'_>]) -> Option<Vec<I>> {
     } else {
         sum(columns.iter().map(|c| I::point(c.weight)).collect()).ln()
     };
+    let mut entries = Vec::with_capacity(columns.len());
+    let mut scratch = Vec::with_capacity(columns.len());
     let mut scores = Vec::with_capacity(n);
     for i in 0..n {
-        let entries = columns
-            .iter()
-            .map(|c| I::point(c.ll[i]) + I::symmetric(c.error[i]))
-            .collect::<Vec<_>>();
-        if entries.iter().any(|s| !s.is_valid()) {
-            return None;
-        }
-        if let Some(logs) = &mass_logs {
-            let terms = entries
+        entries.clear();
+        entries.extend(
+            columns
                 .iter()
-                .zip(logs)
-                .map(|(&ll, &w)| ll + w)
-                .collect::<Vec<_>>();
-            scores.push(log_sum_exp(&terms)? - total);
-            continue;
-        }
-        let evaluate = |endpoint: fn(I) -> f64| {
-            let shift = I::point(
-                entries
-                    .iter()
-                    .copied()
-                    .map(endpoint)
-                    .fold(f64::NEG_INFINITY, f64::max),
-            );
-            let scaled = entries
-                .iter()
-                .zip(columns)
-                .map(|(&ll, c)| I::point(c.weight) * (I::point(endpoint(ll)) - shift).exp())
-                .collect();
-            shift + sum(scaled).ln() - total
+                .map(|c| I::point(c.ll[i]) + I::symmetric(c.error[i])),
+        );
+        let value = if let Some(logs) = &mass_logs {
+            for (ll, &weight) in entries.iter_mut().zip(logs) {
+                *ll = *ll + weight;
+            }
+            shifted_sum(&entries, &mut scratch, |_, x| x.exp(), None)? - total
+        } else {
+            shifted_sum(
+                &entries,
+                &mut scratch,
+                |j, x| I::point(columns[j].weight) * x.exp(),
+                Some(total),
+            )?
         };
-        scores.push(I::new(
-            evaluate(I::lower).lower(),
-            evaluate(I::upper).upper(),
-        ));
+        scores.push(value);
     }
     scores.iter().all(|v| v.is_valid()).then_some(scores)
 }

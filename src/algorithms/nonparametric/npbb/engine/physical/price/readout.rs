@@ -193,6 +193,9 @@ impl Domain {
             if i == self.third && !clip(&mut range, self.b * (I::ONE + self.state[2]))? {
                 return Some(vec![]);
             }
+            if log && range.lower() <= 0. && !clip(&mut range, table.raw_range[i])? {
+                return Some(vec![]);
+            }
             let center = p(range.midpoint());
             let (prediction, prediction0) = if log {
                 (valid(ln(range))?, valid(ln(center))?)

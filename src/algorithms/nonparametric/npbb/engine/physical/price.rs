@@ -20,20 +20,6 @@ pub(super) struct Record {
     pub observed: I,
     pub precision: I,
 }
-#[derive(Default, Debug, Clone, Copy)]
-pub(super) struct Count {
-    pub empty: usize,
-    pub separate: usize,
-    pub shared: usize,
-    pub projected: usize,
-    pub joined: usize,
-    pub constrained: usize,
-    pub physical: usize,
-    pub nonstationary: usize,
-    pub stationary_bound: usize,
-    pub splits: [usize; 7],
-}
-
 #[derive(Clone, Copy)]
 struct Readout {
     range: I,
@@ -136,10 +122,9 @@ impl Problem {
         }
         stationary::project(&self.chart, d, common, v, g)
     }
-    pub fn price(&self, d: &Domain, goal: f64, work: &mut Count) -> Option<Step> {
+    pub fn price(&self, d: &Domain, goal: f64) -> Option<Step> {
         let mut rows = d.readouts(&self.table, self.patients.first()?.log_scale)?;
         if rows.is_empty() {
-            work.empty += 1;
             return Some(Step::bounded(0.));
         }
         let mut term = Term::ZERO;
@@ -148,7 +133,6 @@ impl Problem {
         }
         let mut best = valid(term.raw)?.upper();
         if best <= goal {
-            work.separate += 1;
             return Some(Step::bounded(best));
         }
         let linear = Linear::build(d, &self.table, &rows)?;
@@ -157,7 +141,6 @@ impl Problem {
         let mut intercept = valid(basic + term.radial)?;
         best = best.min(valid(intercept + price)?.upper());
         if best <= goal {
-            work.shared += 1;
             return Some(Step::bounded(best));
         }
         let mut prepared = None;
@@ -169,7 +152,6 @@ impl Problem {
                 intercept = valid(basic + p(term.radial.upper().min(q.upper())))?;
                 best = best.min(valid(intercept + price)?.upper());
                 if best <= goal {
-                    work.projected += 1;
                     return Some(Step::bounded(best));
                 }
             }
@@ -177,7 +159,6 @@ impl Problem {
                 if let Some(value) = joint.limit() {
                     best = best.min(valid(basic + value)?.upper());
                     if best <= goal {
-                        work.joined += 1;
                         return Some(Step::bounded(best));
                     }
                 }
@@ -190,7 +171,6 @@ impl Problem {
                 {
                     best = best.min(valid(basic + value)?.upper());
                     if best <= goal {
-                        work.constrained += 1;
                         return Some(Step::bounded(best));
                     }
                 }
@@ -200,12 +180,10 @@ impl Problem {
             let v = linear.physical(d, [d.state[10], d.state[11]], y)?;
             best = best.min(valid(intercept + v)?.upper());
             if best <= goal {
-                work.physical += 1;
                 return Some(Step::bounded(best));
             }
         }
         let Some(mut next) = self.candidates(d, &rows) else {
-            work.nonstationary += 1;
             return Some(Step::excluded(best));
         };
         let mut narrowed = next;
@@ -219,12 +197,10 @@ impl Problem {
         let contact = prepared.map(|(joint, cuts)| (joint, cuts, basic, goal));
         match gradient::intersect(self, d, &rows, &linear, &term, &mut narrowed, contact) {
             Some(gradient::Contact::Excluded) => {
-                work.nonstationary += 1;
                 return Some(Step::excluded(best));
             }
             Some(gradient::Contact::Retain) => next = narrowed,
             Some(gradient::Contact::Bounded(cap)) => {
-                work.stationary_bound += 1;
                 return Some(Step {
                     upper: best,
                     decision: Decision::Bounded(cap),

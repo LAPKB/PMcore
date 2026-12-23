@@ -1,4 +1,5 @@
 //! Numerical back end for ordinary deterministic equations with an opaque callback.
+use super::support;
 use faer::Mat;
 use pharmsol::Censor;
 use pmcore::algorithms::{Status, StopReason};
@@ -24,22 +25,7 @@ fn model(
     start: f64,
     free: bool,
 ) -> Result<EstimationProblem<ODE, NonParametric>> {
-    let t = Theta::from_parts(
-        Mat::from_fn(1, 1, |_, _| start),
-        ParameterSpace::bounded().add("u", 0., 1.),
-    )?;
-    let poly = ErrorPoly::new(0.1, 0., 0., 0.);
-    let err = if free {
-        AssayErrorModel::additive(poly, 0.1)
-    } else {
-        AssayErrorModel::additive_fixed(poly, 0.)
-    };
-    EstimationProblem::nonparametric(
-        eq,
-        Data::new(vec![subject]),
-        t,
-        AssayErrorModels::new().add("cp", err)?,
-    )
+    support::location_problem(eq, Data::new(vec![subject]), start, free)
 }
 fn one() -> Subject {
     Subject::builder("p").observation(0., 0.73, "cp").build()
@@ -142,18 +128,12 @@ fn verification_must_be_explicit_and_coherent() -> Result<()> {
 
 #[test]
 fn separated_subjects_get_corrected_population_weights() -> Result<()> {
-    let t = Theta::from_parts(
-        Mat::from_fn(1, 1, |_, _| 0.5),
-        ParameterSpace::bounded().add("u", 0., 1.),
-    )?;
+    let t = support::unit_grid(&[0.5])?;
     let data = Data::new(vec![
         Subject::builder("p").observation(0., 0., "cp").build(),
         Subject::builder("q").observation(0., 1., "cp").build(),
     ]);
-    let errors = AssayErrorModels::new().add(
-        "cp",
-        AssayErrorModel::additive_fixed(ErrorPoly::new(0.1, 0., 0., 0.), 0.),
-    )?;
+    let errors = support::assay(0.1)?;
     let f = EstimationProblem::nonparametric(plain(), data, t, errors)?.fit_with(cfg())?;
     // Symmetric mixture on the two observation locations. At separation
     // 10 SD the interior correction is far smaller than this tolerance.
@@ -168,13 +148,8 @@ fn separated_subjects_get_corrected_population_weights() -> Result<()> {
 #[cfg(feature = "dsl")]
 #[test]
 fn supported_analytical_law_can_be_checked_after_numerical_estimation() -> Result<()> {
-    use pharmsol::dsl::{compile_module_source_to_runtime, CompiledRuntimeModel};
     let src="name = decay\nkind = analytical\nparams = ke\nstates = central\noutputs = cp\nbolus(iv) -> central\nstructure = one_compartment\nout(cp) = central\n";
-    let CompiledRuntimeModel::Analytical(eq) =
-        compile_module_source_to_runtime(src, None, |_, _| {})?
-    else {
-        panic!("unexpected model")
-    };
+    let eq = support::analytical(src)?;
     let t = Theta::from_parts(
         Mat::from_fn(1, 1, |_, _| 1.3),
         ParameterSpace::bounded().add("ke", 0.05, 1.5),
@@ -183,10 +158,7 @@ fn supported_analytical_law_can_be_checked_after_numerical_estimation() -> Resul
         .bolus(0., 2., "iv")
         .observation(1., 2. * (-0.4f64).exp(), "cp")
         .build();
-    let err = AssayErrorModels::new().add(
-        "cp",
-        AssayErrorModel::additive_fixed(ErrorPoly::new(0.1, 0., 0., 0.), 0.),
-    )?;
+    let err = support::assay(0.1)?;
     let f = EstimationProblem::nonparametric(eq, Data::new(vec![s]), t, err)?.fit_with(cfg())?;
     assert!((f.objf() - (TAU * 0.01).ln()).abs() < 1e-8);
     let obj = f.objf();
@@ -203,14 +175,8 @@ fn supported_analytical_law_can_be_checked_after_numerical_estimation() -> Resul
 
 #[test]
 fn termination_reports_limits_and_counts_unique_initial_locations() -> Result<()> {
-    let t = Theta::from_parts(
-        Mat::from_fn(3, 1, |_, _| 0.3),
-        ParameterSpace::bounded().add("u", 0., 1.),
-    )?;
-    let err = AssayErrorModels::new().add(
-        "cp",
-        AssayErrorModel::additive_fixed(ErrorPoly::new(0.1, 0., 0., 0.), 0.),
-    )?;
+    let t = support::unit_grid(&[0.3; 3])?;
+    let err = support::assay(0.1)?;
     let f = EstimationProblem::nonparametric(plain(), Data::new(vec![one()]), t, err)?
         .fit_with(cfg().max_cycles(1).local_steps(0))?;
     assert_eq!(f.npbb_work().unwrap().initial_sites, 1);

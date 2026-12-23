@@ -1,5 +1,6 @@
 //! A wider absolute interval can accompany a proved improvement.
-use faer::Mat;
+use super::support;
+use super::support::unit_grid as grid;
 use pmcore::prelude::*;
 
 // Omit the same patient-specific constant for each law. Subtracting
@@ -16,28 +17,12 @@ fn log_mix(fit: &npbb::OdeFit, kernel: impl Fn(f64) -> f64) -> f64 {
 
 #[test]
 fn paired_gain_survives_checkpoint_and_terminal_selection() -> Result<()> {
-    let (eq, src) = npbb::ode_with_source! {
-        name: "location",
-        params: [u],
-        states: [central],
-        outputs: [cp],
-        diffeq: |_x, _t, dx| { dx[central] = 0.0; },
-        out: |_x, _t, y| { y[cp] = u; },
-    };
+    let (eq, src) = support::location();
     let data = Data::new(vec![
         Subject::builder("A").observation(0., -1e8, "cp").build(),
         Subject::builder("B").observation(0., 1.5, "cp").build(),
     ]);
-    let assay = AssayErrorModels::new().add(
-        "cp",
-        AssayErrorModel::additive_fixed(ErrorPoly::new(1., 0., 0., 0.), 0.),
-    )?;
-    let grid = |n| {
-        Theta::from_parts(
-            Mat::from_fn(n, 1, |i, _| i as f64),
-            ParameterSpace::bounded().add("u", 0., 1.),
-        )
-    };
+    let assay = support::assay(1.)?;
     let cfg = NpbbConfig::new()
         .directed(true)
         .local_steps(0)
@@ -46,13 +31,13 @@ fn paired_gain_survives_checkpoint_and_terminal_selection() -> Result<()> {
         .prune_at_end(false)
         .replay_only();
     let model = npbb::RegionalModel::new(src, &data, &assay, cfg.integration)?;
-    let old = grid(1)?;
+    let old = grid(&[0.])?;
     let old_w = Weights::uniform(1);
     // Ratios of the endpoint kernels are exp(-1e8 - 0.5) and e.
     // Ignoring the negligible first ratio gives this optimal second mass.
     let e = std::f64::consts::E;
     let p = (e - 2.) / (2. * (e - 1.));
-    let next = grid(2)?;
+    let next = grid(&[0., 1.])?;
     let next_w = Weights::from_vec(vec![1. - p, p]);
     let replay = npbb::OdeOptions::replay_only();
     let a = npbb::certify_ode(&model, &old, &old_w, replay)?.likelihood_interval;
@@ -91,16 +76,7 @@ fn a_fixed_shift_recovers_a_terminal_gain_with_or_without_shared_sites() -> Resu
         diffeq: |_x, _t, dx| { dx[central] = 0.0; },
         out: |_x, _t, y| { y[cp] = u; y[target] = u + 4000000.0 * u * (1.0 - u); },
     };
-    let fixed = || AssayErrorModel::additive_fixed(ErrorPoly::new(1., 0., 0., 0.), 0.);
-    let assay = AssayErrorModels::new()
-        .add("cp", fixed())?
-        .add("target", fixed())?;
-    let grid = |rows: &[f64]| {
-        Theta::from_parts(
-            Mat::from_fn(rows.len(), 1, |i, _| rows[i]),
-            ParameterSpace::bounded().add("u", 0., 1.),
-        )
-    };
+    let assay = support::fixed(&["cp", "target"], 1.)?;
     let cfg = NpbbConfig::new().max_new_sites(1);
     // In the second example the two populations share the site 0.5.
     // It fits C perfectly but contributes almost nothing to A and B.
@@ -190,19 +166,7 @@ fn adjacent_proofs_retain_the_gain_from_the_final_exchange() -> Result<()> {
         );
     }
     let data = Data::new(pts);
-    let mut assay = AssayErrorModels::new();
-    for output in ["extreme", "old", "new", "fixed"] {
-        assay = assay.add(
-            output,
-            AssayErrorModel::additive_fixed(ErrorPoly::new(1., 0., 0., 0.), 0.),
-        )?;
-    }
-    let grid = |rows: &[f64]| {
-        Theta::from_parts(
-            Mat::from_fn(rows.len(), 1, |i, _| rows[i]),
-            ParameterSpace::bounded().add("u", 0., 1.),
-        )
-    };
+    let assay = support::fixed(&["extreme", "old", "new", "fixed"], 1.)?;
     let cfg = NpbbConfig::new()
         .max_new_sites(1)
         .replay_only()

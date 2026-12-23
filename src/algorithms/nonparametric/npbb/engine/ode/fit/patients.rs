@@ -323,12 +323,10 @@ where
         rows.sort_by(|x, y| y.ll[i].total_cmp(&x.ll[i]));
         let mut starts = Vec::<(Vec<f64>, f64)>::new();
         for a in rows {
-            if starts.iter().any(|(x, _)| {
-                x.iter()
-                    .zip(&a.point)
-                    .zip(&self.span.widths)
-                    .all(|((&s, &v), &width)| (s - v).abs() < 0.25 * width)
-            }) {
+            if starts
+                .iter()
+                .any(|(x, _)| self.span.near(x, &a.point, 0.25))
+            {
                 continue;
             }
             starts.push((a.point.clone(), a.ll[i]));

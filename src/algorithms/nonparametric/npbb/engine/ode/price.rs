@@ -14,11 +14,7 @@ fn upper(x: I) -> Option<f64> {
     x.is_valid().then_some(x.upper())
 }
 
-pub(super) fn intersect(x: I, y: I) -> Option<I> {
-    let high = upper(x)?.min(upper(y)?);
-    let z = I::new(x.lower().max(y.lower()), high);
-    z.is_valid().then_some(z)
-}
+pub(super) use super::verify::intersect;
 
 // Write t = gᵀv + vᵀCv = dᵀv. The vector d is also needed by the
 // exponential remainder.

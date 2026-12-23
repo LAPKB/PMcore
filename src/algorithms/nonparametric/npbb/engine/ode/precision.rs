@@ -21,32 +21,16 @@ pub(super) fn width(a: I) -> f64 {
 }
 
 fn intersection(a: I, b: I) -> Result<I> {
-    ensure!(
-        a.is_valid() && b.is_valid(),
-        "invalid fixed-law score enclosure"
-    );
-    let r = I::new(a.lower().max(b.lower()), a.upper().min(b.upper()));
-    ensure!(
-        r.is_valid(),
-        "inconsistent ODE enclosures for the same fixed objective"
-    );
-    Ok(r)
+    verify::intersect(a, b)
+        .context("invalid or inconsistent ODE enclosures for the same fixed objective")
 }
 
 // Match the point replay's exact reduction order, including repeated
 // masses. The midpoint representation may add a final rounding unit.
-fn marginal(table: &[Vec<I>], plan: &[(usize, f64)]) -> Result<Vec<I>> {
+pub(super) fn marginal(table: &[Vec<I>], plan: &[(usize, f64)]) -> Result<Vec<I>> {
     let prepared = table
         .iter()
-        .map(|column| {
-            let mid = column.iter().map(|x| x.midpoint()).collect::<Vec<_>>();
-            let errors = column
-                .iter()
-                .zip(&mid)
-                .map(|(&x, &m)| (x - I::point(m)).magnitude())
-                .collect::<Vec<_>>();
-            (mid, errors)
-        })
+        .map(|column| verify::split_logs(column))
         .collect::<Vec<_>>();
     let columns = plan
         .iter()
@@ -111,6 +95,39 @@ fn selection(table: &[Vec<I>], plan: &[(usize, f64)], current: &[I], goal: f64) 
     ids
 }
 
+// Also used when refinement is scheduled by a finite support price.
+pub(super) fn tighten(
+    model: &RegionalModel,
+    points: &[Vec<f64>],
+    table: &mut [Vec<I>],
+    sites: Vec<usize>,
+    target: f64,
+    mut steps: usize,
+) -> Result<usize> {
+    let results = sites
+        .par_iter()
+        .map(|&j| model.ode_values_at_target(&points[j], target))
+        .collect::<Vec<_>>();
+    for (j, result) in sites.into_iter().zip(results) {
+        let (values, n) = match result {
+            Ok(r) => r,
+            Err(RegionError::Unresolved(_)) => continue,
+            Err(e) => return Err(e.into()),
+        };
+        steps = steps
+            .checked_add(n)
+            .context("integration step count overflow")?;
+        ensure!(
+            values.len() == model.subject_count(),
+            "incomplete ODE refinement"
+        );
+        for (slot, value) in table[j].iter_mut().zip(values) {
+            *slot = intersection(*slot, value)?;
+        }
+    }
+    Ok(steps)
+}
+
 /// Start at the original score, without integrating the initial sites twice.
 /// The caller may use the narrowed conditional intervals to construct Psi.
 pub(super) fn refine_table(
@@ -143,27 +160,7 @@ pub(super) fn refine_table(
         attempts = attempts
             .checked_add(sites.len())
             .context("site count overflow")?;
-        let results = sites
-            .par_iter()
-            .map(|&j| model.ode_values_at_target(&points[j], target))
-            .collect::<Vec<_>>();
-        for (j, result) in sites.into_iter().zip(results) {
-            let (values, n) = match result {
-                Ok(r) => r,
-                Err(RegionError::Unresolved(_)) => continue,
-                Err(e) => return Err(e.into()),
-            };
-            steps = steps
-                .checked_add(n)
-                .context("integration step count overflow")?;
-            ensure!(
-                values.len() == model.subject_count(),
-                "incomplete ODE refinement"
-            );
-            for (slot, value) in table[j].iter_mut().zip(values) {
-                *slot = intersection(*slot, value)?;
-            }
-        }
+        steps = tighten(model, points, table, sites, target, steps)?;
         let updated = marginal(table, plan)?;
         ensure!(
             updated.len() == current.len(),

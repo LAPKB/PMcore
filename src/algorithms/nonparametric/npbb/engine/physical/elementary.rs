@@ -1,6 +1,6 @@
 //! Directed bounds on the monotone elementary functions used by the verifier.
-//! Only the table entries and exceptional inputs require MPFR. Each Horner
-//! step is a single rounded multiply-add padded by one representable number.
+//! pharmsol supplies the exponential. For the logarithm, only the table and
+//! exceptional inputs require MPFR. Pad each fused Horner step by one float.
 use pharmsol::regions::{rounding_supported, Interval as I};
 use std::sync::LazyLock;
 
@@ -22,55 +22,9 @@ fn end<const UP: bool>(x: I) -> f64 {
     }
 }
 
-// Keep every table entry and product well inside the normal binary64 range.
-const LIMIT: i32 = 700;
-struct ExpTable {
-    whole: Vec<I>,
-    fraction: Vec<I>,
-}
-
-static EXP: LazyLock<ExpTable> = LazyLock::new(|| ExpTable {
-    whole: (-LIMIT..=LIMIT).map(|k| I::point(k as f64).exp()).collect(),
-    fraction: (0..128).map(|k| I::point(k as f64 / 128.).exp()).collect(),
-});
-
 #[inline]
-fn exp_end<const UP: bool>(table: &ExpTable, x: f64) -> f64 {
-    if x == 0. {
-        return 1.;
-    }
-    // Scaling by 128 and constructing i/128 are exact, including for
-    // negative x. The real remainder therefore belongs to [0, 1/128].
-    let i = (x * 128.).floor() as i32;
-    let a = end::<UP>(table.whole[(i.div_euclid(128) + LIMIT) as usize]);
-    let b = end::<UP>(table.fraction[i.rem_euclid(128) as usize]);
-    let r = pad::<UP>(x - i as f64 / 128.).clamp(0., 1. / 128.);
-    // P5(r) <= exp(r) <= P5(r) + 2 r^6 / 720 since exp(1/128) < 2.
-    // Absorb the upper remainder into r^5 with 1/120 + 2/(128*720).
-    let c = if UP { 770. / 92160. } else { 1. / 120. };
-    let mut y = pad::<UP>(c);
-    y = pad::<UP>(y.mul_add(r, pad::<UP>(1. / 24.)));
-    y = pad::<UP>(y.mul_add(r, pad::<UP>(1. / 6.)));
-    y = pad::<UP>(y.mul_add(r, 0.5));
-    y = pad::<UP>(y.mul_add(r, 1.));
-    y = pad::<UP>(y.mul_add(r, 1.));
-    pad::<UP>(pad::<UP>(a * b) * y)
-}
-
 pub(super) fn exp(x: I) -> I {
-    if !x.is_valid() || x.magnitude() > LIMIT as f64 || !rounding_supported() {
-        return x.exp();
-    }
-    let table = &*EXP;
-    let y = I::new(
-        exp_end::<false>(table, x.lower()),
-        exp_end::<true>(table, x.upper()),
-    );
-    if y.is_valid() {
-        y
-    } else {
-        x.exp()
-    }
+    x.fast_exp()
 }
 
 static LOG: LazyLock<Vec<I>> = LazyLock::new(|| {

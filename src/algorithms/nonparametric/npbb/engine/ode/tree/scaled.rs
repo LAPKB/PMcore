@@ -275,6 +275,28 @@ fn chart_weights(
     weight
 }
 
+// Fall back to the arithmetic midpoint if the log split rounded to an endpoint.
+fn midpoint(l: f64, h: f64, log: bool) -> f64 {
+    if log {
+        let m = l.sqrt() * h.sqrt();
+        if l < m && m < h {
+            return m;
+        }
+    }
+    l.midpoint(h)
+}
+fn scale_axis(cell: &Cell, pivots: [usize; 2]) -> Option<(usize, f64)> {
+    pivots
+        .into_iter()
+        .filter_map(|j| {
+            let (l, h) = cell[j];
+            let m = midpoint(l, h, l > 0. && h > 4. * l);
+            (l < m && m < h).then_some((j, m, (h - l) / h))
+        })
+        .max_by(|a, b| a.2.total_cmp(&b.2))
+        .map(|(j, m, _)| (j, m))
+}
+
 fn shape_axis(cell: &Cell, domain: &Cell, p: usize, weights: &[f64]) -> Option<(usize, f64, f64)> {
     cell.iter()
         .zip(domain)
@@ -284,12 +306,7 @@ fn shape_axis(cell: &Cell, domain: &Cell, p: usize, weights: &[f64]) -> Option<(
                 return None;
             }
             let log = a > 0. && b / a > 4. && (b / a).is_finite();
-            let m = if log {
-                l.sqrt() * h.sqrt()
-            } else {
-                l.midpoint(h)
-            };
-            let m = if l < m && m < h { m } else { l.midpoint(h) };
+            let m = midpoint(l, h, log);
             let width = if log {
                 (h / l).ln() / (b / a).ln()
             } else {

@@ -41,13 +41,7 @@ impl WideLaw {
         let rows = indices
             .into_iter()
             .map(|(j, mass)| {
-                let (ll, err) = raw[j]
-                    .iter()
-                    .map(|z| {
-                        let mid = z.midpoint();
-                        (mid, (*z - I::point(mid)).magnitude())
-                    })
-                    .unzip();
+                let (ll, err) = verify::split_logs(&raw[j]);
                 (ll, err, mass)
             })
             .collect();
