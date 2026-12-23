@@ -60,7 +60,7 @@ fn main() -> Result<()> {
         "cp",
         AssayErrorModel::additive(ErrorPoly::new(0.00119, 0.20, 0.0, 0.0), 0.0),
     )?;
-    EstimationProblem::nonparametric(sde, data, prior, error_models)?.fit_with(NpagConfig::new())?;
+    EstimationProblem::nonparametric(sde, data, prior, error_models)?.fit_with(NPAG::new())?;
 
     Ok(())
 }

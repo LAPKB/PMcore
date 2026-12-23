@@ -33,7 +33,7 @@ fn main() -> Result<()> {
 
     let problem = EstimationProblem::nonparametric(eq, data, prior, error_models)?;
 
-    let _result = problem.fit_with(NpagConfig::new())?;
+    let _result = problem.fit_with(NPAG::new())?;
 
     _result.write_outputs("outputs/bimodal_ke", PredictionGrid::new())?;
 

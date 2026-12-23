@@ -5,7 +5,7 @@
 //! - [`FitState`] describes the fit at a point in time: the problem (equation, data, error
 //!   models, prior), the current [`Solution`], and the cycle bookkeeping. It is the same for
 //!   every algorithm.
-//! - A [`Runner`] holds only what is specific to one algorithm (its configuration and any
+//! - A [`Runner`] holds only what is specific to one algorithm (its settings and any
 //!   adaptive state, such as NPAG's grid resolution) and knows how to run a single cycle.
 //!
 //! [`Fit`] pairs the two and owns everything around the cycle: the counter, the cycle cap, the
@@ -552,9 +552,7 @@ impl<E: Equation> Fit<E> {
 mod tests {
     use super::*;
     use crate::algorithms::nonparametric::testing;
-    use crate::algorithms::nonparametric::{
-        NcnpagConfig, NonParametricAlgorithm, NpagConfig, NpmapConfig, NpodConfig,
-    };
+    use crate::algorithms::nonparametric::{NonParametricAlgorithm, NCNPAG, NPAG, NPMAP, NPOD};
     use crate::estimation::nonparametric::Weights;
     use pharmsol::equation::ODE;
 
@@ -744,10 +742,10 @@ mod tests {
         let watches = |algorithm: NonParametricAlgorithm| -> Result<bool> {
             Ok(algorithm.start(testing::problem()?)?.stop_file.is_some())
         };
-        assert!(watches(NpagConfig::new().into())?);
-        assert!(watches(NpodConfig::new().into())?);
-        assert!(!watches(NpmapConfig::new().into())?);
-        assert!(!watches(NcnpagConfig::new().into())?);
+        assert!(watches(NPAG::new().into())?);
+        assert!(watches(NPOD::new().into())?);
+        assert!(!watches(NPMAP::new().into())?);
+        assert!(!watches(NCNPAG::new().into())?);
         Ok(())
     }
 }

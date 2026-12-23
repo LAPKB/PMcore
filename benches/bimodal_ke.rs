@@ -76,15 +76,15 @@ where
 }
 
 fn benchmark_bimodal_ke_npag(c: &mut Criterion) {
-    benchmark_algorithm(c, "bimodal_ke_npag", setup_npag, NpagConfig::new());
+    benchmark_algorithm(c, "bimodal_ke_npag", setup_npag, NPAG::new());
 }
 
 fn benchmark_bimodal_ke_npod(c: &mut Criterion) {
-    benchmark_algorithm(c, "bimodal_ke_npod", setup_npod, NpodConfig::new());
+    benchmark_algorithm(c, "bimodal_ke_npod", setup_npod, NPOD::new());
 }
 
 fn benchmark_bimodal_ke_postprob(c: &mut Criterion) {
-    benchmark_algorithm(c, "bimodal_ke_postprob", setup_postprob, NpmapConfig::new());
+    benchmark_algorithm(c, "bimodal_ke_postprob", setup_postprob, NPMAP::new());
 }
 
 criterion_group! {

@@ -100,6 +100,6 @@ fn main() -> Result<()> {
             "log_resistant_1",
             AssayErrorModel::proportional(ErrorPoly::new(0.1, 0.1, 0.0, 0.0), 1.0),
         )?;
-    EstimationProblem::nonparametric(eq, data, prior, error_models)?.fit_with(NpagConfig::new())?;
+    EstimationProblem::nonparametric(eq, data, prior, error_models)?.fit_with(NPAG::new())?;
     Ok(())
 }

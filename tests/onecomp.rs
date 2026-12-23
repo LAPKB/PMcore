@@ -61,8 +61,8 @@ fn test_one_compartment_npag() -> Result<()> {
         "cp",
         AssayErrorModel::additive(ErrorPoly::new(0.0, 0.10, 0.0, 0.0), 2.0),
     )?;
-    let result = EstimationProblem::nonparametric(eq, data, prior, error_models)?
-        .fit_with(NpagConfig::new())?;
+    let result =
+        EstimationProblem::nonparametric(eq, data, prior, error_models)?.fit_with(NPAG::new())?;
 
     // Check the results
     assert_eq!(result.cycles(), 31);
@@ -127,8 +127,8 @@ fn test_one_compartment_npod() -> Result<()> {
         "cp",
         AssayErrorModel::additive(ErrorPoly::new(0.0, 0.10, 0.0, 0.0), 2.0),
     )?;
-    let result = EstimationProblem::nonparametric(eq, data, prior, error_models)?
-        .fit_with(NpodConfig::new())?;
+    let result =
+        EstimationProblem::nonparametric(eq, data, prior, error_models)?.fit_with(NPOD::new())?;
 
     // Check the results
     assert_eq!(result.cycles(), 6);
@@ -200,7 +200,7 @@ fn test_one_compartment_postprob() -> Result<()> {
         AssayErrorModel::additive(ErrorPoly::new(0.0, 0.10, 0.0, 0.0), 2.0),
     )?;
     let result = EstimationProblem::nonparametric(eq, data, theta.clone(), error_models)?
-        .fit_with(NpmapConfig::new())?;
+        .fit_with(NPMAP::new())?;
 
     // NPMAP is a single reweighting pass
     assert_eq!(result.cycles(), 1);

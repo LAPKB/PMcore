@@ -20,7 +20,7 @@
 //! use pmcore::iov::DiffusionOptimize;
 //! use pmcore::iov::DiffusionConfig;
 //!
-//! let r_ode = problem.fit_with(NpagConfig::new())?;
+//! let r_ode = problem.fit_with(NPAG::new())?;
 //! let mut joint = r_ode.theta()
 //!     .with_added_parameter("ske", 1e-6, 1.0, 0.01)?;
 //!

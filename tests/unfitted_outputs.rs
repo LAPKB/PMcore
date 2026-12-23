@@ -60,7 +60,7 @@ fn cp_error_model() -> AssayErrorModel {
 
 fn fit(data: Data, error_models: AssayErrorModels) -> Result<NonParametricResult<ODE>> {
     EstimationProblem::nonparametric(model(), data, prior()?, error_models)?
-        .fit_with(NpagConfig::new().max_cycles(20))
+        .fit_with(NPAG::new().max_cycles(20))
 }
 
 #[test]

@@ -109,8 +109,8 @@ impl<E: Equation> NonParametricResult<E> {
     ///
     /// ```ignore
     /// let result = problem
-    ///     .fit_with(NpagConfig::new().max_cycles(100))?
-    ///     .chain(NpodConfig::new().max_cycles(50))?;
+    ///     .fit_with(NPAG::new().max_cycles(100))?
+    ///     .chain(NPOD::new().max_cycles(50))?;
     /// ```
     pub fn chain<A>(self, algorithm: A) -> anyhow::Result<NonParametricResult<E>>
     where
@@ -439,7 +439,7 @@ struct NonParametricResultJson<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::algorithms::nonparametric::{NpagConfig, NpodConfig};
+    use crate::algorithms::nonparametric::{NPAG, NPOD};
     use crate::estimation::EstimationProblem;
     use crate::model::ParameterSpace;
     use pharmsol::equation::metadata;
@@ -499,14 +499,14 @@ mod tests {
 
         let r1 = EstimationProblem::nonparametric(ode, data, prior, err)
             .unwrap()
-            .fit_with(NpagConfig::new().max_cycles(2))
+            .fit_with(NPAG::new().max_cycles(2))
             .unwrap();
 
         let n_spp = r1.theta().nspp();
         assert!(n_spp > 0, "NPAG should produce support points");
 
         // Chain into NPOD — should complete without error
-        let r2 = r1.chain(NpodConfig::new().max_cycles(1)).unwrap();
+        let r2 = r1.chain(NPOD::new().max_cycles(1)).unwrap();
 
         assert!(r2.theta().nspp() > 0);
         assert_eq!(r2.data().subjects().len(), 1);
@@ -530,13 +530,13 @@ mod tests {
 
         let r1 = EstimationProblem::nonparametric(ode, data, prior, err)
             .unwrap()
-            .fit_with(NpagConfig::new().max_cycles(5))
+            .fit_with(NPAG::new().max_cycles(5))
             .unwrap();
 
         let objf1 = r1.objf();
 
         // Chain into another NPAG run
-        let r2 = r1.chain(NpagConfig::new().max_cycles(3)).unwrap();
+        let r2 = r1.chain(NPAG::new().max_cycles(3)).unwrap();
 
         // Second run should not regress significantly
         assert!(
@@ -565,11 +565,11 @@ mod tests {
         // Run only 1 cycle — will be unconverged
         let r1 = EstimationProblem::nonparametric(ode, data, prior, err)
             .unwrap()
-            .fit_with(NpagConfig::new().max_cycles(1))
+            .fit_with(NPAG::new().max_cycles(1))
             .unwrap();
 
         // Chaining from unconverged should still work
-        let r2 = r1.chain(NpodConfig::new().max_cycles(1));
+        let r2 = r1.chain(NPOD::new().max_cycles(1));
         assert!(
             r2.is_ok(),
             "Chaining from unconverged result should succeed"
@@ -606,7 +606,7 @@ mod tests {
 
         let result = EstimationProblem::nonparametric(ode, data, prior, err)
             .unwrap()
-            .fit_with(NpagConfig::new().max_cycles(3))
+            .fit_with(NPAG::new().max_cycles(3))
             .unwrap();
 
         let predictions = result.predictions(PredictionGrid::new()).unwrap();
@@ -676,7 +676,7 @@ mod prediction_grid_tests {
     #[test]
     fn prediction_grid_adds_times_at_an_interval_up_to_tad_after_the_last_dose(
     ) -> anyhow::Result<()> {
-        let result = problem()?.fit_with(NpagConfig::new().progress(false).max_cycles(3))?;
+        let result = problem()?.fit_with(NPAG::new().progress(false).max_cycles(3))?;
         let times = |grid: PredictionGrid| -> anyhow::Result<Vec<f64>> {
             Ok(result
                 .predictions(grid)?
@@ -703,7 +703,7 @@ mod prediction_grid_tests {
 
     #[test]
     fn an_invalid_prediction_grid_is_an_error_and_costs_no_other_output() -> anyhow::Result<()> {
-        let result = problem()?.fit_with(NpagConfig::new().progress(false).max_cycles(1))?;
+        let result = problem()?.fit_with(NPAG::new().progress(false).max_cycles(1))?;
         for grid in [
             PredictionGrid::new().tad(12.0),
             PredictionGrid::every(0.0),

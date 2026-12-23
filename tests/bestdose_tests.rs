@@ -348,7 +348,7 @@ fn ncnpag_individualizes_toward_matching_point() -> Result<()> {
         prior,
         error_models(),
     )?
-    .fit_with(NcnpagConfig::default())?;
+    .fit_with(NCNPAG::default())?;
 
     // Weights remain a normalized distribution.
     let weight_sum: f64 = (0..posterior.weights().len())
@@ -379,7 +379,7 @@ fn npmap_reweights_toward_matching_point() -> Result<()> {
         prior,
         error_models(),
     )?
-    .fit_with(NpmapConfig::default())?;
+    .fit_with(NPMAP::default())?;
 
     let point = best_point(posterior.theta(), posterior.weights());
     assert!(
@@ -405,7 +405,7 @@ fn ncnpag_posterior_feeds_dose_optimization() -> Result<()> {
         prior,
         error_models(),
     )?
-    .fit_with(NcnpagConfig::default())?;
+    .fit_with(NCNPAG::default())?;
 
     let problem = BestDoseProblem::new(
         bolus_model(),

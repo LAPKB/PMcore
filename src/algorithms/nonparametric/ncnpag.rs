@@ -4,48 +4,9 @@ use pharmsol::prelude::simulator::Equation;
 use serde::{Deserialize, Serialize};
 
 use super::fit::{Fit, FitState, Runner};
-use super::npag::{Npag, NpagConfig};
+use super::npag::{NpagRunner, NPAG};
 use super::solution::Solution;
 use crate::estimation::nonparametric::{Theta, Weights};
-
-/// Configuration options for the non-collapsing NPAG (NCNPAG) algorithm.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct NcnpagConfig {
-    /// Number of NPAG cycles used to refine each surviving support point.
-    ///
-    /// `0` disables refinement, leaving a pure Bayesian reweighting of the input
-    /// grid. The default (`500`) matches the historical NPAGFULL behavior.
-    pub cycles: usize,
-    /// Whether to show NPAG progress output during refinement.
-    pub progress: bool,
-}
-
-impl Default for NcnpagConfig {
-    fn default() -> Self {
-        Self {
-            cycles: 500,
-            progress: false,
-        }
-    }
-}
-
-impl NcnpagConfig {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// Set the number of NPAG refinement cycles per support point (`0` to skip).
-    pub fn cycles(mut self, cycles: usize) -> Self {
-        self.cycles = cycles;
-        self
-    }
-
-    /// Enable or disable NPAG progress output during refinement.
-    pub fn progress(mut self, progress: bool) -> Self {
-        self.progress = progress;
-        self
-    }
-}
 
 /// Non-collapsing NPAG (NCNPAG) algorithm.
 ///
@@ -65,13 +26,56 @@ impl NcnpagConfig {
 /// The fit produces a standard
 /// [`NonParametricResult`](crate::estimation::nonparametric::NonParametricResult), so the
 /// `(theta, weights)` can be consumed exactly like any other fit.
-#[derive(Debug)]
-pub(crate) struct Ncnpag {
-    config: NcnpagConfig,
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct NCNPAG {
+    /// Number of NPAG cycles used to refine each surviving support point.
+    ///
+    /// `0` disables refinement, leaving a pure Bayesian reweighting of the input
+    /// grid. The default (`500`) matches the historical NPAGFULL behavior.
+    pub cycles: usize,
+    /// Whether to show NPAG progress output during refinement.
+    pub progress: bool,
 }
 
-impl Ncnpag {
-    pub(crate) fn new(config: NcnpagConfig) -> Self {
+/// The former name of [`NCNPAG`].
+#[deprecated(since = "0.31.0", note = "renamed to `NCNPAG`")]
+pub type NcnpagConfig = NCNPAG;
+
+impl Default for NCNPAG {
+    fn default() -> Self {
+        Self {
+            cycles: 500,
+            progress: false,
+        }
+    }
+}
+
+impl NCNPAG {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Set the number of NPAG refinement cycles per support point (`0` to skip).
+    pub fn cycles(mut self, cycles: usize) -> Self {
+        self.cycles = cycles;
+        self
+    }
+
+    /// Enable or disable NPAG progress output during refinement.
+    pub fn progress(mut self, progress: bool) -> Self {
+        self.progress = progress;
+        self
+    }
+}
+
+/// Runs [`NCNPAG`] in a single cycle.
+#[derive(Debug)]
+pub(crate) struct NcnpagRunner {
+    config: NCNPAG,
+}
+
+impl NcnpagRunner {
+    pub(crate) fn new(config: NCNPAG) -> Self {
         Self { config }
     }
 }
@@ -96,12 +100,12 @@ fn refine_points<E: Equation>(
         let single = Mat::from_fn(1, point.len(), |_r, c| point[c]);
         let single_theta = Theta::from_parts(single, parameter_space.clone())?;
 
-        let npag_config = NpagConfig {
+        let npag_config = NPAG {
             max_cycles: cycles,
             progress,
             ..Default::default()
         };
-        let npag = Npag::new(npag_config, &single_theta, state.error_models());
+        let npag = NpagRunner::new(npag_config, &single_theta, state.error_models());
         let nested = FitState::from_parts(
             state.equation().clone(),
             state.data().clone(),
@@ -152,7 +156,7 @@ fn refine_points<E: Equation>(
     Ok((refined_theta, refined_weights))
 }
 
-impl<E: Equation> Runner<E> for Ncnpag {
+impl<E: Equation> Runner<E> for NcnpagRunner {
     fn step(&mut self, state: &mut FitState<E>) -> Result<Solution> {
         // Likelihood of each fixed support point for the data.
         let mut theta = state.prior().clone();
@@ -252,7 +256,7 @@ mod tests {
     #[test]
     fn ncnpag_reports_one_cycle_with_neg2ll() -> anyhow::Result<()> {
         for cycles in [0, 2] {
-            let result = problem()?.fit_with(NcnpagConfig::new().cycles(cycles).progress(false))?;
+            let result = problem()?.fit_with(NCNPAG::new().cycles(cycles).progress(false))?;
 
             let log_likelihood = Solution::with_weights(
                 result.theta().clone(),

@@ -12,8 +12,9 @@
 //!
 //! # Algorithm Selection
 //!
-//! Use the [`NonParametricAlgorithm`] enum to select and configure an algorithm. Each
-//! variant wraps its algorithm-specific configuration struct (e.g. [`NpagConfig`]).
+//! Each algorithm is a struct that holds its settings, such as [`NPAG`]. Pass it to
+//! [`fit_with`](crate::estimation::EstimationProblem::fit_with). When the algorithm is only
+//! known at runtime, use the [`NonParametricAlgorithm`] enum.
 //!
 //! # Structure
 //!
@@ -48,12 +49,16 @@ pub mod npod;
 // Incremental fitting: step a fit cycle by cycle, or run it until a condition holds.
 pub mod controller;
 
-// Re-export per-algorithm configuration structs
+// Re-export the algorithms
 pub use error_optim::ErrorOptimConfig;
-pub use ncnpag::NcnpagConfig;
-pub use npag::NpagConfig;
-pub use npmap::NpmapConfig;
-pub use npod::NpodConfig;
+pub use ncnpag::NCNPAG;
+pub use npag::NPAG;
+pub use npmap::NPMAP;
+pub use npod::NPOD;
+
+// The former names of the algorithms
+#[allow(deprecated)]
+pub use {ncnpag::NcnpagConfig, npag::NpagConfig, npmap::NpmapConfig, npod::NpodConfig};
 
 // Re-export the incremental fitting API
 pub use controller::FitController;
@@ -63,15 +68,15 @@ use crate::estimation::nonparametric::NonParametricResult;
 use crate::estimation::{EstimationProblem, NonParametric};
 use anyhow::Result;
 use fit::{Fit, FitState, Runner};
-use ncnpag::Ncnpag;
-use npag::Npag;
-use npmap::Npmap;
-use npod::Npod;
+use ncnpag::NcnpagRunner;
+use npag::NpagRunner;
+use npmap::NpmapRunner;
+use npod::NpodRunner;
 use pharmsol::prelude::simulator::Equation;
 
 /// The non-parametric algorithms supported by PMcore.
 ///
-/// To run an algorithm, pass its configuration struct straight to
+/// To run an algorithm, pass its struct straight to
 /// [`fit_with`](crate::estimation::EstimationProblem::fit_with) or
 /// [`fit_controller`](crate::estimation::EstimationProblem::fit_controller). Each one exposes
 /// only the settings valid for its algorithm:
@@ -79,22 +84,22 @@ use pharmsol::prelude::simulator::Equation;
 /// ```no_run
 /// use pmcore::prelude::*;
 /// # fn run(problem: EstimationProblem<pmcore::prelude::ODE, NonParametric>) -> Result<()> {
-/// let result = problem.fit_with(NpagConfig::new().eps(0.1).max_cycles(500))?;
+/// let result = problem.fit_with(NPAG::new().eps(0.1).max_cycles(500))?;
 /// # let _ = result; Ok(())
 /// # }
 /// ```
 ///
 /// Use this enum when the algorithm is only known at runtime, for example when it comes from
-/// a settings file. Every configuration converts into it, and it can be passed to the same
+/// a settings file. Every algorithm converts into it, and it can be passed to the same
 /// functions:
 ///
 /// ```no_run
 /// use pmcore::prelude::*;
 /// # fn run(problem: EstimationProblem<pmcore::prelude::ODE, NonParametric>, use_npod: bool) -> Result<()> {
 /// let algorithm: NonParametricAlgorithm = if use_npod {
-///     NpodConfig::new().into()
+///     NPOD::new().into()
 /// } else {
-///     NpagConfig::new().into()
+///     NPAG::new().into()
 /// };
 /// let result = problem.fit_with(algorithm)?;
 /// # let _ = result; Ok(())
@@ -103,67 +108,46 @@ use pharmsol::prelude::simulator::Equation;
 #[derive(Debug, Clone)]
 pub enum NonParametricAlgorithm {
     /// Non-Parametric Adaptive Grid.
-    Npag(NpagConfig),
+    Npag(NPAG),
     /// Non-Parametric Optimal Design.
-    Npod(NpodConfig),
+    Npod(NPOD),
     /// Non-parametric maximum a posteriori (posterior probability reweighting).
-    Npmap(NpmapConfig),
+    Npmap(NPMAP),
     /// Non-collapsing NPAG (single-pass Bayesian reweighting of fixed support points).
-    Ncnpag(NcnpagConfig),
+    Ncnpag(NCNPAG),
 }
 
 impl Default for NonParametricAlgorithm {
     fn default() -> Self {
-        Self::npag()
+        NPAG::default().into()
     }
 }
 
-impl From<NpagConfig> for NonParametricAlgorithm {
-    fn from(config: NpagConfig) -> Self {
-        Self::Npag(config)
+impl From<NPAG> for NonParametricAlgorithm {
+    fn from(algorithm: NPAG) -> Self {
+        Self::Npag(algorithm)
     }
 }
 
-impl From<NpodConfig> for NonParametricAlgorithm {
-    fn from(config: NpodConfig) -> Self {
-        Self::Npod(config)
+impl From<NPOD> for NonParametricAlgorithm {
+    fn from(algorithm: NPOD) -> Self {
+        Self::Npod(algorithm)
     }
 }
 
-impl From<NpmapConfig> for NonParametricAlgorithm {
-    fn from(config: NpmapConfig) -> Self {
-        Self::Npmap(config)
+impl From<NPMAP> for NonParametricAlgorithm {
+    fn from(algorithm: NPMAP) -> Self {
+        Self::Npmap(algorithm)
     }
 }
 
-impl From<NcnpagConfig> for NonParametricAlgorithm {
-    fn from(config: NcnpagConfig) -> Self {
-        Self::Ncnpag(config)
+impl From<NCNPAG> for NonParametricAlgorithm {
+    fn from(algorithm: NCNPAG) -> Self {
+        Self::Ncnpag(algorithm)
     }
 }
 
 impl NonParametricAlgorithm {
-    /// The Non-Parametric Adaptive Grid (NPAG) algorithm with its default configuration.
-    pub fn npag() -> Self {
-        Self::Npag(NpagConfig::default())
-    }
-
-    /// The Non-Parametric Optimal Design (NPOD) algorithm with its default configuration.
-    pub fn npod() -> Self {
-        Self::Npod(NpodConfig::default())
-    }
-
-    /// The non-parametric maximum a posteriori (NPMAP) algorithm with its default
-    /// configuration.
-    pub fn npmap() -> Self {
-        Self::Npmap(NpmapConfig::default())
-    }
-
-    /// The non-collapsing NPAG (NCNPAG) algorithm with its default configuration.
-    pub fn ncnpag() -> Self {
-        Self::Ncnpag(NcnpagConfig::default())
-    }
-
     /// Set up a fit of `problem` with this algorithm, ready to run its first cycle.
     ///
     /// Both [`fit`](Algorithm::fit) and the stepping [`FitController`] build on this.
@@ -177,20 +161,20 @@ impl NonParametricAlgorithm {
         let (runner, max_cycles, iterative): (Box<dyn Runner<E>>, usize, bool) = match self {
             Self::Npag(config) => {
                 let max_cycles = config.max_cycles;
-                let runner = Npag::new(config, state.prior(), state.error_models());
+                let runner = NpagRunner::new(config, state.prior(), state.error_models());
                 (Box::new(runner), max_cycles, true)
             }
             Self::Npod(config) => {
                 let max_cycles = config.max_cycles;
                 (
-                    Box::new(Npod::new(config, state.error_models())),
+                    Box::new(NpodRunner::new(config, state.error_models())),
                     max_cycles,
                     true,
                 )
             }
             // Single-pass algorithms.
-            Self::Npmap(_) => (Box::new(Npmap), 1, false),
-            Self::Ncnpag(config) => (Box::new(Ncnpag::new(config)), 1, false),
+            Self::Npmap(_) => (Box::new(NpmapRunner), 1, false),
+            Self::Ncnpag(config) => (Box::new(NcnpagRunner::new(config)), 1, false),
         };
         let fit = Fit::new(state, runner, max_cycles);
         if iterative {
@@ -201,7 +185,7 @@ impl NonParametricAlgorithm {
     }
 }
 
-/// Every non-parametric algorithm (or its configuration) can be fitted directly.
+/// Every non-parametric algorithm can be fitted directly.
 impl<E, A> Algorithm<E, NonParametric> for A
 where
     E: Equation,

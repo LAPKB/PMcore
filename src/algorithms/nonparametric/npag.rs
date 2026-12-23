@@ -7,9 +7,17 @@ use super::fit::{FitState, Runner};
 use super::solution::Solution;
 use crate::estimation::nonparametric::{adaptative_grid, Psi, Theta, Weights};
 
-/// Configuration options for the Non-Parametric Adaptive Grid (NPAG) algorithm.
+/// The Non-Parametric Adaptive Grid (NPAG) algorithm and its settings.
+///
+/// ```no_run
+/// use pmcore::prelude::*;
+/// # fn run(problem: EstimationProblem<pmcore::prelude::ODE, NonParametric>) -> Result<()> {
+/// let result = problem.fit_with(NPAG::new().max_cycles(500))?;
+/// # let _ = result; Ok(())
+/// # }
+/// ```
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct NpagConfig {
+pub struct NPAG {
     pub eps: f64,
     pub min_eps: f64,
     /// The fit has stalled, and the grid is refined, once the log-likelihood changes by at most
@@ -28,7 +36,11 @@ pub struct NpagConfig {
     pub progress: bool,
 }
 
-impl Default for NpagConfig {
+/// The former name of [`NPAG`].
+#[deprecated(since = "0.31.0", note = "renamed to `NPAG`")]
+pub type NpagConfig = NPAG;
+
+impl Default for NPAG {
     fn default() -> Self {
         Self {
             eps: 0.2,
@@ -45,7 +57,7 @@ impl Default for NpagConfig {
     }
 }
 
-impl NpagConfig {
+impl NPAG {
     pub fn new() -> Self {
         Self::default()
     }
@@ -101,11 +113,11 @@ impl NpagConfig {
     }
 }
 
-/// NPAG's own state between cycles: its configuration, the adaptive grid resolution, and the
+/// NPAG's own state between cycles: its settings, the adaptive grid resolution, and the
 /// bookkeeping for its convergence test.
 #[derive(Debug)]
-pub(crate) struct Npag {
-    config: NpagConfig,
+pub(crate) struct NpagRunner {
+    config: NPAG,
     /// Bounds of each parameter; the grid is refined within them.
     ranges: Vec<(f64, f64)>,
     /// Grid resolution, as a fraction of each parameter's range.
@@ -116,8 +128,8 @@ pub(crate) struct Npag {
     error_optimizer: ErrorModelOptimizer,
 }
 
-impl Npag {
-    pub(crate) fn new(config: NpagConfig, prior: &Theta, error_models: &AssayErrorModels) -> Self {
+impl NpagRunner {
+    pub(crate) fn new(config: NPAG, prior: &Theta, error_models: &AssayErrorModels) -> Self {
         Self {
             ranges: prior.parameters().finite_ranges(),
             eps: config.eps,
@@ -128,7 +140,7 @@ impl Npag {
     }
 }
 
-impl<E: Equation> Runner<E> for Npag {
+impl<E: Equation> Runner<E> for NpagRunner {
     fn step(&mut self, state: &mut FitState<E>) -> Result<Solution> {
         let (theta, progress) = match state.solution() {
             None => (state.prior().clone(), self.config.progress),
@@ -202,7 +214,7 @@ mod tests {
 
     #[test]
     fn npag_runs_without_error() -> anyhow::Result<()> {
-        problem()?.fit_with(NpagConfig::new().progress(false))?;
+        problem()?.fit_with(NPAG::new().progress(false))?;
         Ok(())
     }
 
@@ -243,21 +255,41 @@ mod tests {
         assert!((pyl_objective(&shifted, &w) - (expected - 1000.0)).abs() < 1e-9);
     }
 
+    /// Code written with the former names keeps compiling.
+    #[test]
+    #[allow(deprecated)]
+    fn the_former_names_still_work() -> anyhow::Result<()> {
+        let config = NpagConfig {
+            max_cycles: 2,
+            ..NpagConfig::new().progress(false)
+        };
+        let result = problem()?.fit_with(config)?;
+        assert_eq!(result.cycles(), 2);
+
+        let _: [NonParametricAlgorithm; 3] = [
+            NpodConfig::new().into(),
+            NpmapConfig::new().into(),
+            NcnpagConfig::new().into(),
+        ];
+        let _: ParametricAlgorithm = SaemConfig::new().into();
+        Ok(())
+    }
+
     #[test]
     fn config_accepts_the_old_name_of_the_tolerance() -> anyhow::Result<()> {
-        let mut json = serde_json::to_value(NpagConfig::new())?;
+        let mut json = serde_json::to_value(NPAG::new())?;
         let config = json.as_object_mut().unwrap();
         config.remove("log_likelihood_tolerance").unwrap();
         config.insert("objective_tolerance".into(), 0.5.into());
 
-        let config: NpagConfig = serde_json::from_value(json)?;
+        let config: NPAG = serde_json::from_value(json)?;
         assert_eq!(config.log_likelihood_tolerance, 0.5);
         Ok(())
     }
 
     #[test]
     fn controller_exposes_a_consistent_solution_between_steps() -> anyhow::Result<()> {
-        let mut controller = problem()?.fit_controller(NpagConfig::new().progress(false))?;
+        let mut controller = problem()?.fit_controller(NPAG::new().progress(false))?;
         assert!(controller.last_cycle().is_none());
         assert!(controller.psi().is_none());
 
@@ -287,7 +319,7 @@ mod tests {
             Theta::sobol(&testing::parameters(), 3)?,
             testing::error_models(),
         )?;
-        let result = problem.fit_with(NpagConfig::new().progress(false).max_cycles(4))?;
+        let result = problem.fit_with(NPAG::new().progress(false).max_cycles(4))?;
         let cycles = result.cycle_log().cycles();
         assert_eq!(cycles.len(), 4);
 
@@ -309,7 +341,7 @@ mod tests {
 
     #[test]
     fn a_stopped_fit_stays_stopped() -> anyhow::Result<()> {
-        let mut controller = problem()?.fit_controller(NpagConfig::new().progress(false))?;
+        let mut controller = problem()?.fit_controller(NPAG::new().progress(false))?;
         controller.step()?;
         controller.request_stop();
 
@@ -327,7 +359,7 @@ mod tests {
     #[test]
     fn request_stop_keeps_the_reason_of_a_finished_fit() -> anyhow::Result<()> {
         let mut controller =
-            problem()?.fit_controller(NpagConfig::new().progress(false).max_cycles(2))?;
+            problem()?.fit_controller(NPAG::new().progress(false).max_cycles(2))?;
         let mut seen = Vec::new();
         while let Some(cycle) = controller.step()? {
             seen.push(cycle.cycle());
@@ -345,7 +377,7 @@ mod tests {
     fn run_until_sees_every_cycle_and_stops_when_asked() -> anyhow::Result<()> {
         let mut seen = Vec::new();
         let result = problem()?
-            .fit_controller(NpagConfig::new().progress(false))?
+            .fit_controller(NPAG::new().progress(false))?
             .run_until(|cycle| {
                 seen.push(cycle.cycle());
                 cycle.cycle() >= 5
@@ -361,7 +393,7 @@ mod tests {
     fn run_until_ends_with_the_algorithms_own_reason() -> anyhow::Result<()> {
         let mut calls = 0;
         let result = problem()?
-            .fit_controller(NpagConfig::new().progress(false).max_cycles(3))?
+            .fit_controller(NPAG::new().progress(false).max_cycles(3))?
             .run_until(|_| {
                 calls += 1;
                 false

@@ -52,7 +52,7 @@ impl<E: Equation> FitController<E> {
     /// ```no_run
     /// use pmcore::prelude::*;
     /// # fn run(problem: EstimationProblem<pmcore::prelude::ODE, NonParametric>) -> Result<()> {
-    /// let mut fit = problem.fit_controller(NpagConfig::new())?;
+    /// let mut fit = problem.fit_controller(NPAG::new())?;
     /// while let Some(cycle) = fit.step()? {
     ///     println!("cycle {} | -2LL {:.4}", cycle.cycle(), cycle.objf());
     /// }
@@ -115,7 +115,7 @@ impl<E: Equation> FitController<E> {
     /// use pmcore::prelude::*;
     /// # fn run(problem: EstimationProblem<pmcore::prelude::ODE, NonParametric>) -> Result<()> {
     /// let result = problem
-    ///     .fit_controller(NpagConfig::new())?
+    ///     .fit_controller(NPAG::new())?
     ///     .run_until(|cycle| {
     ///         println!("cycle {} | -2LL {:.4}", cycle.cycle(), cycle.objf());
     ///         cycle.cycle() >= 50
@@ -146,8 +146,8 @@ impl<E: Equation> FitController<E> {
 impl<E: Equation> EstimationProblem<E, NonParametric> {
     /// Start a fit you drive yourself, one [`step`](FitController::step) at a time.
     ///
-    /// Takes any non-parametric config (`NpagConfig`, `NpodConfig`, `NpmapConfig`,
-    /// `NcnpagConfig`) or a [`NonParametricAlgorithm`].
+    /// Takes any non-parametric algorithm ([`NPAG`](super::NPAG), [`NPOD`](super::NPOD),
+    /// [`NPMAP`](super::NPMAP), [`NCNPAG`](super::NCNPAG)) or a [`NonParametricAlgorithm`].
     pub fn fit_controller(
         self,
         algorithm: impl Into<NonParametricAlgorithm>,

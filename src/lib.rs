@@ -63,10 +63,13 @@ pub mod prelude {
     pub use crate::estimation::NonParametric;
     pub use crate::estimation::Parametric;
     pub use crate::estimation::{
-        ErrorModels, EstimationProblem, FitProgress, NcnpagConfig, NonParametricAlgorithm,
-        NonparametricCycleProgress, NpagConfig, NpmapConfig, NpodConfig, ParametricAlgorithm,
-        SaemConfig,
+        ErrorModels, EstimationProblem, FitProgress, NonParametricAlgorithm,
+        NonparametricCycleProgress, ParametricAlgorithm, NCNPAG, NPAG, NPMAP, NPOD, SAEM,
     };
+
+    // The former names of the algorithms
+    #[allow(deprecated)]
+    pub use crate::estimation::{NcnpagConfig, NpagConfig, NpmapConfig, NpodConfig, SaemConfig};
 
     pub use crate::model::parameter_space::{
         BoundedParameter, Parameter, ParameterScale, ParameterSpace, UnboundedParameter,

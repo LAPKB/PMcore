@@ -5,24 +5,28 @@ use serde::{Deserialize, Serialize};
 use super::fit::{FitState, Runner};
 use super::solution::Solution;
 
-/// Configuration options for the non-parametric maximum a posteriori (NPMAP) algorithm
+/// Non-parametric maximum a posteriori (NPMAP) algorithm.
+///
+/// Reweights the prior support points by their likelihood given the data, in a single pass:
+/// the support points themselves are left unchanged.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
-pub struct NpmapConfig {}
+pub struct NPMAP {}
 
-impl NpmapConfig {
+/// The former name of [`NPMAP`].
+#[deprecated(since = "0.31.0", note = "renamed to `NPMAP`")]
+pub type NpmapConfig = NPMAP;
+
+impl NPMAP {
     pub fn new() -> Self {
         Self::default()
     }
 }
 
-/// Non-parametric maximum a posteriori (NPMAP) algorithm.
-///
-/// Reweights the prior support points by their likelihood given the data, in a single pass:
-/// the support points themselves are left unchanged.
+/// Runs [`NPMAP`] in a single cycle.
 #[derive(Debug)]
-pub(crate) struct Npmap;
+pub(crate) struct NpmapRunner;
 
-impl<E: Equation> Runner<E> for Npmap {
+impl<E: Equation> Runner<E> for NpmapRunner {
     fn step(&mut self, state: &mut FitState<E>) -> Result<Solution> {
         state.estimate(state.prior().clone(), false)
     }
@@ -41,7 +45,7 @@ mod tests {
 
     #[test]
     fn npmap_reports_neg2ll_like_every_other_algorithm() -> anyhow::Result<()> {
-        let result = problem()?.fit_with(NpmapConfig::new())?;
+        let result = problem()?.fit_with(NPMAP::new())?;
 
         let (_, log_likelihood) = burke(result.psi())?;
         approx::assert_relative_eq!(result.objf(), -2.0 * log_likelihood, epsilon = 1e-10);

@@ -113,7 +113,7 @@ fn concentration_target<E: Equation + EquationMetadataSource + Send + 'static>(
         theta.clone(),
         ems.clone(),
     )?
-    .fit_with(NcnpagConfig::default())?;
+    .fit_with(NCNPAG::default())?;
 
     let post_theta = posterior.theta().clone();
     let post_weights = posterior.weights().clone();

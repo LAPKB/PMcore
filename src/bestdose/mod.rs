@@ -22,14 +22,14 @@
 //! #            target: pharmsol::prelude::Subject) -> anyhow::Result<()> {
 //! // 1. Fit the population model with any algorithm.
 //! let fit = EstimationProblem::nonparametric(eq.clone(), pop_data, prior_theta, ems.clone())?
-//!     .fit_with(NpagConfig::default())?;
+//!     .fit_with(NPAG::default())?;
 //!
 //! // 2. Choose the distribution: patient-specific posterior (past data) or population.
 //! let (theta, weights) = match past_data {
 //!     Some(past) => {
 //!         let post = EstimationProblem::nonparametric(
 //!                 eq.clone(), data::Data::new(vec![past]), fit.theta().clone(), ems.clone())?
-//!             .fit_with(NcnpagConfig::default())?; // or NpmapConfig::default()
+//!             .fit_with(NCNPAG::default())?; // or NPMAP::default()
 //!         (post.theta().clone(), post.weights().clone())
 //!     }
 //!     None => (fit.theta().clone(), fit.weights().clone()),

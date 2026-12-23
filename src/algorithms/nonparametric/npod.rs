@@ -10,10 +10,10 @@ use super::fit::{FitState, Runner};
 use super::solution::Solution;
 use crate::estimation::nonparametric::Theta;
 
-/// Configuration options for the Non-Parametric Optimal Design (NPOD) algorithm.
+/// The Non-Parametric Optimal Design (NPOD) algorithm and its settings.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
-pub struct NpodConfig {
+pub struct NPOD {
     /// Maximum number of cycles to run the algorithm for.
     pub max_cycles: usize,
     /// Converged once the log-likelihood changes by at most this much in a cycle.
@@ -33,7 +33,11 @@ pub struct NpodConfig {
     pub progress: bool,
 }
 
-impl NpodConfig {
+/// The former name of [`NPOD`].
+#[deprecated(since = "0.31.0", note = "renamed to `NPOD`")]
+pub type NpodConfig = NPOD;
+
+impl NPOD {
     pub fn new() -> Self {
         Self::default()
     }
@@ -74,7 +78,7 @@ impl NpodConfig {
     }
 }
 
-impl Default for NpodConfig {
+impl Default for NPOD {
     fn default() -> Self {
         Self {
             max_cycles: 100,
@@ -88,15 +92,15 @@ impl Default for NpodConfig {
     }
 }
 
-/// NPOD's own state between cycles: its configuration and the error-model optimizer.
+/// NPOD's own state between cycles: its settings and the error-model optimizer.
 #[derive(Debug)]
-pub(crate) struct Npod {
-    config: NpodConfig,
+pub(crate) struct NpodRunner {
+    config: NPOD,
     error_optimizer: ErrorModelOptimizer,
 }
 
-impl Npod {
-    pub(crate) fn new(config: NpodConfig, error_models: &AssayErrorModels) -> Self {
+impl NpodRunner {
+    pub(crate) fn new(config: NPOD, error_models: &AssayErrorModels) -> Self {
         Self {
             error_optimizer: ErrorModelOptimizer::new(config.error_optim.clone(), error_models),
             config,
@@ -104,7 +108,7 @@ impl Npod {
     }
 }
 
-impl<E: Equation> Runner<E> for Npod {
+impl<E: Equation> Runner<E> for NpodRunner {
     fn step(&mut self, state: &mut FitState<E>) -> Result<Solution> {
         let (theta, progress) = match state.solution() {
             None => (state.prior().clone(), self.config.progress),
@@ -175,7 +179,7 @@ mod tests {
     fn log_likelihood_tolerance_decides_convergence() -> anyhow::Result<()> {
         // The objective can't change in the first cycle, so the earliest NPOD can converge is
         // the second.
-        let config = NpodConfig::new()
+        let config = NPOD::new()
             .progress(false)
             .log_likelihood_tolerance(f64::INFINITY);
         let result = problem()?.fit_with(config)?;
@@ -186,7 +190,7 @@ mod tests {
     }
 
     /// The number of support points left after one NPOD cycle on a small population.
-    fn support_points_after_one_cycle(config: NpodConfig) -> anyhow::Result<usize> {
+    fn support_points_after_one_cycle(config: NPOD) -> anyhow::Result<usize> {
         let config = config.progress(false).max_cycles(1);
         let result = problem_with(population())?.fit_with(config)?;
         Ok(result.theta().nspp())
@@ -194,11 +198,10 @@ mod tests {
 
     #[test]
     fn prune_threshold_and_qr_tolerance_decide_which_points_survive() -> anyhow::Result<()> {
-        let unpruned = support_points_after_one_cycle(NpodConfig::new().prune_threshold(0.0))?;
-        let pruned = support_points_after_one_cycle(NpodConfig::new())?;
-        let coarse_qr = support_points_after_one_cycle(
-            NpodConfig::new().prune_threshold(0.0).qr_tolerance(0.9),
-        )?;
+        let unpruned = support_points_after_one_cycle(NPOD::new().prune_threshold(0.0))?;
+        let pruned = support_points_after_one_cycle(NPOD::new())?;
+        let coarse_qr =
+            support_points_after_one_cycle(NPOD::new().prune_threshold(0.0).qr_tolerance(0.9))?;
 
         assert!(pruned < unpruned, "{pruned} < {unpruned}");
         assert!(coarse_qr < unpruned, "{coarse_qr} < {unpruned}");
@@ -207,9 +210,9 @@ mod tests {
 
     #[test]
     fn config_without_the_newer_fields_still_deserializes() -> anyhow::Result<()> {
-        let config: NpodConfig = serde_json::from_str(r#"{"max_cycles": 7, "progress": false}"#)?;
+        let config: NPOD = serde_json::from_str(r#"{"max_cycles": 7, "progress": false}"#)?;
 
-        let defaults = NpodConfig::default();
+        let defaults = NPOD::default();
         assert_eq!(config.max_cycles, 7);
         assert!(!config.progress);
         assert_eq!(

@@ -7,14 +7,14 @@ use serde::{Deserialize, Serialize};
 
 /// Defines an algorithm that can fit an [`EstimationProblem`] to produce a result.
 ///
-/// Implementors are the lightweight, user-facing configuration structs (e.g.
-/// `NpagConfig`). The heavy, mutable execution state used while fitting is an
-/// internal implementation detail.
+/// Implementors are the user-facing algorithm structs, such as
+/// [`NPAG`](crate::algorithms::nonparametric::NPAG), which hold only their settings. The
+/// mutable state used while fitting is an internal implementation detail.
 pub trait Algorithm<E: Equation, F: Framework> {
     /// The specific result struct (e.g. `NonParametricResult<E>`).
     type Output: FitResult;
 
-    /// Consumes the configuration and the problem, runs the optimization to
+    /// Consumes the algorithm and the problem, runs the optimization to
     /// completion, and returns the strictly-typed result.
     fn fit(self, problem: EstimationProblem<E, F>) -> Result<Self::Output>;
 }
@@ -24,7 +24,7 @@ pub mod nonparametric;
 pub mod parametric;
 
 impl<E: Equation, F: Framework> EstimationProblem<E, F> {
-    /// Consumes the problem and an algorithm configuration, runs the fit to
+    /// Consumes the problem and an algorithm, runs the fit to
     /// completion, and returns the result.
     pub fn fit_with<A>(self, algorithm: A) -> Result<A::Output>
     where

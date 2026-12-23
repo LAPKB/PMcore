@@ -1,8 +1,11 @@
 use serde::{Deserialize, Serialize};
 
+/// The Stochastic Approximation Expectation-Maximization (SAEM) algorithm and its settings.
+///
+/// Fitting with it is not implemented yet.
 #[derive(Debug, Deserialize, Clone, Serialize)]
 #[serde(deny_unknown_fields, default)]
-pub struct SaemConfig {
+pub struct SAEM {
     pub k1_iterations: usize,
     pub k2_iterations: usize,
     pub burn_in: usize,
@@ -29,7 +32,11 @@ pub struct SaemConfig {
     pub fix_seed: bool,
 }
 
-impl Default for SaemConfig {
+/// The former name of [`SAEM`].
+#[deprecated(since = "0.31.0", note = "renamed to `SAEM`")]
+pub type SaemConfig = SAEM;
+
+impl Default for SAEM {
     fn default() -> Self {
         Self {
             k1_iterations: 300,
@@ -60,8 +67,8 @@ impl Default for SaemConfig {
     }
 }
 
-impl SaemConfig {
-    /// Creates a new `SaemConfig` with default values.
+impl SAEM {
+    /// Creates a new `SAEM` with default values.
     pub fn new() -> Self {
         Self::default()
     }
