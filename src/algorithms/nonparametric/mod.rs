@@ -1,8 +1,7 @@
 //! Non-parametric algorithm implementations
 //!
-//! This module contains the trait definition and implementations for non-parametric
-//! population pharmacokinetic algorithms. These algorithms estimate the population
-//! distribution as a discrete set of support points with associated probability weights.
+//! These algorithms estimate the population distribution as a discrete set of support points
+//! with associated probability weights.
 //!
 //! # Available Algorithms
 //!

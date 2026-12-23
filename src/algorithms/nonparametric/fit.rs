@@ -36,7 +36,7 @@ const STOP_FILE: &str = "stop";
 
 /// One non-parametric algorithm: how a single cycle turns the previous solution into the next.
 pub(crate) trait Runner<E: Equation>: Send + Sync {
-    /// Run cycle [`state.cycle()`](FitState::cycle) and return its solution.
+    /// Run one cycle and return its solution.
     ///
     /// [`state.solution()`](FitState::solution) is the previous cycle's solution, or `None` in
     /// the first cycle, when the fit starts from [`state.prior()`](FitState::prior). A runner
@@ -72,7 +72,7 @@ pub(crate) struct FitState<E: Equation> {
     prior: Theta,
     /// The solution of the last completed cycle, or `None` before the first one.
     solution: Option<Solution>,
-    /// The current cycle, starting at 1 (0 before the first cycle runs).
+    /// The number of cycles completed so far.
     cycle: usize,
     status: Status,
     cycle_log: CycleLog,
@@ -133,12 +133,14 @@ impl<E: Equation> FitState<E> {
         self.solution.as_ref()
     }
 
-    pub(crate) fn cycle(&self) -> usize {
-        self.cycle
+    /// Why the fit stopped, or `None` while it's still running.
+    pub(crate) fn stop_reason(&self) -> Option<StopReason> {
+        self.status.stop_reason()
     }
 
-    pub(crate) fn status(&self) -> &Status {
-        &self.status
+    /// The last completed cycle, or `None` before the first one.
+    pub(crate) fn last_cycle(&self) -> Option<&NPCycle> {
+        self.cycle_log.cycles().last()
     }
 
     /// Absolute change in log-likelihood from the stored solution to `next` (`None` if there
@@ -487,18 +489,20 @@ impl<E: Equation> Fit<E> {
         &self.state
     }
 
-    /// Run the next cycle, record it in the cycle log, and return the new [`Status`].
+    /// Run the next cycle, record it in the cycle log, and return it.
     ///
-    /// Once the fit has stopped, this does nothing and returns the final status.
-    pub(crate) fn step(&mut self) -> Result<Status> {
+    /// Once the fit has stopped, this does nothing and returns `None`.
+    pub(crate) fn step(&mut self) -> Result<Option<&NPCycle>> {
         if self.state.status.is_stop() {
-            return Ok(self.state.status.clone());
+            return Ok(None);
         }
-        self.state.cycle += 1;
-        let span = tracing::info_span!("", "{}", format!("Cycle {}", self.state.cycle));
+        let cycle = self.state.cycle + 1;
+        let span = tracing::info_span!("", "{}", format!("Cycle {cycle}"));
         let _enter = span.enter();
 
         let solution = self.runner.step(&mut self.state)?;
+        // Only a cycle that succeeds counts, so a retry gets the same number.
+        self.state.cycle = cycle;
         let converged = self.runner.converged(&self.state, &solution);
         self.state.log_cycle_summary(&solution);
 
@@ -509,7 +513,7 @@ impl<E: Equation> Fit<E> {
             self.limit_reached().map_or(Status::Continue, Status::Stop)
         };
         self.state.complete_cycle(solution);
-        Ok(self.state.status.clone())
+        Ok(self.state.last_cycle())
     }
 
     /// Why the fit must stop although it has not converged, if it must.
@@ -527,9 +531,7 @@ impl<E: Equation> Fit<E> {
 
     /// Run cycles until the fit stops. Does nothing if it already has.
     pub(crate) fn run(&mut self) -> Result<()> {
-        while self.state.status.is_continue() {
-            self.step()?;
-        }
+        while self.step()?.is_some() {}
         Ok(())
     }
 
@@ -589,12 +591,17 @@ mod tests {
     fn a_watched_fit_stops_once_the_stop_file_appears() -> Result<()> {
         let path = stop_file("appears");
         let mut fit = idle_fit().watch_stop_file_at(&path)?;
-        assert_eq!(fit.step()?, Status::Continue);
+        assert!(fit.step()?.is_some());
+        assert_eq!(fit.state().stop_reason(), None);
 
         fs::write(&path, "")?;
-        let status = fit.step();
+        let ran = fit.step().map(|cycle| cycle.is_some());
         fs::remove_file(&path)?;
-        assert_eq!(status?, Status::Stop(StopReason::StopFile));
+        assert!(
+            ran?,
+            "the cycle during which the file appeared still completes"
+        );
+        assert_eq!(fit.state().stop_reason(), Some(StopReason::StopFile));
         Ok(())
     }
 
@@ -605,7 +612,8 @@ mod tests {
 
         let mut fit = idle_fit().watch_stop_file_at(&path)?;
         assert!(!path.exists());
-        assert_eq!(fit.step()?, Status::Continue);
+        fit.step()?;
+        assert_eq!(fit.state().stop_reason(), None);
         Ok(())
     }
 
@@ -616,10 +624,11 @@ mod tests {
         fs::write(&path, "")?;
 
         let mut fit = idle_fit();
-        let status = fit.step();
+        let ran = fit.step().map(|cycle| cycle.is_some());
         let still_there = path.exists();
         fs::remove_file(&path)?;
-        assert_eq!(status?, Status::Continue);
+        assert!(ran?);
+        assert_eq!(fit.state().stop_reason(), None);
         assert!(still_there);
         Ok(())
     }
@@ -648,7 +657,8 @@ mod tests {
     fn a_fit_stopped_before_its_first_cycle_has_no_result() {
         let mut fit = idle_fit();
         fit.request_stop();
-        assert_eq!(fit.step().unwrap(), Status::Stop(StopReason::Aborted));
+        assert!(fit.step().unwrap().is_none());
+        assert_eq!(fit.state().stop_reason(), Some(StopReason::Aborted));
         assert!(fit.into_result().is_err());
 
         assert!(idle_fit().into_result().is_err());
@@ -697,8 +707,11 @@ mod tests {
         assert!(fit.step().is_err());
         assert!(fit.state().solution().is_none());
 
-        assert_eq!(fit.step()?, Status::Stop(StopReason::Converged));
+        assert!(fit.step()?.is_some());
+        assert_eq!(fit.state().stop_reason(), Some(StopReason::Converged));
+        assert_eq!(fit.state().last_cycle().map(NPCycle::cycle), Some(1));
         let result = fit.into_result()?;
+        assert_eq!(result.cycles(), 1);
         assert_eq!(result.cycle_log().cycles().len(), 1);
         Ok(())
     }

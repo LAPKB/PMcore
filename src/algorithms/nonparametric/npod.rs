@@ -17,7 +17,10 @@ pub struct NpodConfig {
     /// Maximum number of cycles to run the algorithm for.
     pub max_cycles: usize,
     /// Converged once the log-likelihood changes by at most this much in a cycle.
-    pub objective_tolerance: f64,
+    ///
+    /// The cycle log reports the change in −2 × log-likelihood
+    /// ([`delta_objf`](crate::estimation::nonparametric::NPCycle::delta_objf)), twice as large.
+    pub log_likelihood_tolerance: f64,
     /// Minimum distance between a new candidate point and the existing support points.
     pub min_distance: f64,
     /// Support points with at most this fraction of the largest weight are dropped.
@@ -40,8 +43,8 @@ impl NpodConfig {
         self
     }
 
-    pub fn objective_tolerance(mut self, tolerance: f64) -> Self {
-        self.objective_tolerance = tolerance;
+    pub fn log_likelihood_tolerance(mut self, tolerance: f64) -> Self {
+        self.log_likelihood_tolerance = tolerance;
         self
     }
 
@@ -75,7 +78,7 @@ impl Default for NpodConfig {
     fn default() -> Self {
         Self {
             max_cycles: 100,
-            objective_tolerance: 1e-2,
+            log_likelihood_tolerance: 1e-2,
             min_distance: 1e-4,
             prune_threshold: 1e-3,
             qr_tolerance: 1e-8,
@@ -117,11 +120,11 @@ impl<E: Equation> Runner<E> for Npod {
         self.error_optimizer.optimize(state, solution)
     }
 
-    /// NPOD has converged once the log-likelihood changes by at most `objective_tolerance`.
+    /// NPOD has converged once the log-likelihood changes by at most `log_likelihood_tolerance`.
     fn converged(&mut self, state: &FitState<E>, solution: &Solution) -> bool {
         state
             .log_likelihood_change(solution)
-            .is_some_and(|change| change <= self.config.objective_tolerance)
+            .is_some_and(|change| change <= self.config.log_likelihood_tolerance)
     }
 }
 
@@ -169,16 +172,16 @@ mod tests {
     use crate::algorithms::StopReason;
 
     #[test]
-    fn objective_tolerance_decides_convergence() -> anyhow::Result<()> {
+    fn log_likelihood_tolerance_decides_convergence() -> anyhow::Result<()> {
         // The objective can't change in the first cycle, so the earliest NPOD can converge is
         // the second.
         let config = NpodConfig::new()
             .progress(false)
-            .objective_tolerance(f64::INFINITY);
+            .log_likelihood_tolerance(f64::INFINITY);
         let result = problem()?.fit_with(config)?;
 
         assert_eq!(result.cycles(), 2);
-        assert_eq!(result.stop_reason(), Some(&StopReason::Converged));
+        assert_eq!(result.stop_reason(), Some(StopReason::Converged));
         Ok(())
     }
 
@@ -209,7 +212,10 @@ mod tests {
         let defaults = NpodConfig::default();
         assert_eq!(config.max_cycles, 7);
         assert!(!config.progress);
-        assert_eq!(config.objective_tolerance, defaults.objective_tolerance);
+        assert_eq!(
+            config.log_likelihood_tolerance,
+            defaults.log_likelihood_tolerance
+        );
         assert_eq!(config.min_distance, defaults.min_distance);
         assert_eq!(config.prune_threshold, defaults.prune_threshold);
         assert_eq!(config.qr_tolerance, defaults.qr_tolerance);

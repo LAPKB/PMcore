@@ -12,8 +12,13 @@ use crate::estimation::nonparametric::{adaptative_grid, Psi, Theta, Weights};
 pub struct NpagConfig {
     pub eps: f64,
     pub min_eps: f64,
-    /// The objective stalls once the log-likelihood changes by at most this much in a cycle.
-    pub objective_tolerance: f64,
+    /// The fit has stalled, and the grid is refined, once the log-likelihood changes by at most
+    /// this much in a cycle.
+    ///
+    /// The cycle log reports the change in −2 × log-likelihood
+    /// ([`delta_objf`](crate::estimation::nonparametric::NPCycle::delta_objf)), twice as large.
+    #[serde(alias = "objective_tolerance")]
+    pub log_likelihood_tolerance: f64,
     pub pyl_tolerance: f64,
     pub prune_threshold: f64,
     pub qr_tolerance: f64,
@@ -28,7 +33,7 @@ impl Default for NpagConfig {
         Self {
             eps: 0.2,
             min_eps: 1e-4,
-            objective_tolerance: 1e-4,
+            log_likelihood_tolerance: 1e-4,
             pyl_tolerance: 1e-2,
             prune_threshold: 1e-3,
             qr_tolerance: 1e-8,
@@ -55,8 +60,8 @@ impl NpagConfig {
         self
     }
 
-    pub fn objective_tolerance(mut self, tolerance: f64) -> Self {
-        self.objective_tolerance = tolerance;
+    pub fn log_likelihood_tolerance(mut self, tolerance: f64) -> Self {
+        self.log_likelihood_tolerance = tolerance;
         self
     }
 
@@ -159,7 +164,7 @@ impl<E: Equation> Runner<E> for Npag {
 
         let stalled = state
             .log_likelihood_change(solution)
-            .is_some_and(|change| change <= self.config.objective_tolerance);
+            .is_some_and(|change| change <= self.config.log_likelihood_tolerance);
         if !stalled || self.eps <= self.config.min_eps {
             return false;
         }
@@ -193,7 +198,6 @@ fn pyl_objective(psi: &Psi, w: &Weights) -> f64 {
 mod tests {
     use super::{pyl_objective, Psi, Weights};
     use crate::algorithms::nonparametric::testing::{self, problem};
-    use crate::algorithms::{Status, StopReason};
     use crate::prelude::*;
 
     #[test]
@@ -240,24 +244,35 @@ mod tests {
     }
 
     #[test]
+    fn config_accepts_the_old_name_of_the_tolerance() -> anyhow::Result<()> {
+        let mut json = serde_json::to_value(NpagConfig::new())?;
+        let config = json.as_object_mut().unwrap();
+        config.remove("log_likelihood_tolerance").unwrap();
+        config.insert("objective_tolerance".into(), 0.5.into());
+
+        let config: NpagConfig = serde_json::from_value(json)?;
+        assert_eq!(config.log_likelihood_tolerance, 0.5);
+        Ok(())
+    }
+
+    #[test]
     fn controller_exposes_a_consistent_solution_between_steps() -> anyhow::Result<()> {
         let mut controller = problem()?.fit_controller(NpagConfig::new().progress(false))?;
-        assert!(controller.theta().is_none());
-        assert!(controller.weights().is_none());
+        assert!(controller.last_cycle().is_none());
         assert!(controller.psi().is_none());
-        assert_eq!(controller.log_likelihood(), None);
-        assert_eq!(controller.objf(), None);
 
-        for _ in 0..3 {
-            controller.step()?;
-            let nspp = controller.theta().expect("set after a step").nspp();
-            assert_eq!(controller.weights().expect("set after a step").len(), nspp);
-            let psi = controller.psi().expect("set after a step");
-            assert_eq!(psi.matrix().ncols(), nspp);
-            let log_likelihood = controller.log_likelihood().expect("set after a step");
-            assert_eq!(controller.objf(), Some(-2.0 * log_likelihood));
+        for expected in 1..=3 {
+            let cycle = controller.step()?.expect("still running");
+            let nspp = cycle.nspp();
+            assert_eq!(cycle.cycle(), expected);
+            assert_eq!(cycle.theta().nspp(), nspp);
+            assert_eq!(cycle.weights().len(), nspp);
+
+            let psi = controller.psi().expect("set after a cycle");
+            assert_eq!(psi.nspp(), nspp);
+            let last = controller.last_cycle().expect("set after a cycle");
+            assert_eq!(last.cycle(), expected);
         }
-        assert_eq!(controller.cycle(), 3);
         Ok(())
     }
 
@@ -297,15 +312,15 @@ mod tests {
         let mut controller = problem()?.fit_controller(NpagConfig::new().progress(false))?;
         controller.step()?;
         controller.request_stop();
-        let aborted = Status::Stop(StopReason::Aborted);
 
-        assert_eq!(controller.step()?, aborted);
-        assert_eq!(controller.cycle(), 1);
+        assert!(controller.step()?.is_none());
+        assert_eq!(controller.stop_reason(), Some(StopReason::Aborted));
+        assert_eq!(controller.last_cycle().map(NPCycle::cycle), Some(1));
 
         let result = controller.finish()?;
         assert_eq!(result.cycles(), 1);
         assert_eq!(result.cycle_log().cycles().len(), 1);
-        assert_eq!(result.stop_reason(), Some(&StopReason::Aborted));
+        assert_eq!(result.stop_reason(), Some(StopReason::Aborted));
         Ok(())
     }
 
@@ -313,11 +328,15 @@ mod tests {
     fn request_stop_keeps_the_reason_of_a_finished_fit() -> anyhow::Result<()> {
         let mut controller =
             problem()?.fit_controller(NpagConfig::new().progress(false).max_cycles(2))?;
-        while controller.step()?.is_continue() {}
+        let mut seen = Vec::new();
+        while let Some(cycle) = controller.step()? {
+            seen.push(cycle.cycle());
+        }
+        assert_eq!(seen, [1, 2], "the last cycle is returned too");
         controller.request_stop();
 
         let result = controller.into_result()?;
-        assert_eq!(result.status(), &Status::Stop(StopReason::MaxCycles));
+        assert_eq!(result.stop_reason(), Some(StopReason::MaxCycles));
         assert_eq!(result.cycles(), 2);
         Ok(())
     }
@@ -327,14 +346,14 @@ mod tests {
         let mut seen = Vec::new();
         let result = problem()?
             .fit_controller(NpagConfig::new().progress(false))?
-            .run_until(|fit| {
-                seen.push(fit.cycle());
-                fit.cycle() >= 5
+            .run_until(|cycle| {
+                seen.push(cycle.cycle());
+                cycle.cycle() >= 5
             })?;
 
         assert_eq!(seen, vec![1, 2, 3, 4, 5]);
         assert_eq!(result.cycles(), 5);
-        assert_eq!(result.stop_reason(), Some(&StopReason::Aborted));
+        assert_eq!(result.stop_reason(), Some(StopReason::Aborted));
         Ok(())
     }
 
@@ -349,7 +368,7 @@ mod tests {
             })?;
 
         assert_eq!(calls, 3);
-        assert_eq!(result.stop_reason(), Some(&StopReason::MaxCycles));
+        assert_eq!(result.stop_reason(), Some(StopReason::MaxCycles));
         Ok(())
     }
 }

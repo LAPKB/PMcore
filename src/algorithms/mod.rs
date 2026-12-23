@@ -34,7 +34,12 @@ impl<E: Equation, F: Framework> EstimationProblem<E, F> {
     }
 }
 
-/// Where a fit stands: still running, or stopped (and why).
+/// Where a fit stood at the end of a cycle, as recorded in the cycle log: still running, or
+/// stopped (and why).
+///
+/// To find out why a fit stopped, use [`StopReason`] through
+/// [`NonParametricResult::stop_reason`](crate::estimation::nonparametric::NonParametricResult::stop_reason)
+/// or [`FitController::stop_reason`](crate::algorithms::nonparametric::FitController::stop_reason).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Status {
     Continue,
@@ -53,9 +58,9 @@ impl Status {
     }
 
     /// Why the fit stopped, or `None` if it's still running.
-    pub fn stop_reason(&self) -> Option<&StopReason> {
+    pub fn stop_reason(&self) -> Option<StopReason> {
         match self {
-            Status::Stop(reason) => Some(reason),
+            Status::Stop(reason) => Some(*reason),
             Status::Continue => None,
         }
     }
@@ -76,7 +81,7 @@ impl std::fmt::Display for Status {
 }
 
 /// Why a fit stopped.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum StopReason {
     /// The convergence criteria were met.
     Converged,

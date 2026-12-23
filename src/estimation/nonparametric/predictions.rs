@@ -101,40 +101,83 @@ impl NPPredictionRow {
     }
 }
 
-/// The times at which to predict, besides the observation times.
+/// The times at which to predict.
 ///
-/// The default predicts at the observation times only. With an `idelta`, predictions are also
-/// made every `idelta` time units, up to `tad` time units after the last dose of each occasion.
+/// Predictions are always made at the observation times. [`every`](Self::every) adds times at a
+/// regular interval up to the last dose of each occasion, and [`tad`](Self::tad) (time after
+/// dose) continues them past it. Neither ever removes a time.
 ///
 /// ```
 /// use pmcore::prelude::*;
 ///
-/// let grid = PredictionGrid::new().idelta(0.5).tad(12.0);
+/// // At the observation times only
+/// let grid = PredictionGrid::new();
+///
+/// // Also every 0.5 time units, until 12 time units after the last dose
+/// let grid = PredictionGrid::every(0.5).tad(12.0);
 /// ```
+///
+/// The values are checked when the grid is used. Predicting fails if the interval is less than
+/// 1e-6, if `tad` is negative, if either isn't finite, or if `tad` is set without an interval.
+/// An interval of 0 is therefore an error: for no added times, use [`new`](Self::new).
 #[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
 pub struct PredictionGrid {
-    /// Interval between the added prediction times; `0` adds none.
-    pub idelta: f64,
-    /// How far past the last dose of each occasion to keep predicting.
-    pub tad: f64,
+    /// Interval between the added times, or `None` to add none.
+    interval: Option<f64>,
+    /// How far past the last dose of each occasion the added times continue.
+    tad: f64,
 }
 
 impl PredictionGrid {
-    /// Predictions at the observation times only.
+    /// Predict at the observation times only.
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// Also predict every `idelta` time units.
-    pub fn idelta(mut self, idelta: f64) -> Self {
-        self.idelta = idelta;
-        self
+    /// Also predict every `interval` time units (`idelta` in Pmetrics), up to the last dose of
+    /// each occasion. Use [`tad`](Self::tad) to continue past it.
+    pub fn every(interval: f64) -> Self {
+        Self {
+            interval: Some(interval),
+            tad: 0.0,
+        }
     }
 
-    /// Keep predicting `tad` time units past the last dose of each occasion.
+    /// Continue the added times until `tad` time units after the last dose of each occasion.
+    ///
+    /// The end of an infusion counts as the time of its dose. Observations later than this are
+    /// still predicted.
     pub fn tad(mut self, tad: f64) -> Self {
         self.tad = tad;
         self
+    }
+
+    /// Add the times of this grid to `data`.
+    fn expand(&self, data: &Data) -> Result<Data> {
+        // pharmsol works in whole microseconds, and silently ignores an interval of 0.
+        const MIN_INTERVAL: f64 = 1e-6;
+
+        if !self.tad.is_finite() || self.tad < 0.0 {
+            bail!(
+                "Invalid prediction grid: tad must be a finite number, 0 or more, got {}",
+                self.tad
+            );
+        }
+        match self.interval {
+            Some(interval) if interval.is_finite() && interval >= MIN_INTERVAL => {
+                Ok(data.expand(interval, self.tad))
+            }
+            Some(interval) => bail!(
+                "Invalid prediction grid: the interval must be a finite number of at least {MIN_INTERVAL}, \
+                 got {interval}; for no added times, use PredictionGrid::new()"
+            ),
+            None if self.tad > 0.0 => bail!(
+                "Invalid prediction grid: tad has no effect without an interval; \
+                 use PredictionGrid::every(interval).tad({})",
+                self.tad
+            ),
+            None => Ok(data.clone()),
+        }
     }
 }
 
@@ -210,7 +253,7 @@ impl NPPredictions {
         error_models: &AssayErrorModels,
         grid: PredictionGrid,
     ) -> Result<Self> {
-        let data = data.expand(grid.idelta, grid.tad);
+        let data = grid.expand(data)?;
         let subjects = data.subjects();
 
         if subjects.len() != posterior.matrix().nrows() {
