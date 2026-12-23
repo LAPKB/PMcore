@@ -1,0 +1,220 @@
+[
+  {
+    "lower": [
+      4.851866023885543,
+      4.851866023888161
+    ],
+    "mode": "scores",
+    "npag42": [
+      4.588927021108243,
+      4.588927021110943
+    ],
+    "schedule": "sparse",
+    "display_lower": -416.23798542764723,
+    "npag123": [
+      4.259813204455734,
+      4.2598132044582755
+    ],
+    "npag456": [
+      4.562538607065655,
+      4.562538607068279
+    ]
+  },
+  {
+    "lower": [
+      838.4835749828889,
+      838.4835749829206
+    ],
+    "mode": "scores",
+    "schedule": "full",
+    "display_lower": -3600.3559244097237,
+    "npag42": [
+      834.0359283022925,
+      834.0359283023247
+    ],
+    "npag123": [
+      834.9010723191782,
+      834.9010723192104
+    ],
+    "npag456": [
+      835.0990319275321,
+      835.0990319275643
+    ]
+  },
+  {
+    "assay_upper": 89.76491929982578,
+    "individual_upper": 89.76491929982578,
+    "mode": "cross",
+    "pair_splits": 16592,
+    "pairs": 2080,
+    "records": 130,
+    "schedule": "sparse",
+    "single_splits": 520,
+    "unresolved": 0,
+    "upper": 50.69378878403403,
+    "display_upper": -370.3960626674987,
+    "width_upper": 45.841922760148485,
+    "npag_gap": [
+      0.2629390027745995,
+      46.104861762925786
+    ]
+  },
+  {
+    "assay_upper": 1375.4747634250234,
+    "individual_upper": 1125.0889125663684,
+    "mode": "cross",
+    "pair_splits": 4148,
+    "pairs": 2080,
+    "records": 1992,
+    "schedule": "full",
+    "single_splits": 520,
+    "unresolved": 0,
+    "upper": 879.7711299821361,
+    "display_upper": -3559.068369410476,
+    "width_upper": 41.28755499924728
+  },
+  {
+    "assay_upper": 89.76491929982578,
+    "individual_upper": 89.76491929982578,
+    "mode": "cone",
+    "pair_splits": 54705,
+    "pairs": 2080,
+    "records": 130,
+    "schedule": "sparse",
+    "single_splits": 6240,
+    "unresolved": 0,
+    "upper": 50.66991366277226,
+    "display_upper": -370.4199377887605,
+    "width_upper": 45.81804763888672,
+    "npag_gap": [
+      0.2629390027745995,
+      46.08098664166402
+    ]
+  },
+  {
+    "assay_upper": 1375.4747634250234,
+    "individual_upper": 1107.7790753103864,
+    "mode": "cone",
+    "pair_splits": 18943,
+    "pairs": 2080,
+    "records": 1992,
+    "schedule": "full",
+    "single_splits": 2282,
+    "unresolved": 0,
+    "upper": 858.777567508296,
+    "display_upper": -3580.061931884316,
+    "width_upper": 20.293992525407134
+  },
+  {
+    "boxes": 1450310,
+    "coordinates": {
+      "determinant_lower": 0.6299622762008648,
+      "eta": 4.9707516116358565,
+      "infusion_washout_min": [
+        [
+          2.02,
+          0.0
+        ],
+        [
+          10.0,
+          6.050000000000001
+        ],
+        [
+          20.0,
+          6.199999999999999
+        ]
+      ],
+      "n_designs": 42
+    },
+    "cover": "ResponseChart",
+    "max_boxes": 2000001,
+    "mode": "joint",
+    "open": 0,
+    "price_upper": 4.8518660338483945,
+    "reference": "Input(0)",
+    "reference_lower": 4.851866023885543,
+    "schedule": "sparse",
+    "sites": 4,
+    "stop": "Certified",
+    "upper": 4.8518660338483945,
+    "witness_sha256": "f22a1e7df91a27f48be5059dc8244d46b546bed09d2c57bb36ef6cdae8f0386e",
+    "display_upper": -416.23798541768434,
+    "width_upper": 9.962851876821333e-09,
+    "npag_gap": [
+      0.2629390027745995,
+      0.2629390127401514
+    ]
+  },
+  {
+    "boxes": 2000001,
+    "coordinates": {
+      "determinant_lower": 0.4028576999826963,
+      "eta": 2.5779991775223063,
+      "infusion_washout_min": [
+        [
+          14.0,
+          0.02999999999999936
+        ],
+        [
+          10.0,
+          4.6
+        ],
+        [
+          20.0,
+          18.1
+        ]
+      ],
+      "n_designs": 765
+    },
+    "cover": "ResponseChart",
+    "max_boxes": 2000001,
+    "mode": "joint",
+    "open": 159699,
+    "price_upper": 1549.893391048863,
+    "reference": "CorrectedUnion",
+    "reference_lower": 838.4835749828889,
+    "schedule": "full",
+    "sites": 65,
+    "stop": "BoxLimit",
+    "upper": 1354.7892359912087,
+    "witness_sha256": "d2b97829c2bba0dde31f545121f86c49da44a352cb2f95e20afa764dd0f3fbf7",
+    "display_upper": -3084.0502634014033,
+    "width_upper": 516.3056610083198
+  },
+  {
+    "boxes": 1450326,
+    "coordinates": {
+      "determinant_lower": 0.6299622762008648,
+      "eta": 4.9707516116358565,
+      "infusion_washout_min": [
+        [
+          2.02,
+          0.0
+        ],
+        [
+          10.0,
+          6.050000000000001
+        ],
+        [
+          20.0,
+          6.199999999999999
+        ]
+      ],
+      "n_designs": 42
+    },
+    "mode": "chart",
+    "reference": "Input(17)",
+    "reference_lower": 4.851866023646956,
+    "schedule": "sparse",
+    "sites": 88,
+    "stop": "Certified",
+    "upper": 4.8518660332062495,
+    "witness_sha256": "1ba4240acdc8e6656330a2aa14fd693498cab56d4eebd462118653d48f82eaf0",
+    "display_upper": -416.2379854183265,
+    "width_upper": 9.32070687298392e-09,
+    "npag_gap": [
+      0.2629390027745995,
+      0.2629390120980064
+    ]
+  }
+]

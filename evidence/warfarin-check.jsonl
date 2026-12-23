@@ -1,0 +1,4 @@
+{"computed":{"lower":[-1119.540545448773,-1119.5405450612998],"npag123":[-1121.3414471711899,-1121.341446693181],"npag42":[-1120.7324551569434,-1120.7324547417538],"npag456":[-1120.214709396283,-1120.2147089431678]},"model":"warfarin"}
+{"model":"warfarin","seed":"42","shortfall":[1.1919092929806536,9.243026909913853],"upper_recomputed":false}
+{"model":"warfarin","seed":"123","shortfall":[1.800901244407896,9.85201892416035],"upper_recomputed":false}
+{"model":"warfarin","seed":"456","shortfall":[0.6741634943946336,8.725281149253535],"upper_recomputed":false}

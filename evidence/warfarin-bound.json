@@ -1,0 +1,33 @@
+{
+  "assay_upper": -855.2957809237915,
+  "binary_sha256": "156aaac19b0b07cc1fa038e9b06d2c12e505bedd43d65866608024ac0b460522",
+  "d": 8,
+  "improved_patients": 10,
+  "kind": "LinkedProjection",
+  "linked": {
+    "boxes": 3072563,
+    "cells": 32,
+    "hint_sha256": "e94020a38f05266ea539f6657a3f49a57d4d388e58e83d8ea6ac7a549b3d3fc6",
+    "incomplete": 0,
+    "linked_pairs": 251,
+    "outputs": [
+      0
+    ],
+    "patches": 23844,
+    "rounds": 4,
+    "slices": 16,
+    "trial_sites": 16,
+    "trials": 189,
+    "upper": -1111.4894282470298
+  },
+  "model": "warfarin",
+  "n": 32,
+  "objective_sha256": "db5c045080fc4c46f9056c0fc75cb468b0c08b85ba8b48a69f5d7cf16b17a6b8",
+  "ordered_upper": -866.1593584559231,
+  "recheck_seconds": 1195.343688417,
+  "recheck_workers": 2,
+  "scope": "all_well_defined_laws",
+  "seconds": 1211.026974583,
+  "upper": -1111.4894282470298,
+  "workers": 1
+}

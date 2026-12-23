@@ -1,0 +1,5 @@
+{"computed":{"lower":[-4052.730964498506,-4052.730964498476],"npag123":[-4052.779590545818,-4052.779590545787],"npag42":[-4052.809271971359,-4052.809271971329],"npag456":[-4052.796869759956,-4052.7968697599254]},"model":"phenytoin"}
+{"boxes":13015,"computed_upper":-4052.7308674727374,"stop":"Certified","work":2238}
+{"model":"phenytoin","seed":"42","shortfall":[0.07830747282241644,0.07840449862214884],"upper_recomputed":true}
+{"model":"phenytoin","seed":"123","shortfall":[0.048626047280322375,0.04872307308096425],"upper_recomputed":true}
+{"model":"phenytoin","seed":"456","shortfall":[0.06590526141872032,0.06600228721890745],"upper_recomputed":true}

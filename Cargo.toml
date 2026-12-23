@@ -1,0 +1,22 @@
+[package]
+name = "cnpo-certification-study"
+version = "1.0.0"
+license = "GPL-3.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+pharmsol={git="https://github.com/LAPKB/pharmsol.git",rev="8062f8b802e5e7f0bd4a2f9060eafe40b28bb4ab",features=["regions","dsl"]}
+csv="1.4"
+ryu="1"
+tempfile="3"
+anyhow="1"
+faer="0.24.0"
+rayon="1"
+serde_json={version="1",features=["float_roundtrip"]}
+sha2="0.10"
+pmcore={path="engine/pmcore",features=["npbb-diagnostics","dsl"]}
+
+[profile.release]
+opt-level=3
+codegen-units=1

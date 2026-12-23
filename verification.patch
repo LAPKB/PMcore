@@ -1,0 +1,177 @@
+--- a/pmcore/src/algorithms/nonparametric/npbb/engine/ode/mod.rs
++++ b/pmcore/src/algorithms/nonparametric/npbb/engine/ode/mod.rs
+@@ -176,6 +176,10 @@
+ 
+ #[derive(Clone, Debug, Default, PartialEq, Eq)]
+ pub struct OdeWork {
++    /// Indices of the three representative designs, and binary64 bits
++    /// of the verified log-slope and determinant lower bounds.
++    #[cfg(feature = "npbb-diagnostics")]
++    pub response_axes: Option<([usize; 3], u64, u64)>,
+     pub cover: OdeCover,
+     /// Number of response value/derivative enclosures for an analytical table.
+     pub rate_nodes: usize,
+@@ -604,6 +608,8 @@
+                 stop,
+                 work: OdeWork {
+                     cover: OdeCover::ResponseChart,
++                    #[cfg(feature = "npbb-diagnostics")]
++                    response_axes: Some(proof.coordinates),
+                     boxes: proof.nodes,
+                     open: proof.pending,
+                     ..Default::default()
+--- a/pmcore/src/algorithms/nonparametric/npbb/engine/physical/chart.rs
++++ b/pmcore/src/algorithms/nonparametric/npbb/engine/physical/chart.rs
+@@ -206,7 +206,16 @@
+         } = layout;
+         let sep = step[1].lower().min(span.lower());
+         let hull = domain[0].hull(domain[1]).hull(domain[2]);
+-        let table = Tables::build(r, hull, reverse)?;
++        let mut table = Tables::build(r, hull, reverse)?;
++        // A slow component may keep the response positive even when a
++        // single fast exponential has no positive binary64 lower bound.
++        table.raw_range = (0..r.designs())
++            .map(|i| {
++                let at = |k: I| Some(r.basis(i, if reverse { -k } else { k })?.value);
++                let earlier = alpha * at(domain[0])? + (I::ONE - alpha) * at(domain[1])?;
++                valid(scale * ((I::ONE - beta) * earlier + beta * at(domain[2])?))
++            })
++            .collect::<Option<_>>()?;
+         // Integrate -(log L/E)' >= eta between either grouped rate
+         // and the last rate. This common lower bound also holds after
+         // averaging the two values of E/L with the unknown share p.
+--- a/pmcore/src/algorithms/nonparametric/npbb/engine/physical/mod.rs
++++ b/pmcore/src/algorithms/nonparametric/npbb/engine/physical/mod.rs
+@@ -148,6 +148,8 @@
+ }
+ 
+ pub(super) struct ChartCover {
++    #[cfg(feature = "npbb-diagnostics")]
++    pub coordinates: ([usize; 3], u64, u64),
+     pub maximum_log_price: f64,
+     pub nodes: usize,
+     pub pending: usize,
+@@ -223,7 +225,15 @@
+         );
+         let peak = slabs.iter().map(|s| s.maximum).fold(0., f64::max);
+         let price = valid(p(peak).ln()).context("invalid physical log price")?;
++        #[cfg(feature = "npbb-diagnostics")]
++        let [early, late] = self.problem.table.anchors;
+         Ok(ChartCover {
++            #[cfg(feature = "npbb-diagnostics")]
++            coordinates: (
++                [early, late, self.problem.chart.third],
++                self.problem.table.eta.to_bits(),
++                self.problem.chart.det_lo.to_bits(),
++            ),
+             maximum_log_price: price.upper(),
+             nodes: slabs.iter().map(|s| s.nodes).sum(),
+             pending: slabs.iter().map(|s| s.pending).sum(),
+--- a/pmcore/src/algorithms/nonparametric/npbb/engine/physical/price/readout.rs
++++ b/pmcore/src/algorithms/nonparametric/npbb/engine/physical/price/readout.rs
+@@ -193,6 +193,9 @@
+             if i == self.third && !clip(&mut range, self.b * (I::ONE + self.state[2]))? {
+                 return Some(vec![]);
+             }
++            if log && range.lower() <= 0. && !clip(&mut range, table.raw_range[i])? {
++                return Some(vec![]);
++            }
+             let center = p(range.midpoint());
+             let (prediction, prediction0) = if log {
+                 (valid(ln(range))?, valid(ln(center))?)
+--- a/pmcore/src/algorithms/nonparametric/npbb/engine/physical/taylor.rs
++++ b/pmcore/src/algorithms/nonparametric/npbb/engine/physical/taylor.rs
+@@ -103,6 +103,7 @@
+     pub late: Vec<bool>,
+     pub anchors: [usize; 2],
+     pub eta: f64,
++    pub raw_range: Vec<I>,
+ }
+ 
+ #[derive(Clone, Copy, Debug)]
+@@ -170,7 +171,7 @@
+ 
+ fn choose(r: &Responses, k: &[f64], reverse: bool) -> Option<([usize; 2], Vec<bool>)> {
+     let d = r.designs();
+-    if !(2..=512).contains(&d) {
++    if !(2..=1024).contains(&d) {
+         return None;
+     }
+     let mut freq = vec![0usize; d];
+@@ -185,12 +186,10 @@
+             let y = r
+                 .basis(i, p(if reverse { -x } else { x }))?
+                 .value
+-                .midpoint()
+-                .ln();
+-            if !y.is_finite() {
+-                return None;
+-            }
+-            v.push(y);
++                .midpoint();
++            // The samples below only choose coordinates. An underflowed
++            // design remains in the physical enclosure and in every score.
++            v.push(y.max(f64::MIN_POSITIVE).ln());
+         }
+     }
+     let spread = |a: usize, b: usize| {
+@@ -202,8 +201,23 @@
+         }
+         hi - lo
+     };
+-    let mut a = (0..d).max_by_key(|&i| (freq[i], std::cmp::Reverse(i)))?;
+-    let mut b = (0..d).max_by(|&i, &j| spread(a, i).total_cmp(&spread(a, j)))?;
++    // Do not divide by a representative that varies by more than the
++    // reciprocal binary64 precision. The other designs remain in the bound.
++    let eligible = logshape
++        .iter()
++        .map(|v| {
++            let lo = v.iter().copied().fold(f64::INFINITY, f64::min);
++            let hi = v.iter().copied().fold(f64::NEG_INFINITY, f64::max);
++            hi - lo <= -f64::EPSILON.ln() && lo > f64::MIN_POSITIVE.ln()
++        })
++        .collect::<Vec<_>>();
++    let stable = |i: usize| eligible[i];
++    let mut a = (0..d)
++        .filter(|&i| stable(i))
++        .max_by_key(|&i| (freq[i], std::cmp::Reverse(i)))?;
++    let mut b = (0..d)
++        .filter(|&i| stable(i))
++        .max_by(|&i, &j| spread(a, i).total_cmp(&spread(a, j)))?;
+     if spread(a, b) < 1e-10 {
+         return None;
+     }
+@@ -217,12 +231,12 @@
+         let medoid = |late: bool| {
+             let cost = |j| {
+                 (0..d)
+-                    .filter(|&i| labels[i] == late)
++                    .filter(|&i| labels[i] == late && stable(i))
+                     .map(|i| freq[i] as f64 * spread(i, j).powi(2))
+                     .sum::<f64>()
+             };
+             (0..d)
+-                .filter(|&i| labels[i] == late)
++                .filter(|&i| labels[i] == late && stable(i))
+                 .min_by(|&i, &j| cost(i).total_cmp(&cost(j)))
+         };
+         (a, b) = (medoid(false)?, medoid(true)?);
+@@ -274,7 +288,9 @@
+                     if !s.val.is_valid() || !s.slope.is_valid() || !s.second.is_valid() {
+                         return None;
+                     }
+-                    if (i < 4 || (i - 4) % 3 == 0) && s.val.lower() <= 0. {
++                    // Only the two anchors and their ratios are divisors.
++                    // An individual late-response term can enclose zero.
++                    if i < 4 && s.val.lower() <= 0. {
+                         return None;
+                     }
+                     full.push(s);
+@@ -297,6 +313,7 @@
+             late,
+             anchors,
+             eta,
++            raw_range: Vec::new(),
+         })
+     }
+     pub fn curve(&self, x: I, fast: bool, cache: &mut Cache) -> Option<Arc<Curve>> {

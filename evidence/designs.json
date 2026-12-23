@@ -1,0 +1,278 @@
+{
+  "pheno": {
+    "label": "Neonatal phenobarbital",
+    "n": 59,
+    "d": 2,
+    "used": 155,
+    "below": 0,
+    "above": 0,
+    "missing": 0,
+    "record_hash": "7818b196682d88fc67c2b072cb036859a4b8985f124285442316625c3944263c",
+    "objective": "237a73a4ce6f1fb1cb8e16396c1b7977f1f1311b5850ec129d20a41ee3f4cb46",
+    "parameters": {
+      "ke": [
+        0.0005,
+        0.025
+      ],
+      "v": [
+        0.4,
+        2.5
+      ]
+    },
+    "model": "name = neonatal_phenobarbital\nkind = ode\nparams = ke, v\nstates = central\noutputs = cp\ndx(central) = bolus(iv) - ke * central\nout(cp) = central / v\n",
+    "error_models": [
+      {
+        "output": "cp",
+        "poly": [
+          2.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        "factor": 0.0
+      }
+    ],
+    "row_polynomial": null,
+    "n_overrides": 0,
+    "sd": "constant",
+    "offset": 0.0,
+    "B": "-426.3729915869864",
+    "U": "-426.37299157717854",
+    "B_from": "subset/slope/456",
+    "U_from": "Common190/AnalyticalRate"
+  },
+  "phenytoin": {
+    "label": "Phenytoin",
+    "n": 331,
+    "d": 2,
+    "used": 855,
+    "below": 0,
+    "above": 0,
+    "missing": 0,
+    "record_hash": "76dfe411e2d07187fbdb30c6789af01d193f7d361e706390b0158cd635107824",
+    "objective": "0dadbd9135e8af309bdf8db8ddf99aad5480fb5f70519dc83e0f34cd0ada0817",
+    "parameters": {
+      "vm": [
+        120,
+        900
+      ],
+      "km": [
+        0.25,
+        25
+      ]
+    },
+    "model": "name = phenytoin\nkind = ode\nparams = vm, km\nstates = dummy\noutputs = dose_rate\ndx(dummy) = 0.0\nout(dose_rate) = vm * time / (km + time)\n",
+    "error_models": [
+      {
+        "output": "dose_rate",
+        "poly": [
+          20,
+          0,
+          0,
+          0
+        ],
+        "factor": 0
+      }
+    ],
+    "row_polynomial": null,
+    "n_overrides": 0,
+    "sd": "constant",
+    "offset": 0.0,
+    "B": "-4052.730964498506",
+    "U": "-4052.730867472737",
+    "B_from": "early/random/123",
+    "U_from": "Table 2, larger budget"
+  },
+  "remisparse": {
+    "label": "Remifentanil, sparse",
+    "n": 65,
+    "d": 6,
+    "used": 130,
+    "below": 0,
+    "above": 0,
+    "missing": 0,
+    "record_hash": "f4313de30e01e8622ade9f715137b0bc7a3f2030d893cca77b80ae9ea000b12e",
+    "objective": "9d69cfcf5e029d5bd6f508c294a50a034da61ac5b093233a53037ba3b96caecc",
+    "parameters": {
+      "vol": [
+        1.0,
+        30.0
+      ],
+      "slow": [
+        0.001,
+        0.06
+      ],
+      "midstep": [
+        0.015,
+        0.35
+      ],
+      "faststep": [
+        0.2,
+        4.0
+      ],
+      "fastshare": [
+        0.05,
+        0.95
+      ],
+      "midshare": [
+        0.03,
+        0.98
+      ]
+    },
+    "model": "name = remi_sparse\nkind = ode\nparams = vol, slow, midstep, faststep, fastshare, midshare\ncovariates = infusionduration\nstates = dummy\noutputs = logratio\ndx(dummy) = 0\nout(logratio) = ln((fastshare*((1-exp(-(slow+midstep+faststep)*min(time,infusionduration)))*exp(-(slow+midstep+faststep)*max(time-infusionduration,0))/(slow+midstep+faststep))+(1-fastshare)*(midshare*((1-exp(-(slow+midstep)*min(time,infusionduration)))*exp(-(slow+midstep)*max(time-infusionduration,0))/(slow+midstep))+(1-midshare)*((1-exp(-(slow)*min(time,infusionduration)))*exp(-(slow)*max(time-infusionduration,0))/(slow))))/vol)\n",
+    "error_models": [
+      {
+        "output": "logratio",
+        "poly": [
+          0.2,
+          0.0,
+          0.0,
+          0.0
+        ],
+        "factor": 0.0
+      }
+    ],
+    "row_polynomial": null,
+    "n_overrides": 0,
+    "sd": "constant",
+    "offset": -421.08985145153275,
+    "B": "-416.23798542764723",
+    "U": "-416.2379854183265",
+    "B_from": "subset/adaptive/123",
+    "U_from": "Common190/ResponseChart"
+  },
+  "remi": {
+    "label": "Remifentanil, full",
+    "n": 65,
+    "d": 6,
+    "used": 1992,
+    "below": 0,
+    "above": 0,
+    "missing": 0,
+    "record_hash": "54eb68ce5c207910d3300c4a50b4f7f64afdaaa119fe329a377da5d6fe0b9c42",
+    "objective": "30b1c458eaec4fac41ea4f8d68be47ba18ca0d2b3a83d2e9e7d73b0be825b682",
+    "parameters": {
+      "vol": [
+        1.0,
+        30.0
+      ],
+      "slow": [
+        0.001,
+        0.06
+      ],
+      "midstep": [
+        0.015,
+        0.35
+      ],
+      "faststep": [
+        0.2,
+        4.0
+      ],
+      "fastshare": [
+        0.05,
+        0.95
+      ],
+      "midshare": [
+        0.03,
+        0.98
+      ]
+    },
+    "model": "name = remi_sparse\nkind = ode\nparams = vol, slow, midstep, faststep, fastshare, midshare\ncovariates = infusionduration\nstates = dummy\noutputs = logratio\ndx(dummy) = 0\nout(logratio) = ln((fastshare*((1-exp(-(slow+midstep+faststep)*min(time,infusionduration)))*exp(-(slow+midstep+faststep)*max(time-infusionduration,0))/(slow+midstep+faststep))+(1-fastshare)*(midshare*((1-exp(-(slow+midstep)*min(time,infusionduration)))*exp(-(slow+midstep)*max(time-infusionduration,0))/(slow+midstep))+(1-midshare)*((1-exp(-(slow)*min(time,infusionduration)))*exp(-(slow)*max(time-infusionduration,0))/(slow))))/vol)\n",
+    "error_models": [
+      {
+        "output": "logratio",
+        "poly": [
+          0.2,
+          0.0,
+          0.0,
+          0.0
+        ],
+        "factor": 0.0
+      }
+    ],
+    "row_polynomial": null,
+    "n_overrides": 0,
+    "sd": "constant",
+    "offset": -4438.839499392612,
+    "B": "-3600.3559244097237",
+    "U": "-3580.061931884316",
+    "B_from": "early/random/456",
+    "U_from": "response-ConeSplit127"
+  },
+  "warfarin": {
+    "label": "Warfarin PK/PD",
+    "n": 32,
+    "d": 8,
+    "used": 483,
+    "below": 0,
+    "above": 0,
+    "missing": 0,
+    "record_hash": "3623bb4cb49858cdaaf0cdaf79a0aba47bdb1c600e7970c6ab1a580a2200b04e",
+    "objective": "db5c045080fc4c46f9056c0fc75cb468b0c08b85ba8b48a69f5d7cf16b17a6b8",
+    "parameters": {
+      "ka": [
+        0.08,
+        2.4
+      ],
+      "cl70": [
+        0.04,
+        0.65
+      ],
+      "v70": [
+        4.0,
+        22.0
+      ],
+      "ke0": [
+        0.025,
+        0.7
+      ],
+      "ic50": [
+        0.2,
+        7.0
+      ],
+      "hill": [
+        0.7,
+        3.2
+      ],
+      "kout": [
+        0.015,
+        0.2
+      ],
+      "base": [
+        65.0,
+        125.0
+      ]
+    },
+    "model": "name = warfarin_indirect\nkind = ode\nparams = ka, cl70, v70, ke0, ic50, hill, kout, base\ncovariates = wt\nstates = gut, central, effect, activity\noutputs = cp, pca\nv = v70 * wt / 70.0\ncl = cl70 * pow(wt / 70.0, 0.75)\nr = pow(max(effect, 0.0) / ic50, hill)\ninit(activity) = base\ndx(gut) = bolus(oral) - ka * gut\ndx(central) = ka * gut - cl * central / v\ndx(effect) = ke0 * (central / v - effect)\ndx(activity) = kout * (base / (1.0 + r) - activity)\nout(cp) = central / (v70 * wt / 70.0)\nout(pca) = activity\n",
+    "error_models": [
+      {
+        "output": "cp",
+        "poly": [
+          0.8,
+          0.0,
+          0.0,
+          0.0
+        ],
+        "factor": 0.0
+      },
+      {
+        "output": "pca",
+        "poly": [
+          7.5,
+          0.0,
+          0.0,
+          0.0
+        ],
+        "factor": 0.0
+      }
+    ],
+    "row_polynomial": null,
+    "n_overrides": 0,
+    "sd": "constant",
+    "offset": 0.0,
+    "B": "-1119.5405452788568",
+    "U": "-1111.4894282470298",
+    "B_from": "pooled/union",
+    "U_from": "structural/LinkedProjection"
+  }
+}

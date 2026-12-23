@@ -1,0 +1,418 @@
+use anyhow::bail;
+use anyhow::Result;
+use faer::Mat;
+use ndarray::{Array2, Axis};
+use pharmsol::prelude::simulator::log_likelihood_matrix;
+use pharmsol::AssayErrorModels;
+use pharmsol::Data;
+use pharmsol::Equation;
+use serde::{Deserialize, Serialize};
+
+use super::theta::Theta;
+
+/// [Psi] is a structure that holds the likelihood for each subject (row), for each support point (column)
+#[derive(Debug, Clone, PartialEq)]
+pub struct Psi {
+    matrix: Mat<f64>,
+    /// Per-subject log-likelihood offsets removed before exponentiation.
+    /// Row scaling leaves the optimal weights unchanged; these offsets restore
+    /// the original likelihood scale where required by an algorithm.
+    row_log_scales: Vec<f64>,
+}
+
+impl Psi {
+    pub fn new() -> Self {
+        Psi {
+            matrix: Mat::new(),
+            row_log_scales: Vec::new(),
+        }
+    }
+
+    pub fn matrix(&self) -> &Mat<f64> {
+        &self.matrix
+    }
+
+    pub(crate) fn log_scale(&self) -> f64 {
+        self.row_log_scales.iter().sum()
+    }
+
+    pub(crate) fn row_log_scales(&self) -> &[f64] {
+        &self.row_log_scales
+    }
+
+    pub(crate) fn from_log_likelihoods(mut log_likelihoods: Array2<f64>) -> Result<Self> {
+        let mut row_log_scales = Vec::with_capacity(log_likelihoods.nrows());
+
+        for mut row in log_likelihoods.axis_iter_mut(Axis(0)) {
+            let row_max = row.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+            if !row_max.is_finite() {
+                bail!("Each subject must have at least one finite log-likelihood");
+            }
+
+            row_log_scales.push(row_max);
+            row.mapv_inplace(|value| (value - row_max).exp());
+        }
+
+        let matrix = Mat::from_fn(log_likelihoods.nrows(), log_likelihoods.ncols(), |i, j| {
+            log_likelihoods[(i, j)]
+        });
+        Ok(Self {
+            matrix,
+            row_log_scales,
+        })
+    }
+
+    pub fn nspp(&self) -> usize {
+        self.matrix.nrows()
+    }
+
+    pub fn nsub(&self) -> usize {
+        self.matrix.ncols()
+    }
+
+    pub fn to_ndarray(&self) -> Array2<f64> {
+        let m = &self.matrix;
+        Array2::from_shape_fn((m.nrows(), m.ncols()), |(i, j)| m[(i, j)])
+    }
+
+    fn gather_columns(&self, indices: &[usize]) -> Mat<f64> {
+        Mat::from_fn(self.matrix.nrows(), indices.len(), |r, c| {
+            *self.matrix.get(r, indices[c])
+        })
+    }
+
+    pub(crate) fn filter_column_indices(&mut self, indices: &[usize]) {
+        self.matrix = self.gather_columns(indices);
+    }
+
+    /// Keep the original patient scales even if their maximizing columns
+    /// are absent from this selection.
+    #[cfg(any(feature = "npbb", test))]
+    pub(crate) fn selected_columns(&self, indices: &[usize]) -> Self {
+        Self {
+            matrix: self.gather_columns(indices),
+            row_log_scales: self.row_log_scales.clone(),
+        }
+    }
+
+    pub fn write(&self, path: &str) {
+        let mut writer = csv::Writer::from_path(path).unwrap();
+        for row in self.matrix.row_iter() {
+            writer
+                .write_record(row.iter().map(|x| x.to_string()))
+                .unwrap();
+        }
+    }
+
+    pub fn to_csv<W: std::io::Write>(&self, writer: W) -> Result<()> {
+        let mut csv_writer = csv::Writer::from_writer(writer);
+
+        for i in 0..self.matrix.nrows() {
+            let row: Vec<f64> = (0..self.matrix.ncols())
+                .map(|j| *self.matrix.get(i, j))
+                .collect();
+            csv_writer.serialize(row)?;
+        }
+
+        csv_writer.flush()?;
+        Ok(())
+    }
+
+    pub fn from_csv<R: std::io::Read>(reader: R) -> Result<Self> {
+        let mut csv_reader = csv::Reader::from_reader(reader);
+        let mut rows: Vec<Vec<f64>> = Vec::new();
+
+        for result in csv_reader.deserialize() {
+            let row: Vec<f64> = result?;
+            rows.push(row);
+        }
+
+        if rows.is_empty() {
+            bail!("CSV file is empty");
+        }
+
+        let nrows = rows.len();
+        let ncols = rows[0].len();
+
+        for (i, row) in rows.iter().enumerate() {
+            if row.len() != ncols {
+                bail!("Row {} has {} columns, expected {}", i, row.len(), ncols);
+            }
+        }
+
+        let mat = Mat::from_fn(nrows, ncols, |i, j| rows[i][j]);
+
+        Ok(Psi {
+            matrix: mat,
+            row_log_scales: vec![0.0; nrows],
+        })
+    }
+}
+
+impl Default for Psi {
+    fn default() -> Self {
+        Psi::new()
+    }
+}
+
+impl From<Array2<f64>> for Psi {
+    fn from(array: Array2<f64>) -> Self {
+        let nrows = array.nrows();
+        let matrix = Mat::from_fn(nrows, array.ncols(), |i, j| array[(i, j)]);
+        Psi {
+            matrix,
+            row_log_scales: vec![0.0; nrows],
+        }
+    }
+}
+
+impl From<Mat<f64>> for Psi {
+    fn from(matrix: Mat<f64>) -> Self {
+        let nrows = matrix.nrows();
+        Psi {
+            matrix,
+            row_log_scales: vec![0.0; nrows],
+        }
+    }
+}
+
+impl From<&Array2<f64>> for Psi {
+    fn from(array: &Array2<f64>) -> Self {
+        let nrows = array.nrows();
+        let matrix = Mat::from_fn(nrows, array.ncols(), |i, j| array[(i, j)]);
+        Psi {
+            matrix,
+            row_log_scales: vec![0.0; nrows],
+        }
+    }
+}
+
+impl Serialize for Psi {
+    fn serialize<S>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeSeq;
+
+        let mut seq = serializer.serialize_seq(Some(self.matrix.nrows()))?;
+
+        for i in 0..self.matrix.nrows() {
+            let row: Vec<f64> = (0..self.matrix.ncols())
+                .map(|j| *self.matrix.get(i, j))
+                .collect();
+            seq.serialize_element(&row)?;
+        }
+
+        seq.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for Psi {
+    fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        use serde::de::{SeqAccess, Visitor};
+        use std::fmt;
+
+        struct PsiVisitor;
+
+        impl<'de> Visitor<'de> for PsiVisitor {
+            type Value = Psi;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+                formatter.write_str("a sequence of rows (vectors of f64)")
+            }
+
+            fn visit_seq<A>(self, mut seq: A) -> std::result::Result<Self::Value, A::Error>
+            where
+                A: SeqAccess<'de>,
+            {
+                let mut rows: Vec<Vec<f64>> = Vec::new();
+
+                while let Some(row) = seq.next_element::<Vec<f64>>()? {
+                    rows.push(row);
+                }
+
+                if rows.is_empty() {
+                    return Err(serde::de::Error::custom("Empty matrix not allowed"));
+                }
+
+                let nrows = rows.len();
+                let ncols = rows[0].len();
+
+                for (i, row) in rows.iter().enumerate() {
+                    if row.len() != ncols {
+                        return Err(serde::de::Error::custom(format!(
+                            "Row {} has {} columns, expected {}",
+                            i,
+                            row.len(),
+                            ncols
+                        )));
+                    }
+                }
+
+                let mat = Mat::from_fn(nrows, ncols, |i, j| rows[i][j]);
+
+                Ok(Psi {
+                    matrix: mat,
+                    row_log_scales: vec![0.0; nrows],
+                })
+            }
+        }
+
+        deserializer.deserialize_seq(PsiVisitor)
+    }
+}
+
+pub(crate) fn calculate_psi(
+    equation: &impl Equation,
+    subjects: &Data,
+    theta: &Theta,
+    error_models: &AssayErrorModels,
+    progress: bool,
+) -> Result<Psi> {
+    let tm = theta.matrix();
+    let theta_ndarray = Array2::from_shape_fn((tm.nrows(), tm.ncols()), |(i, j)| tm[(i, j)]);
+    let log_psi =
+        log_likelihood_matrix(equation, subjects, &theta_ndarray, error_models, progress)?;
+
+    Psi::from_log_likelihoods(log_psi)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ndarray::Array2;
+
+    fn check_columns(psi: &Psi, indices: &[usize]) {
+        let mut filtered = psi.clone();
+        filtered.filter_column_indices(indices);
+        let selected = psi.selected_columns(indices);
+        for result in [&filtered, &selected] {
+            assert_eq!(result.matrix.shape(), (psi.matrix.nrows(), indices.len()));
+            assert_eq!(result.row_log_scales(), psi.row_log_scales());
+            for (j, &source) in indices.iter().enumerate() {
+                for i in 0..psi.matrix.nrows() {
+                    assert_eq!(
+                        result.matrix[(i, j)].to_bits(),
+                        psi.matrix[(i, source)].to_bits()
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn column_selection_preserves_bits_order_and_row_scales() -> Result<()> {
+        use rand::prelude::*;
+        let mut rng = StdRng::seed_from_u64(0x5eed);
+        for (n, k) in [(1, 1), (3, 17), (64, 5), (7, 129)] {
+            let logs = Array2::from_shape_fn((n, k), |_| rng.random_range(-2000.0..5.0));
+            let psi = Psi::from_log_likelihoods(logs)?;
+            check_columns(&psi, &[]);
+            check_columns(&psi, &[k - 1, 0, k - 1]);
+            for _ in 0..16 {
+                let count = rng.random_range(0..=2 * k);
+                let indices: Vec<_> = (0..count).map(|_| rng.random_range(0..k)).collect();
+                check_columns(&psi, &indices);
+            }
+        }
+        let raw = Psi::from(Mat::from_fn(1, 2, |_, j| {
+            [-0., f64::from_bits(0x7ff8_0000_0000_0001)][j]
+        }));
+        check_columns(&raw, &[1, 0, 1]);
+        Ok(())
+    }
+
+    #[test]
+    fn log_likelihood_rows_are_scaled_before_exponentiation() -> Result<()> {
+        let log_likelihoods = Array2::from_shape_vec((2, 2), vec![-1000.0, -1001.0, -2.0, -4.0])?;
+
+        let psi = Psi::from_log_likelihoods(log_likelihoods)?;
+
+        assert_eq!(psi.log_scale(), -1002.0);
+        assert_eq!(psi.row_log_scales(), &[-1000.0, -2.0]);
+        assert_eq!(psi.matrix()[(0, 0)], 1.0);
+        assert_eq!(psi.matrix()[(1, 0)], 1.0);
+        assert!((psi.matrix()[(0, 1)] - (-1.0_f64).exp()).abs() < 1e-12);
+        assert!((psi.matrix()[(1, 1)] - (-2.0_f64).exp()).abs() < 1e-12);
+        Ok(())
+    }
+
+    #[test]
+    fn test_from_array2() {
+        let array = Array2::from_shape_vec((2, 3), vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0]).unwrap();
+
+        let psi = Psi::from(array.clone());
+
+        assert_eq!(psi.nspp(), 2);
+        assert_eq!(psi.nsub(), 3);
+
+        let m = psi.matrix();
+        for i in 0..2 {
+            for j in 0..3 {
+                assert_eq!(m[(i, j)], array[[i, j]]);
+            }
+        }
+    }
+
+    #[test]
+    fn test_from_array2_ref() {
+        let array =
+            Array2::from_shape_vec((3, 2), vec![10.0, 20.0, 30.0, 40.0, 50.0, 60.0]).unwrap();
+
+        let psi = Psi::from(&array);
+
+        assert_eq!(psi.nspp(), 3);
+        assert_eq!(psi.nsub(), 2);
+
+        let m = psi.matrix();
+        for i in 0..3 {
+            for j in 0..2 {
+                assert_eq!(m[(i, j)], array[[i, j]]);
+            }
+        }
+    }
+
+    #[test]
+    fn test_nspp() {
+        let array =
+            Array2::from_shape_vec((4, 2), vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0]).unwrap();
+        let psi = Psi::from(array);
+
+        assert_eq!(psi.nspp(), 4);
+    }
+
+    #[test]
+    fn test_nspp_empty() {
+        let psi = Psi::new();
+        assert_eq!(psi.nspp(), 0);
+    }
+
+    #[test]
+    fn test_nspp_single_row() {
+        let array = Array2::from_shape_vec((1, 3), vec![1.0, 2.0, 3.0]).unwrap();
+        let psi = Psi::from(array);
+
+        assert_eq!(psi.nspp(), 1);
+    }
+
+    #[test]
+    fn test_nsub() {
+        let array = Array2::from_shape_vec(
+            (2, 5),
+            vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0],
+        )
+        .unwrap();
+        let psi = Psi::from(array);
+
+        assert_eq!(psi.nsub(), 5);
+    }
+
+    #[test]
+    fn test_nsub_empty() {
+        let psi = Psi::new();
+        assert_eq!(psi.nsub(), 0);
+    }
+}
