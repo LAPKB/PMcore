@@ -2,7 +2,7 @@
 //! Separate directed scalar columns from the numerical proposal metric.
 //! Replay returned laws through the independent analytical or ODE enclosure.
 use super::{DerivativeTable, Derivatives, Search, Span, I};
-use pharmsol::regions::{rounding_supported, Responses};
+use crate::regions::{rounding_supported, Responses};
 
 fn logs(r: &Responses, x: &[f64]) -> Option<Vec<I>> {
     if !rounding_supported() {
@@ -89,7 +89,7 @@ impl Search<'_> {
         &mut self,
         x: &[f64],
         ad: bool,
-    ) -> Option<pharmsol::regions::OdeProposal> {
+    ) -> Option<crate::regions::OdeProposal> {
         if self.cfg.analytical || !self.approximate {
             return None;
         }
@@ -124,7 +124,7 @@ impl Search<'_> {
                 s.is_finite().then_some(s)
             })
             .collect::<Option<Vec<_>>>()?;
-        Some(pharmsol::regions::OdeProposal {
+        Some(crate::regions::OdeProposal {
             logs,
             gradients,
             hessians,

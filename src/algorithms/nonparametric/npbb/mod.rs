@@ -32,11 +32,11 @@
 
 mod engine;
 mod runner;
+#[cfg(test)]
+mod tests;
+pub use crate::regions::{Integration, RegionalModel};
 pub use engine::*;
-pub use pharmsol::{
-    ode_with_source,
-    regions::{Integration, RegionalModel},
-};
+pub use pharmsol::ode_with_source;
 pub use runner::NpbbConfig;
 pub(super) use runner::Runner;
 

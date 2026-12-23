@@ -10,12 +10,14 @@
 //!
 //! Both drive the same underlying runner and finish at the same result.
 
+use crate::observation::AssayErrorModels;
 use anyhow::Result;
-use pharmsol::prelude::{data::AssayErrorModels, simulator::Equation};
+use pharmsol::Equation;
 
 use crate::algorithms::{NonParametricRunner, Status, StopReason};
 use crate::estimation::nonparametric::{NonParametricResult, Psi, Theta};
 use crate::estimation::{EstimationProblem, NonParametric};
+use crate::observation::ObservationModels;
 
 use super::NonParametricAlgorithm;
 
@@ -25,7 +27,7 @@ use super::NonParametricAlgorithm;
 /// The accessors read the current state between steps, and [`finish`](Self::finish) or
 /// [`into_result`](Self::into_result) turn it into a result.
 pub struct FitController<E: Equation + Send + 'static> {
-    runner: Box<dyn NonParametricRunner<E>>,
+    runner: Box<dyn NonParametricRunner<E, ObservationModels>>,
 }
 
 impl<E: Equation + Send + 'static> FitController<E> {
@@ -85,9 +87,14 @@ impl<E: Equation + Send + 'static> FitController<E> {
         self.runner.n2ll()
     }
 
-    /// The current error models (updated when the algorithm optimizes them).
-    pub fn error_models(&self) -> &AssayErrorModels {
+    /// All current observation models, including any updated assay factors.
+    pub fn observation_models(&self) -> &ObservationModels {
         self.runner.error_models()
+    }
+
+    /// Legacy assay entries only. Use [Self::observation_models] for all outputs.
+    pub fn error_models(&self) -> &AssayErrorModels {
+        self.observation_models().assays()
     }
 
     /// Run the fit to completion and return the result.

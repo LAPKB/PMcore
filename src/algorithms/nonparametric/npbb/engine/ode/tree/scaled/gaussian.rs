@@ -2,7 +2,7 @@
 //! Store observations and predictions in units of their own SD.
 //! The general band implementation remains available as a fallback.
 use super::I;
-use pharmsol::regions::{rounding_supported, GaussianBand};
+use crate::regions::{rounding_supported, GaussianBand};
 
 /// Any positive x and any trial y satisfy log(x) <= y + x/exp(y) - 1.
 /// A native logarithm supplies y only. Verify the inequality outwards.

@@ -8,8 +8,8 @@ use super::{
     local, log_price, trim, Arc, BinaryHeap, Local, Node, OdeOptions, OdeStop, OdeWork, Outcome,
     RegionalModel, Result, I,
 };
+use crate::regions::rounding_supported;
 use anyhow::ensure;
-use pharmsol::regions::rounding_supported;
 use rayon::prelude::*;
 
 pub(super) mod analytical;

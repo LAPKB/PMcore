@@ -2,7 +2,7 @@
 //! cell where an expansion of each squared residual is too uncertain.
 //! Fit an untrusted displacement, then price the whole cell outward.
 use super::{change, oblique, pairs, slope, upper, Majorant, OdeScore, Slab, I};
-use pharmsol::regions::OdePatch;
+use crate::regions::OdePatch;
 
 mod radial;
 #[cfg(test)]

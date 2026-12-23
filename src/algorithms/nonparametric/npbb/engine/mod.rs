@@ -8,8 +8,8 @@ mod verify;
 mod weights;
 
 use crate::estimation::nonparametric::{Theta, Weights};
+use crate::regions::RegionalModel;
 use anyhow::{ensure, Result};
-use pharmsol::regions::RegionalModel;
 
 pub use ode::{
     certify_ode, OdeBound, OdeCoordinates, OdeCover, OdeFit, OdeFitWork, OdeOptions, OdePool,

@@ -2,8 +2,8 @@
 //! patient can suggest a location, but no likelihood column is accepted
 //! until that same position has been evaluated for the entire cohort.
 use super::{newton, Population, Search, Span};
+use crate::regions::RegionalModel;
 use anyhow::Result;
-use pharmsol::regions::RegionalModel;
 use rayon::prelude::*;
 
 pub(super) struct Trial {
@@ -36,7 +36,7 @@ pub(super) fn damped_by<const LOG: bool>(
     ll: f64,
     limit: usize,
     hold: Option<usize>,
-    mut evaluate: impl FnMut(&[f64]) -> Option<pharmsol::regions::OdeMetric>,
+    mut evaluate: impl FnMut(&[f64]) -> Option<crate::regions::OdeMetric>,
 ) -> Trial {
     let chart = LOG.then(|| super::scaled::Chart::new(span));
     let mut result = Trial {

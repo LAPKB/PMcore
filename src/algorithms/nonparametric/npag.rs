@@ -2,18 +2,14 @@ use crate::algorithms::{NonParametricRunner, Status, StopReason};
 use crate::estimation::nonparametric::{
     calculate_psi, CycleLog, NPCycle, NonParametricResult, Psi, Theta, Weights,
 };
+use crate::observation::ObservationModels;
 
 pub(crate) use crate::estimation::nonparametric::ipm::burke;
 pub(crate) use crate::estimation::nonparametric::qr;
 
 use anyhow::bail;
 use anyhow::Result;
-use pharmsol::prelude::{
-    data::{AssayErrorModels, Data},
-    simulator::Equation,
-};
-
-use pharmsol::prelude::AssayErrorModel;
+use pharmsol::prelude::{data::Data, simulator::Equation};
 
 use crate::estimation::nonparametric::adaptative_grid;
 
@@ -125,7 +121,7 @@ pub struct NPAG<E: Equation + Send + 'static> {
     f1: f64,
     cycle: usize,
     gamma_delta: Vec<f64>,
-    error_models: AssayErrorModels,
+    error_models: ObservationModels,
     status: Status,
     cycle_log: CycleLog,
     data: Data,
@@ -141,12 +137,12 @@ impl<E: Equation + Send + 'static> NPAG<E> {
     pub(crate) fn from_parts(
         equation: E,
         data: Data,
-        error_models: AssayErrorModels,
+        error_models: ObservationModels,
         theta: Theta,
         config: NpagConfig,
     ) -> Result<Self> {
         let ranges = theta.parameters().finite_ranges();
-        let gamma_delta = vec![config.error_optim.step; error_models.len()];
+        let gamma_delta = vec![config.error_optim.step; error_models.iter().len()];
         let eps = config.eps;
 
         Ok(Self {
@@ -173,7 +169,7 @@ impl<E: Equation + Send + 'static> NPAG<E> {
     }
 }
 
-impl<E: Equation + Send + 'static> NonParametricRunner<E> for NPAG<E> {
+impl<E: Equation + Send + 'static> NonParametricRunner<E, ObservationModels> for NPAG<E> {
     fn equation(&self) -> &E {
         &self.equation
     }
@@ -194,7 +190,7 @@ impl<E: Equation + Send + 'static> NonParametricRunner<E> for NPAG<E> {
         )
     }
 
-    fn error_models(&self) -> &AssayErrorModels {
+    fn error_models(&self) -> &ObservationModels {
         &self.error_models
     }
 
@@ -231,16 +227,9 @@ impl<E: Equation + Send + 'static> NonParametricRunner<E> for NPAG<E> {
         tracing::info!("Objective function = {:.4}", -2.0 * self.objf);
         tracing::debug!("Support points: {}", self.theta.nspp());
 
-        self.error_models.iter().for_each(|(outeq, em)| {
-            if AssayErrorModel::None == *em {
-                return;
-            }
-            tracing::debug!(
-                "Error model for outeq {}: {:.2}",
-                outeq,
-                em.factor().unwrap_or_default()
-            );
-        });
+        for (output, model) in self.error_models.iter() {
+            tracing::debug!("Observation model for {}: {:?}", output, model);
+        }
 
         tracing::debug!("EPS = {:.4}", self.eps);
         // Increasing objf signals instability or model misspecification.
@@ -443,6 +432,7 @@ fn pyl_objective(psi: &Psi, w: &Weights) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::{pyl_objective, Psi, Weights};
+    use crate::observation::{AssayErrorModel, AssayErrorModels};
     use crate::prelude::*;
 
     use pharmsol::{fa, fetch_params, lag, Subject, SubjectBuilderExt};

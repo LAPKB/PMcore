@@ -128,7 +128,7 @@ impl Tangent {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pharmsol::regions::{GaussianPatch, OdeExpansion};
+    use crate::regions::{GaussianPatch, OdeExpansion};
     #[test]
     fn signed_mixed_remainders_with_nonsymmetric_box() {
         for n in 2..=5 {

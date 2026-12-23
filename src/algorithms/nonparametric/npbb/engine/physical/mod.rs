@@ -8,9 +8,9 @@ mod taylor;
 mod tree;
 
 use super::{verify, RegionalModel};
+use crate::regions::{rounding_supported, Interval as I, Responses};
 use anyhow::{ensure, Context, Result};
 use chart::Chart;
-use pharmsol::regions::{rounding_supported, Interval as I, Responses};
 use rayon::prelude::*;
 use std::collections::HashMap;
 use std::sync::Arc;

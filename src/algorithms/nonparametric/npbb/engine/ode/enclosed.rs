@@ -3,7 +3,7 @@
 //! patch permits the alternative calculation. Neither a hard error nor an
 //! unresolved ODE integration is swallowed here.
 use super::{RegionalModel, I};
-use pharmsol::regions::{LogPlane, RegionError};
+use crate::regions::{LogPlane, RegionError};
 
 #[derive(Clone)]
 pub(super) struct Point {

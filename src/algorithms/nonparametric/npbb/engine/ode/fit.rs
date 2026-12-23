@@ -35,8 +35,8 @@ use super::super::{
 use super::{
     domain, verify, Atom, OdeBound, OdeOptions, OdeStop, Population, RegionalModel, Theta, Weights,
 };
+use crate::regions::Interval as I;
 use anyhow::{ensure, Context, Result};
-use pharmsol::regions::Interval as I;
 use std::collections::BTreeMap;
 pub(crate) use terminal::Completed;
 pub use terminal::OdeSearchStop;
@@ -252,7 +252,7 @@ pub struct OdeFitWork {
 /// ```
 #[derive(Clone, Debug)]
 pub struct OdeFit {
-    pub(crate) integration: pharmsol::regions::Integration,
+    pub(crate) integration: crate::regions::Integration,
     pub(super) replay_fingerprint: [u8; 32],
     theta: Theta,
     weights: Weights,
@@ -465,7 +465,7 @@ struct Core<M> {
     approximate: bool,
     profiles: Vec<profile::Profile>,
     responses: Option<responses::Bank>,
-    rate: Option<pharmsol::regions::Responses>,
+    rate: Option<crate::regions::Responses>,
     pair_cursor: usize,
     cache: BTreeMap<Key, Option<Point>>,
     work: OdeFitWork,
@@ -612,7 +612,7 @@ impl Search<'_> {
         x: &[f64],
         ad: bool,
         initial: bool,
-    ) -> Result<Option<&Point>, pharmsol::regions::RegionError> {
+    ) -> Result<Option<&Point>, crate::regions::RegionError> {
         let k = key(x);
         let cached = self.cache.get(&k);
         let new = cached.is_none();
@@ -753,7 +753,7 @@ impl Search<'_> {
                         self.work.failed_calls += 1;
                         self.cache.insert(k, None);
                         return match error {
-                            pharmsol::regions::RegionError::Unresolved(_) => Ok(None),
+                            crate::regions::RegionError::Unresolved(_) => Ok(None),
                             e => Err(e),
                         };
                     }

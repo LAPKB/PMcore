@@ -1,7 +1,7 @@
 //! Tighten the score of the unchanged population for PMcore reporting.
 use super::{verify, RegionalModel, I};
+use crate::regions::RegionError;
 use anyhow::{ensure, Context, Result};
-use pharmsol::regions::RegionError;
 use rayon::prelude::*;
 
 pub(super) struct Refinement {
@@ -204,10 +204,9 @@ mod tests {
 
     #[test]
     fn failed_refinement_keeps_the_last_verified_score() -> Result<()> {
-        use pharmsol::{
-            regions::Integration, AssayErrorModel, AssayErrorModels, Data, ErrorPoly, Subject,
-            SubjectBuilderExt,
-        };
+        use crate::observation::{AssayErrorModel, AssayErrorModels};
+        use crate::regions::Integration;
+        use pharmsol::{Data, ErrorPoly, Subject, SubjectBuilderExt};
 
         let src = r#"
 name = time_varying

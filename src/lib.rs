@@ -33,6 +33,15 @@ pub mod algorithms;
 /// Estimation problems and the non-parametric and parametric fitting families.
 pub mod estimation;
 
+/// Conditional observation models shared by population estimators.
+pub mod observation;
+
+/// Conditional log likelihoods for subjects, parameter batches and grids.
+pub mod likelihood;
+
+#[cfg(feature = "npbb")]
+pub mod regions;
+
 /// Model-domain types: parameters, parameter spaces, and metadata.
 pub mod model;
 
@@ -61,6 +70,10 @@ pub mod prelude {
     #[cfg(feature = "npbb")]
     pub use crate::algorithms::nonparametric::npbb;
     pub use crate::algorithms::Algorithm;
+    pub use crate::observation::{
+        AssayErrorModel, AssayErrorModels, Coefficient, Factor, ObservationModel,
+        ObservationModels, ResidualErrorModel, ResidualErrorModels,
+    };
 
     pub use crate::estimation::NonParametric;
     #[cfg(feature = "npbb")]
@@ -100,6 +113,9 @@ pub mod prelude {
         pub use pharmsol::prelude::simulator::*;
     }
     pub mod data {
+        pub use crate::observation::{
+            AssayErrorModel, AssayErrorModels, ResidualErrorModel, ResidualErrorModels,
+        };
         pub use pharmsol::prelude::data::*;
     }
     pub mod models {

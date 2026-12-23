@@ -8,7 +8,6 @@ n_psi.csv
 psi.csv
 r.csv
 correlation.csv
-/docs
 diagnostics.json
 predictions.csv
 summary.csv
@@ -47,6 +46,11 @@ lcov.info
 Fortran/
 paper/
 docs/
+!/docs/
+/docs/*
+!/docs/npbb.md
+!/docs/observations.md
+!/docs/regions.md
 examples/**/outputs/
 examples/iov_synthetic/
 examples/iov_*.rs

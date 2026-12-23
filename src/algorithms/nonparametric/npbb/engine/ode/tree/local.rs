@@ -3,7 +3,7 @@
 //! Its interval constant cannot substitute for an anchor evaluation.
 //! A subset solve must carry the other patients' inherited costs with it.
 use super::{price, score_cap, Cell, Chart, OdePatch, RegionalModel, I};
-use pharmsol::regions::{OdeContractedPatch, RegionError};
+use crate::regions::{OdeContractedPatch, RegionError};
 
 pub(super) enum Local {
     Full(OdePatch),

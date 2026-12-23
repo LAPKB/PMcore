@@ -1,7 +1,7 @@
 //! Optional numerical chart for a damped observation-metric solve.
 //! The population, observation model and accepted trials remain physical.
 use super::Span;
-use pharmsol::regions::OdeMetric;
+use crate::regions::OdeMetric;
 
 pub(super) struct Chart {
     pub span: Span,

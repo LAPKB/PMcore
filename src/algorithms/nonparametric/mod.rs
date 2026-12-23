@@ -54,6 +54,7 @@ pub use controller::{CycleFlow, FitController, FitObserver};
 use crate::algorithms::{Algorithm, NonParametricRunner};
 use crate::estimation::nonparametric::NonParametricResult;
 use crate::estimation::{EstimationProblem, NonParametric};
+use crate::observation::ObservationModels;
 use anyhow::Result;
 use pharmsol::prelude::simulator::Equation;
 
@@ -178,10 +179,8 @@ impl NonParametricAlgorithm {
     pub(crate) fn into_runner<E: Equation + Send + 'static>(
         self,
         problem: EstimationProblem<E, NonParametric>,
-    ) -> Result<Box<dyn NonParametricRunner<E>>> {
-        // `problem.prior` is the prior `Theta` (which also carries the parameter
-        // space) and `problem.error_models` is strictly `AssayErrorModels`.
-        let runner: Box<dyn NonParametricRunner<E>> = match self {
+    ) -> Result<Box<dyn NonParametricRunner<E, ObservationModels>>> {
+        let runner: Box<dyn NonParametricRunner<E, ObservationModels>> = match self {
             Self::Npag(config) => Box::new(NPAG::from_parts(
                 problem.model.equation,
                 problem.data,

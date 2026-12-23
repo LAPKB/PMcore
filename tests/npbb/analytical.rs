@@ -136,7 +136,6 @@ fn analytical_source_fits_through_pmcore_and_replays_its_witness() -> Result<()>
 #[cfg(feature = "dsl")]
 #[test]
 fn every_supported_structure_uses_the_pmcore_runner() -> Result<()> {
-    use pharmsol::{Equation, Predictions};
     let structures = [
         ("one_compartment", "ke", vec![0.2], 1),
         ("one_compartment_cl", "v, cl", vec![10., 2.], 1),
@@ -213,12 +212,12 @@ fn every_supported_structure_uses_the_pmcore_runner() -> Result<()> {
         let assay = assay(0.5)?;
 
         let runtime = support::analytical(&src)?;
-        let ll = runtime
-            .predict(&subject, &p)?
-            .get_predictions()
-            .iter()
-            .map(|r| r.log_likelihood(&assay).unwrap())
-            .sum::<f64>();
+        let ll = pmcore::likelihood::log_likelihood_subject(
+            &runtime,
+            &subject,
+            &p,
+            &pmcore::observation::ObservationModels::try_from(&assay)?,
+        )?;
         let m = npbb::RegionalModel::new(&src, &data, &assay, NpbbConfig::new().integration)?;
         let space = inputs
             .split(", ")
@@ -286,7 +285,7 @@ fn check_equal_rates(missing: bool) -> Result<()> {
                 (rows[1].prediction(), 12. * k * (-2. * k).exp())
             } else {
                 (
-                    rows[0].log_likelihood(fit.error_models())?,
+                    fit.observation_models().log_likelihood(&rows[..1])?,
                     -0.5 * TAU.ln() - 0.2_f64.ln(),
                 )
             };

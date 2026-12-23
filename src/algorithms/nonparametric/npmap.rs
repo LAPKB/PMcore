@@ -1,3 +1,4 @@
+use crate::observation::ObservationModels;
 use crate::{
     algorithms::{NonParametricRunner, Status, StopReason},
     estimation::nonparametric::{
@@ -6,10 +7,7 @@ use crate::{
 };
 
 use anyhow::{Context, Result};
-use pharmsol::prelude::{
-    data::{AssayErrorModels, Data},
-    simulator::Equation,
-};
+use pharmsol::prelude::{data::Data, simulator::Equation};
 
 use crate::estimation::nonparametric::ipm::burke;
 use serde::{Deserialize, Serialize};
@@ -39,7 +37,7 @@ pub struct NPMAP<E: Equation + Send + 'static> {
     status: Status,
     data: Data,
     cyclelog: CycleLog,
-    error_models: AssayErrorModels,
+    error_models: ObservationModels,
     prior: Theta,
 }
 
@@ -47,7 +45,7 @@ impl<E: Equation + Send + 'static> NPMAP<E> {
     pub(crate) fn from_parts(
         equation: E,
         data: Data,
-        error_models: AssayErrorModels,
+        error_models: ObservationModels,
         theta: Theta,
         _config: NpmapConfig,
     ) -> Result<Self> {
@@ -67,7 +65,7 @@ impl<E: Equation + Send + 'static> NPMAP<E> {
     }
 }
 
-impl<E: Equation + Send + 'static> NonParametricRunner<E> for NPMAP<E> {
+impl<E: Equation + Send + 'static> NonParametricRunner<E, ObservationModels> for NPMAP<E> {
     fn into_result(&self) -> Result<NonParametricResult<E>> {
         NonParametricResult::new(
             self.equation.clone(),
@@ -84,7 +82,7 @@ impl<E: Equation + Send + 'static> NonParametricRunner<E> for NPMAP<E> {
         )
     }
 
-    fn error_models(&self) -> &AssayErrorModels {
+    fn error_models(&self) -> &ObservationModels {
         &self.error_models
     }
 

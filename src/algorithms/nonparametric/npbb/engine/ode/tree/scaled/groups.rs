@@ -4,7 +4,7 @@
 //! before maximizing over the common pair.
 //! Direct and tangent inequalities are valid independently for each piece.
 use super::{gaussian, I};
-use pharmsol::regions::{rounding_supported, GaussianBand, OdeCircuit};
+use crate::regions::{rounding_supported, GaussianBand, OdeCircuit};
 use std::{cmp::Ordering, collections::BinaryHeap};
 mod axis;
 mod logs;

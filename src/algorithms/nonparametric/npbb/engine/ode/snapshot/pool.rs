@@ -86,7 +86,7 @@ impl SavedOdeFit {
             .par_iter()
             .map(|x| {
                 ensure!(
-                    pharmsol::regions::rounding_supported(),
+                    crate::regions::rounding_supported(),
                     "invalid arithmetic on NPBB pool worker"
                 );
                 let col = enclosed::replay(model, x)?;

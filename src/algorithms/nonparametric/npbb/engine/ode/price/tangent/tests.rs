@@ -2,7 +2,8 @@ use super::*;
 use crate::prelude::{
     AssayErrorModel, AssayErrorModels, Data, ErrorPoly, Subject, SubjectBuilderExt,
 };
-use pharmsol::{regions::RegionalModel, Censor};
+use crate::regions::RegionalModel;
+use pharmsol::Censor;
 
 #[test]
 fn conditional_chord_respects_roundoff_and_tiny_contributions() {

@@ -1,3 +1,4 @@
+use crate::observation::ObservationModels;
 use std::path::Path;
 
 use pharmsol::Equation;
@@ -8,7 +9,8 @@ use crate::algorithms::nonparametric::npbb::{OdeFit, OdeFitWork, Report};
 use crate::algorithms::Status;
 use crate::estimation::nonparametric::{CycleLog, NPPredictions, Posterior, Psi, Theta, Weights};
 
-use pharmsol::{AssayErrorModels, Data};
+use crate::observation::AssayErrorModels;
+use pharmsol::Data;
 
 /// Fitted population and diagnostics for a nonparametric estimate.
 ///
@@ -22,7 +24,7 @@ use pharmsol::{AssayErrorModels, Data};
 pub struct NonParametricResult<E: Equation> {
     equation: E,
     data: Data,
-    error_models: AssayErrorModels,
+    error_models: ObservationModels,
     prior: Theta,
     theta: Theta,
     psi: Psi,
@@ -40,7 +42,7 @@ impl<E: Equation> NonParametricResult<E> {
     pub(crate) fn new(
         equation: E,
         data: Data,
-        error_models: AssayErrorModels,
+        error_models: impl Into<ObservationModels>,
         prior: Theta,
         theta: Theta,
         psi: Psi,
@@ -53,7 +55,7 @@ impl<E: Equation> NonParametricResult<E> {
         Ok(Self {
             equation,
             data,
-            error_models,
+            error_models: error_models.into(),
             prior,
             theta,
             psi,
@@ -171,8 +173,14 @@ impl<E: Equation> NonParametricResult<E> {
         &self.weights
     }
 
-    pub fn error_models(&self) -> &AssayErrorModels {
+    /// All fitted and prediction-only output declarations with their current coefficients.
+    pub fn observation_models(&self) -> &ObservationModels {
         &self.error_models
+    }
+
+    /// Legacy assay entries only. Use [Self::observation_models] for all outputs.
+    pub fn error_models(&self) -> &AssayErrorModels {
+        self.observation_models().assays()
     }
 
     /// Compute the posterior probabilities on demand from [`Psi`] and the
@@ -452,7 +460,8 @@ impl<E: Equation> NonParametricResult<E> {
 #[derive(Serialize)]
 struct NonParametricResultJson<'a> {
     data: &'a Data,
-    error_models: &'a AssayErrorModels,
+    #[serde(serialize_with = "ObservationModels::serialize_fit")]
+    error_models: &'a ObservationModels,
     prior: &'a Theta,
     theta: &'a Theta,
     psi: &'a Psi,
@@ -471,8 +480,8 @@ mod tests {
     use crate::algorithms::nonparametric::{NpagConfig, NpodConfig};
     use crate::estimation::EstimationProblem;
     use crate::model::ParameterSpace;
+    use crate::observation::{AssayErrorModel, AssayErrorModels};
     use pharmsol::equation::metadata;
-    use pharmsol::prelude::data::{AssayErrorModel, AssayErrorModels};
     use pharmsol::{ErrorPoly, SubjectBuilderExt};
 
     fn minimal_ode() -> pharmsol::ODE {

@@ -116,7 +116,7 @@ impl Batch {
         let mut keys = BTreeMap::new();
         let mut points = Vec::new();
         let rows = index_law(t, w, &mut points, &mut keys)?;
-        use pharmsol::regions::{rounding_supported, RegionError};
+        use crate::regions::{rounding_supported, RegionError};
         // index_law already keyed all distinct positive sites by coordinate bits.
         let mut saved = Vec::new();
         if let Some((old, _)) = previous
@@ -271,9 +271,8 @@ impl Batch {
 #[test]
 fn replay_mixes_each_trajectory_once_and_keeps_duplicate_masses() -> Result<()> {
     use crate::model::ParameterSpace;
-    use pharmsol::{
-        AssayErrorModel, AssayErrorModels, Data, ErrorPoly, Subject, SubjectBuilderExt,
-    };
+    use crate::observation::{AssayErrorModel, AssayErrorModels};
+    use pharmsol::{Data, ErrorPoly, Subject, SubjectBuilderExt};
 
     let src = "name = location\nkind = ode\nparams = u\nstates = c\noutputs = cp\ndx(c) = 0\nout(cp) = u\n";
     let p = Subject::builder("p")

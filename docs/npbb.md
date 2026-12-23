@@ -1,6 +1,6 @@
 # Nonparametric Branch and Bound
 
-NPBB maximizes total log likelihood over distributions on a bounded parameter space. Enable the `npbb` feature to use it through the ordinary PMcore fitting API. Install the [pharmsol arithmetic dependencies](https://github.com/LAPKB/pharmsol/blob/bbe615d15d439bbfe889b0aac825b92b61ffd083/REGIONS.md#build) first.
+NPBB maximizes total log likelihood over distributions on a bounded parameter space. Enable the `npbb` feature to use it through the ordinary PMcore fitting API. Install the [arithmetic dependencies](regions.md#build) first.
 
 ```sh
 cargo run --release --features npbb --example npbb

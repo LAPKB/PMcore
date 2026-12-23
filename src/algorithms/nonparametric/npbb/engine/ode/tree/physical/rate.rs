@@ -4,8 +4,8 @@
 mod gaussian;
 use super::super::super::{price::intersect, verify};
 use super::{Node, Problem, RegionalModel, Result, Visit};
+use crate::regions::{rounding_supported, Interval as I, Jet, Responses};
 use anyhow::ensure;
-use pharmsol::regions::{rounding_supported, Interval as I, Jet, Responses};
 use rayon::prelude::*;
 type Rect = [I; 2];
 // Each knot stores a value and two derivatives, each interval one

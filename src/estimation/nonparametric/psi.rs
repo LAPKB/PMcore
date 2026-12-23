@@ -1,9 +1,8 @@
+use crate::observation::ObservationModels;
 use anyhow::bail;
 use anyhow::Result;
 use faer::Mat;
-use ndarray::{Array2, Axis};
-use pharmsol::prelude::simulator::log_likelihood_matrix;
-use pharmsol::AssayErrorModels;
+use ndarray::Array2;
 use pharmsol::Data;
 use pharmsol::Equation;
 use serde::{Deserialize, Serialize};
@@ -40,22 +39,29 @@ impl Psi {
         &self.row_log_scales
     }
 
-    pub(crate) fn from_log_likelihoods(mut log_likelihoods: Array2<f64>) -> Result<Self> {
-        let mut row_log_scales = Vec::with_capacity(log_likelihoods.nrows());
+    #[cfg(any(test, feature = "npbb"))]
+    pub(crate) fn from_log_likelihoods(logs: Array2<f64>) -> Result<Self> {
+        Self::from_logs(Mat::from_fn(logs.nrows(), logs.ncols(), |i, j| {
+            logs[(i, j)]
+        }))
+    }
 
-        for mut row in log_likelihoods.axis_iter_mut(Axis(0)) {
-            let row_max = row.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    fn from_logs(mut matrix: Mat<f64>) -> Result<Self> {
+        let mut row_log_scales = Vec::with_capacity(matrix.nrows());
+        for row in matrix.row_iter_mut() {
+            let row_max = row
+                .as_ref()
+                .iter()
+                .copied()
+                .fold(f64::NEG_INFINITY, f64::max);
             if !row_max.is_finite() {
                 bail!("Each subject must have at least one finite log-likelihood");
             }
-
             row_log_scales.push(row_max);
-            row.mapv_inplace(|value| (value - row_max).exp());
+            for v in row.iter_mut() {
+                *v = (*v - row_max).exp();
+            }
         }
-
-        let matrix = Mat::from_fn(log_likelihoods.nrows(), log_likelihoods.ncols(), |i, j| {
-            log_likelihoods[(i, j)]
-        });
         Ok(Self {
             matrix,
             row_log_scales,
@@ -269,15 +275,21 @@ pub(crate) fn calculate_psi(
     equation: &impl Equation,
     subjects: &Data,
     theta: &Theta,
-    error_models: &AssayErrorModels,
+    error_models: &ObservationModels,
     progress: bool,
 ) -> Result<Psi> {
     let tm = theta.matrix();
     let theta_ndarray = Array2::from_shape_fn((tm.nrows(), tm.ncols()), |(i, j)| tm[(i, j)]);
-    let log_psi =
-        log_likelihood_matrix(equation, subjects, &theta_ndarray, error_models, progress)?;
-
-    Psi::from_log_likelihoods(log_psi)
+    let mut logs = Mat::zeros(subjects.len(), tm.nrows());
+    crate::likelihood::fill_grid(
+        equation,
+        subjects,
+        &theta_ndarray,
+        error_models,
+        logs.as_mut(),
+        progress,
+    )?;
+    Psi::from_logs(logs)
 }
 
 #[cfg(test)]

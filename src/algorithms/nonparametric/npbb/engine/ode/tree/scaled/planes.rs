@@ -6,7 +6,7 @@
 //! chord gives exp(r) ≤ exp(h) + β (L − h). This holds even if L > h.
 //! Add the patient coefficients *before* maximizing over the common box.
 use super::{gaussian, price, Shape, I};
-use pharmsol::regions::{rounding_supported, GaussianBand, OdeScaling};
+use crate::regions::{rounding_supported, GaussianBand, OdeScaling};
 
 struct Row {
     offset: I,
@@ -377,7 +377,7 @@ impl Planes {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pharmsol::regions::{GaussianPatch, OdeExpansion};
+    use crate::regions::{GaussianPatch, OdeExpansion};
 
     fn linear(y: f64, u: f64, n: usize, axis: usize) -> OdeExpansion {
         let mut gradient = vec![I::ZERO; n];

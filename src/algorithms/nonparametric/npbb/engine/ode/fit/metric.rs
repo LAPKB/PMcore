@@ -2,7 +2,7 @@
 //! coordinates. Only trial sites are returned. The current population
 //! and its verification remain in the original coordinates.
 use super::Span;
-use pharmsol::regions::OdeMetric;
+use crate::regions::OdeMetric;
 
 pub(super) struct Quadratic {
     d: usize,

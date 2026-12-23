@@ -2,7 +2,7 @@
 //! Regions return coefficients on [-1,1], while the search moves on
 //! the unit parameter box. Evaluate an independent singleton for LL.
 use super::{DerivativeTable, Derivatives, Search};
-use pharmsol::regions::RegionError;
+use crate::regions::RegionError;
 
 impl Search<'_> {
     pub(super) fn plane_metric(

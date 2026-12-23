@@ -1,18 +1,20 @@
+use crate::observation::ObservationModels;
 use crate::{
     algorithms::{NonParametricRunner, Status, StopReason},
     estimation::nonparametric::{
         calculate_psi, ipm::burke, qr, CycleLog, NPCycle, NonParametricResult, Psi, Theta, Weights,
     },
 };
-use pharmsol::ParameterOptimizer;
+use argmin::{
+    core::{CostFunction, Executor},
+    solver::neldermead::NelderMead,
+};
 
 use anyhow::bail;
 use anyhow::Result;
 use pharmsol::prelude::{data::Data, simulator::Equation};
-use pharmsol::{prelude::AssayErrorModel, AssayErrorModels};
 
-use ndarray::Array1;
-use rayon::prelude::{IntoParallelRefMutIterator, ParallelIterator};
+use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use super::error_optim::{optimize_error_models, ErrorOptimConfig};
@@ -74,7 +76,7 @@ pub struct NPOD<E: Equation + Send + 'static> {
     objf: f64,
     cycle: usize,
     gamma_delta: Vec<f64>,
-    error_models: AssayErrorModels,
+    error_models: ObservationModels,
     converged: bool,
     status: Status,
     cycle_log: CycleLog,
@@ -86,11 +88,11 @@ impl<E: Equation + Send + 'static> NPOD<E> {
     pub(crate) fn from_parts(
         equation: E,
         data: Data,
-        error_models: AssayErrorModels,
+        error_models: ObservationModels,
         theta: Theta,
         config: NpodConfig,
     ) -> Result<Self> {
-        let gamma_delta = vec![config.error_optim.step; error_models.len()];
+        let gamma_delta = vec![config.error_optim.step; error_models.iter().len()];
 
         Ok(Self {
             equation,
@@ -113,7 +115,7 @@ impl<E: Equation + Send + 'static> NPOD<E> {
     }
 }
 
-impl<E: Equation + Send + 'static> NonParametricRunner<E> for NPOD<E> {
+impl<E: Equation + Send + 'static> NonParametricRunner<E, ObservationModels> for NPOD<E> {
     fn into_result(&self) -> Result<NonParametricResult<E>> {
         NonParametricResult::new(
             self.equation.clone(),
@@ -134,7 +136,7 @@ impl<E: Equation + Send + 'static> NonParametricRunner<E> for NPOD<E> {
         &self.equation
     }
 
-    fn error_models(&self) -> &AssayErrorModels {
+    fn error_models(&self) -> &ObservationModels {
         &self.error_models
     }
 
@@ -193,16 +195,9 @@ impl<E: Equation + Send + 'static> NonParametricRunner<E> for NPOD<E> {
     fn evaluation(&mut self) -> Result<Status> {
         tracing::info!("Objective function = {:.4}", -2.0 * self.objf);
         tracing::debug!("Support points: {}", self.theta.nspp());
-        self.error_models.iter().for_each(|(outeq, em)| {
-            if AssayErrorModel::None == *em {
-                return;
-            }
-            tracing::debug!(
-                "Error model for outeq {}: {:.16}",
-                outeq,
-                em.factor().unwrap_or_default()
-            );
-        });
+        for (output, model) in self.error_models.iter() {
+            tracing::debug!("Observation model for {}: {:?}", output, model);
+        }
         if self.last_objf > self.objf + 1e-4 {
             tracing::warn!(
                 "Objective function decreased from {:.4} to {:.4} (delta = {})",
@@ -242,13 +237,11 @@ impl<E: Equation + Send + 'static> NonParametricRunner<E> for NPOD<E> {
     }
 
     fn estimation(&mut self) -> Result<()> {
-        let error_model: AssayErrorModels = self.error_models.clone();
-
         self.psi = calculate_psi(
             &self.equation,
             &self.data,
             &self.theta,
-            &error_model,
+            &self.error_models,
             self.cycle == 1 && self.config.progress,
         )?;
 
@@ -335,32 +328,127 @@ impl<E: Equation + Send + 'static> NonParametricRunner<E> for NPOD<E> {
     }
 
     fn expansion(&mut self) -> Result<()> {
-        let pyl_col = self.psi().matrix().as_ref() * self.w.weights().as_ref();
-        let mut pyl: Array1<f64> = pyl_col.iter().copied().collect();
-
-        // ParameterOptimizer currently evaluates raw likelihoods, so restore
-        // pyl to the same scale before calculating directional derivatives.
-        // TODO: Move NPOD and its parameter optimizer fully into log space.
-        for (pyl_i, row_log_scale) in pyl.iter_mut().zip(self.psi().row_log_scales()) {
-            *pyl_i *= row_log_scale.exp();
-        }
-
-        let error_model: AssayErrorModels = self.error_models.clone();
-
-        let mut candididate_points: Vec<Array1<f64>> = Vec::default();
-        for spp in self.theta.matrix().row_iter() {
-            let candidate: Vec<f64> = spp.iter().cloned().collect();
-            let spp = Array1::from(candidate);
-            candididate_points.push(spp.to_owned());
-        }
-        candididate_points.par_iter_mut().for_each(|spp| {
-            let optimizer = ParameterOptimizer::new(&self.equation, &self.data, &error_model, &pyl);
-            let candidate_point = optimizer.optimize_point(spp.to_owned()).unwrap();
-            *spp = candidate_point;
-        });
-        for cp in candididate_points {
-            self.theta.suggest_point(cp.to_vec().as_slice(), THETA_D)?;
+        let pyl = self.psi.matrix().as_ref() * self.w.weights().as_ref();
+        let reference: Vec<_> = pyl
+            .iter()
+            .zip(self.psi.row_log_scales())
+            .map(|(&scaled, &offset)| (scaled * offset.exp(), scaled.ln() + offset))
+            .collect();
+        let mut points: Vec<Vec<f64>> = self
+            .theta
+            .matrix()
+            .row_iter()
+            .map(|p| p.iter().copied().collect())
+            .collect();
+        points.par_iter_mut().try_for_each(|point| -> Result<()> {
+            let cost = Direction {
+                equation: &self.equation,
+                data: &self.data,
+                models: &self.error_models,
+                reference: &reference,
+            };
+            *point = cost.refine(point)?;
+            Ok(())
+        })?;
+        for point in points {
+            self.theta.suggest_point(&point, THETA_D)?;
         }
         Ok(())
+    }
+}
+
+/// Refine a single point with the same five-step search used by NPOD.
+///
+/// `log_marginals[i]` is the natural log of subject `i`'s likelihood under the
+/// current population, in data order. This step optimizes the direction score
+/// only. It neither constrains the point to a box nor reweights the population.
+pub fn refine_point(
+    equation: &impl Equation,
+    data: &Data,
+    models: &ObservationModels,
+    log_marginals: &[f64],
+    point: &[f64],
+) -> Result<Vec<f64>> {
+    models.validate(equation)?;
+    if data.len() != log_marginals.len()
+        || log_marginals.is_empty()
+        || log_marginals.iter().any(|q| !q.is_finite())
+    {
+        bail!("NPOD requires one finite log marginal likelihood per subject");
+    }
+    if point.is_empty()
+        || point.iter().any(|p| !p.is_finite())
+        || equation
+            .metadata()
+            .is_some_and(|meta| meta.parameters().len() != point.len())
+    {
+        bail!("NPOD requires a finite starting point in equation order");
+    }
+    let reference: Vec<_> = log_marginals.iter().map(|&q| (q.exp(), q)).collect();
+    Direction {
+        equation,
+        data,
+        models,
+        reference: &reference,
+    }
+    .refine(point)
+}
+
+/// Negative directional derivative of the mixture log likelihood. Score
+/// candidates with the same observation model as the current population.
+struct Direction<'a, E> {
+    equation: &'a E,
+    data: &'a Data,
+    models: &'a ObservationModels,
+    reference: &'a [(f64, f64)],
+}
+
+impl<E: Equation> CostFunction for Direction<'_, E> {
+    type Param = Vec<f64>;
+    type Output = f64;
+
+    fn cost(&self, point: &Self::Param) -> Result<f64> {
+        // Candidate evaluations can differ considerably in cost. Keep work
+        // stealable across subjects even while refining points in parallel.
+        let mut scores = vec![0.; self.reference.len()];
+        scores
+            .par_iter_mut()
+            .zip(self.data.iter().as_slice())
+            .try_for_each(|(score, subject)| -> Result<()> {
+                *score = crate::likelihood::evaluate(self.equation, subject, point, self.models)?;
+                Ok(())
+            })?;
+        // Sum in subject order. Use log differences when the original
+        // density ratio would lose precision to underflow or overflow.
+        let mut sum = -(scores.len() as f64);
+        for (score, &(q, log_q)) in scores.into_iter().zip(self.reference) {
+            let k = score.exp();
+            sum += if q.is_normal() && k.is_normal() {
+                k / q
+            } else {
+                (score - log_q).exp()
+            };
+        }
+        Ok(-sum)
+    }
+}
+
+impl<E: Equation> Direction<'_, E> {
+    fn refine(self, point: &[f64]) -> Result<Vec<f64>> {
+        let mut simplex = Vec::with_capacity(point.len() + 1);
+        simplex.push(point.to_vec());
+        for (i, &v) in point.iter().enumerate() {
+            let mut vertex = point.to_vec();
+            vertex[i] += if v == 0. { 0.00025 } else { 0.008 * v };
+            simplex.push(vertex);
+        }
+        let solver = NelderMead::new(simplex).with_sd_tolerance(1e-2)?;
+        let result = Executor::new(self, solver)
+            .configure(|state| state.max_iters(5))
+            .run()?;
+        result
+            .state
+            .best_param
+            .ok_or_else(|| anyhow::anyhow!("NPOD found no finite candidate"))
     }
 }

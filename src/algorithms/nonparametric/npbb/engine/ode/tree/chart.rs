@@ -268,7 +268,7 @@ mod tests {
         use crate::prelude::{
             AssayErrorModel, AssayErrorModels, Data, ErrorPoly, Subject, SubjectBuilderExt,
         };
-        use pharmsol::regions::RegionalModel;
+        use crate::regions::RegionalModel;
         let source = r#"
 name = oblique
 kind = ode

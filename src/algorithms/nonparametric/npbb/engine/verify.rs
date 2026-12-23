@@ -1,6 +1,6 @@
 //! Independent, directed verification. Neither a solver success flag nor
 //! the objective of a virtual feasible law is a global upper bound.
-use pharmsol::regions::{rounding_supported, Interval as I};
+use crate::regions::{rounding_supported, Interval as I};
 
 // Only materialize strictly increasing partitions, with the exact input
 // endpoints. Halve the requested count when adjacent cuts round together.

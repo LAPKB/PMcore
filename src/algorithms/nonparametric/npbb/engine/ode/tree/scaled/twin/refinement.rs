@@ -2,7 +2,7 @@
 //! No coefficient of a Taylor expansion can be transplanted from one
 //! graph to another without first proving equality on its extension.
 use super::{clip, Cell, Coordinates, Group, I};
-use pharmsol::regions::{AffineReadout, GaussianBand, OdeCircuit, RegionalModel};
+use crate::regions::{AffineReadout, GaussianBand, OdeCircuit, RegionalModel};
 
 pub(super) fn companion(
     model: &RegionalModel,

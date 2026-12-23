@@ -32,6 +32,13 @@ This project aims to implement several algorithms for non-parametric population 
 
 In the future we also aim to support parametric algorithms, such as the Iterative 2-Stage Bayesian (IT2B)
 
+## Observation models
+
+pharmsol simulates the model. PMcore uses `ObservationModels` to score the
+predictions, including censored measurements. The same declaration works for
+a single subject, a parameter grid and a population fit. See the [complete
+example](src/observation/mod.rs) and [migration guide](docs/observations.md).
+
 ## Examples
 
 Look at the examples in the `examples` folder to see how to use this library. The examples cover a variety of scenarios.

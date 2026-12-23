@@ -2,20 +2,9 @@
 use faer::Mat;
 use pmcore::prelude::*;
 
-pub fn fixed(outputs: &[&str], sd: f64) -> Result<AssayErrorModels> {
-    let mut errors = AssayErrorModels::new();
-    for &name in outputs {
-        errors = errors.add(
-            name,
-            AssayErrorModel::additive_fixed(ErrorPoly::new(sd, 0., 0., 0.), 0.),
-        )?;
-    }
-    Ok(errors)
-}
-
-pub fn assay(sd: f64) -> Result<AssayErrorModels> {
-    fixed(&["cp"], sd)
-}
+#[path = "../../src/algorithms/nonparametric/npbb/tests/support.rs"]
+mod regional;
+pub use regional::*;
 
 pub fn location() -> (ODE, &'static str) {
     npbb::ode_with_source! {
@@ -50,27 +39,12 @@ pub fn location_problem(
     EstimationProblem::nonparametric(eq, data, unit_grid(&[start])?, errors)
 }
 
-#[track_caller]
-pub fn assert_same_cover(a: &npbb::OdeBound, b: &npbb::OdeBound) {
-    assert_eq!(a.work, b.work);
-    assert_eq!(a.global_upper, b.global_upper);
-}
-
 #[cfg(feature = "dsl")]
 pub fn analytical(src: &str) -> Result<pharmsol::dsl::RuntimeAnalyticalModel> {
     use pharmsol::dsl::{compile_module_source_to_runtime, CompiledRuntimeModel};
     match compile_module_source_to_runtime(src, None, |_, _| {})? {
         CompiledRuntimeModel::Analytical(runtime) => Ok(runtime),
         _ => anyhow::bail!("expected analytical driver"),
-    }
-}
-
-#[cfg(feature = "dsl")]
-pub fn ode(src: &str) -> Result<pharmsol::dsl::RuntimeOdeModel> {
-    use pharmsol::dsl::{compile_module_source_to_runtime, CompiledRuntimeModel};
-    match compile_module_source_to_runtime(src, None, |_, _| {})? {
-        CompiledRuntimeModel::Ode(runtime) => Ok(runtime),
-        _ => anyhow::bail!("expected an ODE"),
     }
 }
 

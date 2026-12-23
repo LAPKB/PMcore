@@ -10,8 +10,10 @@ use crate::estimation::nonparametric::{
     CycleLog, NPCycle, NonParametricResult, Psi, Theta, Weights,
 };
 use crate::estimation::{EstimationProblem, NonParametric};
+use crate::observation::AssayErrorModels;
+use crate::observation::ObservationModels;
 use anyhow::{ensure, Context, Result};
-use pharmsol::{AssayErrorModels, Data, Equation};
+use pharmsol::{Data, Equation};
 
 /// Maximum-likelihood nonparametric estimation with a fixed assay.
 ///
@@ -358,7 +360,7 @@ impl Backend {
 pub(in super::super) struct Runner<E> {
     equation: E,
     data: Data,
-    errors: AssayErrorModels,
+    errors: ObservationModels,
     prior: Theta,
     weights: Option<Weights>,
     backend: Backend,
@@ -371,14 +373,14 @@ pub(in super::super) struct Runner<E> {
 
 // This check is a compatibility tolerance for two numerical evaluators.
 // A proof always uses the directed interval, unchanged.
-fn compatible(y: f64, b: pharmsol::regions::Interval) -> bool {
+fn compatible(y: f64, b: crate::regions::Interval) -> bool {
     let t = 1e-7 * (1. + y.abs());
     y.is_finite() && b.is_valid() && b.lower() - t <= y && y <= b.upper() + t
 }
 
 #[test]
 fn tiny_normalized_likelihoods_do_not_hide_incompatible_log_scores() {
-    use pharmsol::regions::Interval as I;
+    use crate::regions::Interval as I;
     assert!((-20_f64).exp() - (-2000_f64).exp() < 1e-7);
     assert!(!compatible(-2000., I::point(-20.)));
     assert!(!compatible(-20., I::point(-2000.)));
@@ -448,7 +450,7 @@ fn inputs<E: Equation>(equation: &E, errors: &AssayErrorModels, prior: &Theta) -
         meta.parameter_names() == prior.param_names(),
         "NPBB requires prior parameters in equation order"
     );
-    equation.validate_error_models(errors)?;
+    crate::observation::validate_output_labels(equation, errors.labels())?;
     ensure!(
         errors.iter().all(|(_, m)| !m.optimize()),
         "NPBB requires fixed assay factors"
@@ -577,7 +579,7 @@ impl<E: Equation> NonParametricResult<E> {
         let (model, _) = regional_model(
             self.equation(),
             self.data(),
-            self.error_models(),
+            self.observation_models().require_assays()?,
             self.prior(),
             integration,
         )?;
@@ -613,7 +615,7 @@ impl Completed {
         mut self,
         equation: &E,
         data: &Data,
-        errors: &AssayErrorModels,
+        errors: &ObservationModels,
     ) -> Result<Self> {
         use pharmsol::Predictions;
         use rayon::prelude::*;
@@ -648,16 +650,13 @@ impl Completed {
                 let mut raw = Vec::with_capacity(k);
                 for (j, site) in sites.iter().enumerate() {
                     let predict = || -> Result<f64> {
-                        let predictions = equation.predict(subject, site)?;
+                        let predictions = equation.predict(subject, site)?.get_predictions();
                         ensure!(
-                            predictions
-                                .get_predictions()
-                                .iter()
-                                .all(|p| p.prediction().is_finite()
-                                    && p.state().iter().all(|v| v.is_finite())),
+                            predictions.iter().all(|p| p.prediction().is_finite()
+                                && p.state().iter().all(|v| v.is_finite())),
                             "nonfinite analytical output or state"
                         );
-                        Ok(predictions.log_likelihood(errors)?)
+                        Ok(errors.score_trajectory(&predictions)?)
                     };
                     let failed =
                         || format!("analytical prediction failed at subject row {i}, support {j}");
@@ -704,14 +703,17 @@ impl<E: Equation> Runner<E> {
         let data = problem.data;
         let prior = problem.prior;
         let errors = problem.error_models;
+        // The regional and numerical proposal machinery both require an
+        // observed-value assay. Never silently omit a residual output.
+        let assays = errors.require_assays()?;
         let mut options = cfg.options()?;
         let backend = if cfg.numerical {
-            inputs(&equation, &errors, &prior)?;
+            inputs(&equation, assays, &prior)?;
             ensure!(!data.is_empty(), "numerical NPBB needs observations");
             Backend::Numerical(None)
         } else {
             let (model, analytical) =
-                regional_model(&equation, &data, &errors, &prior, cfg.integration)?;
+                regional_model(&equation, &data, assays, &prior, cfg.integration)?;
             ensure!(
                 !analytical || (!cfg.adaptive && cfg.polish_seed.is_none()),
                 "NPBB adaptive exploration and seeded restarts require ODE trial sensitivities"
@@ -777,14 +779,14 @@ impl<E: Equation> Runner<E> {
     }
 }
 
-impl<E: Equation> NonParametricRunner<E> for Runner<E> {
+impl<E: Equation> NonParametricRunner<E, ObservationModels> for Runner<E> {
     fn equation(&self) -> &E {
         &self.equation
     }
     fn data(&self) -> &Data {
         &self.data
     }
-    fn error_models(&self) -> &AssayErrorModels {
+    fn error_models(&self) -> &ObservationModels {
         &self.errors
     }
     fn cycle(&self) -> usize {

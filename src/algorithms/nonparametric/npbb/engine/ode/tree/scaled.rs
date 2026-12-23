@@ -15,8 +15,8 @@ mod strip;
 mod tangent;
 mod twin;
 use super::local::Inherited;
+use crate::regions::{GaussianPatch, OdeBands, OdePatch, OdeScaling};
 use anyhow::ensure;
-use pharmsol::regions::{GaussianPatch, OdeBands, OdePatch, OdeScaling};
 use std::cell::OnceCell;
 
 // The upper triangle of v vᵀ in OdeExpansion order. Off-diagonal

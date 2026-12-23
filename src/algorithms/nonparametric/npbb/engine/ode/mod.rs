@@ -20,8 +20,8 @@ use super::{
     population::Population,
     validate_grid, verify, RegionalModel, Theta, Weights,
 };
+use crate::regions::{rounding_supported, Interval as I};
 use anyhow::{ensure, Result};
-use pharmsol::regions::{rounding_supported, Interval as I};
 use serde::{Deserialize, Serialize};
 
 /// How to parameterize the continuous ODE price search. The law and

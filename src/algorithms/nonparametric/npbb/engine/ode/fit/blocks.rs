@@ -4,8 +4,8 @@
 //! No partial column enters the dictionary or the certificate.
 use super::LogMarginal;
 use super::{key, log_sum, newton, Atom, DerivativeTable, Population, Search, Span};
+use crate::regions::RegionalModel;
 use anyhow::Result;
-use pharmsol::regions::RegionalModel;
 use rayon::prelude::*;
 use std::collections::BTreeSet;
 

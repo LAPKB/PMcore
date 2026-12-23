@@ -83,6 +83,14 @@ jobs:
           "VCPKG_ROOT=$root" >> $env:GITHUB_ENV
           "VCPKGRS_TRIPLET=x64-windows-static-md" >> $env:GITHUB_ENV
 
+      - name: Check MPFR exponent limits in an isolated process
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          cc -std=c11 $(pkg-config --cflags mpfr gmp) src/regions/round.c tests/regions_mpfr.c \
+            $(pkg-config --libs mpfr gmp) -lm -o "$RUNNER_TEMP/regions_mpfr"
+          "$RUNNER_TEMP/regions_mpfr"
+
       - name: Build (all features)
         run: cargo build --verbose --all-features
 

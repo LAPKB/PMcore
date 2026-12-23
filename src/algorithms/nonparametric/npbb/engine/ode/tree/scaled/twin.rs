@@ -8,8 +8,8 @@ use super::{
     strip::Strip,
     Cell, OdeScaling, OdeWork, Outcome, Result, I,
 };
+use crate::regions::{rounding_supported, OdeCircuit};
 use anyhow::ensure;
-use pharmsol::regions::{rounding_supported, OdeCircuit};
 
 mod coordinates;
 mod refinement;

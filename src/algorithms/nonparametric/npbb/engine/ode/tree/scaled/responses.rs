@@ -9,8 +9,8 @@ use super::{
     strip::Strip,
     Cell, OdeScaling, OdeWork, Outcome, RegionalModel, Result, I,
 };
+use crate::regions::{rounding_supported, GaussianBand, OdePatch, OdeResponsePair};
 use anyhow::ensure;
-use pharmsol::regions::{rounding_supported, GaussianBand, OdePatch, OdeResponsePair};
 use std::sync::Arc;
 
 #[derive(Default, Clone)]

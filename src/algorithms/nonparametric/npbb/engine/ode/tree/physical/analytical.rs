@@ -3,8 +3,8 @@
 //! Reuse the ODE population price majorants and the same work queue.
 use super::super::super::{price, verify};
 use super::{Arc, Leaves, Node, OdeOptions, OdeStop, Problem, Result, Visit, I};
+use crate::regions::{LogPlane, OdeExpansion, OdeScore, RegionError};
 use anyhow::ensure;
-use pharmsol::regions::{LogPlane, OdeExpansion, OdeScore, RegionError};
 
 pub(in super::super) struct Planes {
     domain: Vec<(f64, f64)>,
@@ -249,7 +249,7 @@ impl Visit {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pharmsol::regions::LogTangent;
+    use crate::regions::LogTangent;
 
     #[test]
     fn affine_secant_reuses_one_coordinate_even_for_huge_opposite_contributions() -> Result<()> {

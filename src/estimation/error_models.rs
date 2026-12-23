@@ -1,4 +1,4 @@
-use pharmsol::AssayErrorModels;
+use crate::observation::AssayErrorModels;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

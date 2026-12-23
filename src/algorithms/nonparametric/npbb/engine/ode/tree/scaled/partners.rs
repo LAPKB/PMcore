@@ -2,7 +2,7 @@
 //! The proof uses the actual signed row selected, even if the trial normal
 //! or multiplier is a poor guess.
 use super::{clip, planes::Common, price, Cell, Node, OdeScaling, I};
-use pharmsol::regions::{OdePatch, OdeScore};
+use crate::regions::{OdePatch, OdeScore};
 
 pub(super) fn contract(node: &mut Node, scale: &OdeScaling, physical: &[(f64, f64)]) -> bool {
     if scale.partners.len() < 2 {
@@ -182,7 +182,7 @@ mod tests {
     use super::*;
     #[test]
     fn chord_aggregates_shape_scale_terms_before_maximizing() {
-        use pharmsol::regions::OdeExpansion;
+        use crate::regions::OdeExpansion;
         let map = OdeScaling {
             pivot: 1,
             partners: vec![(0, true), (2, false)],

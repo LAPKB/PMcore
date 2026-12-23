@@ -9,8 +9,8 @@ use super::{
     scaled::Chart,
     Population, Search,
 };
+use crate::regions::OdeMetric;
 use anyhow::Result;
-use pharmsol::regions::OdeMetric;
 use rayon::prelude::*;
 
 fn log_profile(mut ratios: Vec<f64>) -> Option<Vec<f64>> {

@@ -1,3 +1,4 @@
+use crate::observation::ObservationModels;
 use crate::{
     algorithms::{
         nonparametric::{npag::NPAG, NpagConfig},
@@ -10,10 +11,7 @@ use crate::{
 
 use anyhow::Result;
 use faer::Mat;
-use pharmsol::prelude::{
-    data::{AssayErrorModels, Data},
-    simulator::Equation,
-};
+use pharmsol::prelude::{data::Data, simulator::Equation};
 
 use serde::{Deserialize, Serialize};
 
@@ -83,7 +81,7 @@ pub struct NCNPAG<E: Equation + Send + 'static> {
     status: Status,
     data: Data,
     cyclelog: CycleLog,
-    error_models: AssayErrorModels,
+    error_models: ObservationModels,
     prior: Theta,
     cycles: usize,
     progress: bool,
@@ -93,7 +91,7 @@ impl<E: Equation + Send + 'static> NCNPAG<E> {
     pub(crate) fn from_parts(
         equation: E,
         data: Data,
-        error_models: AssayErrorModels,
+        error_models: ObservationModels,
         theta: Theta,
         config: NcnpagConfig,
     ) -> Result<Self> {
@@ -121,7 +119,7 @@ impl<E: Equation + Send + 'static> NCNPAG<E> {
 fn refine_points<E: Equation + Send + 'static>(
     equation: &E,
     data: &Data,
-    error_models: &AssayErrorModels,
+    error_models: &ObservationModels,
     theta: &Theta,
     weights: &Weights,
     cycles: usize,
@@ -211,7 +209,7 @@ fn marginal_loglik(psi: &Psi, w: &Weights) -> f64 {
         + psi.log_scale()
 }
 
-impl<E: Equation + Send + 'static> NonParametricRunner<E> for NCNPAG<E> {
+impl<E: Equation + Send + 'static> NonParametricRunner<E, ObservationModels> for NCNPAG<E> {
     fn into_result(&self) -> Result<NonParametricResult<E>> {
         NonParametricResult::new(
             self.equation.clone(),
@@ -228,7 +226,7 @@ impl<E: Equation + Send + 'static> NonParametricRunner<E> for NCNPAG<E> {
         )
     }
 
-    fn error_models(&self) -> &AssayErrorModels {
+    fn error_models(&self) -> &ObservationModels {
         &self.error_models
     }
 

@@ -3,7 +3,7 @@
 mod oblique;
 mod quadratic;
 mod tangent;
-use pharmsol::regions::{rounding_supported, Interval as I, OdeExpansion, OdeScore};
+use crate::regions::{rounding_supported, Interval as I, OdeExpansion, OdeScore};
 pub(super) use tangent::tangent_cap;
 
 fn pairs(d: usize) -> impl Iterator<Item = (usize, usize)> {

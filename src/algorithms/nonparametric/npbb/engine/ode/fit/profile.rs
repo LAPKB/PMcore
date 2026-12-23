@@ -3,7 +3,7 @@
 //! never used to certify a point or to eliminate a region.
 use super::LogMarginal;
 use super::{log_sum, Span};
-use pharmsol::regions::{OdeScale, RegionalModel};
+use crate::regions::{OdeScale, RegionalModel};
 
 pub(super) struct Profile {
     shape: Vec<f64>,

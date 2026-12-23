@@ -1,7 +1,7 @@
 //! Upper supports for a whole trajectory. Keep the two common coordinates
 //! until all patient contributions have been summed.
 use super::{p, valid, Line, Patient, Prediction, Rect, I};
-use pharmsol::regions::ResponseRow;
+use crate::regions::ResponseRow;
 
 fn tangent(rows: &[Line], u: [f64; 2]) -> Option<Line> {
     let mut t = Line::constant(I::ZERO);

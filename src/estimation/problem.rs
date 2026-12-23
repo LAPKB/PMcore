@@ -1,5 +1,6 @@
+use crate::observation::{ObservationModel, ObservationModels};
 use anyhow::{anyhow, Result};
-use pharmsol::{AssayErrorModels, Data, Equation, Event, ResidualErrorModel, ResidualErrorModels};
+use pharmsol::{Data, Equation, Event};
 use std::collections::{BTreeSet, HashSet};
 
 use crate::estimation::nonparametric::Theta;
@@ -20,7 +21,7 @@ pub trait Framework {
 pub struct Parametric;
 
 impl Framework for Parametric {
-    type ErrorModels = ResidualErrorModels;
+    type ErrorModels = ObservationModels;
     type Prior = ParameterSpace<UnboundedParameter>;
 }
 
@@ -28,7 +29,7 @@ impl Framework for Parametric {
 pub struct NonParametric;
 
 impl Framework for NonParametric {
-    type ErrorModels = AssayErrorModels;
+    type ErrorModels = ObservationModels;
     type Prior = Theta;
 }
 
@@ -45,6 +46,13 @@ pub struct EstimationProblem<E: Equation, F: Framework> {
     pub(crate) prior: F::Prior,
 }
 
+impl<E: Equation, F: Framework<ErrorModels = ObservationModels>> EstimationProblem<E, F> {
+    /// The observation model declared for each output.
+    pub fn observation_models(&self) -> &ObservationModels {
+        &self.error_models
+    }
+}
+
 impl<E: Equation + EquationMetadataSource> EstimationProblem<E, NonParametric> {
     /// Creates a non-parametric estimation problem.
     ///
@@ -52,11 +60,15 @@ impl<E: Equation + EquationMetadataSource> EstimationProblem<E, NonParametric> {
     /// set of support points) together with the [`ParameterSpace`] it was built
     /// from. The parameter space is taken directly from the prior, so there is
     /// no separate parameter-declaration step.
+    ///
+    /// Pass [ObservationModels] or an existing [crate::observation::AssayErrorModels].
+    /// NPAG and NPOD can estimate assay factors. Residual coefficients must
+    /// be fixed. NPBB requires fixed assay models for all fitted outputs.
     pub fn nonparametric(
         equation: E,
         data: Data,
         prior: Theta,
-        error_models: AssayErrorModels,
+        error_models: impl Into<ObservationModels>,
     ) -> Result<Self> {
         let model_builder = Model::builder(equation);
 
@@ -64,7 +76,13 @@ impl<E: Equation + EquationMetadataSource> EstimationProblem<E, NonParametric> {
 
         let model = model_builder.build()?;
 
-        validate_nonparametric_error_models(&model, &data, &error_models)?;
+        let error_models = error_models.into();
+        validate_observations(&model, &data, &error_models)?;
+        for (label, observation) in error_models.iter() {
+            if observation.estimates_residual() {
+                anyhow::bail!("nonparametric estimation requires fixed residual coefficients for output '{label}'");
+            }
+        }
 
         Ok(EstimationProblem {
             model,
@@ -103,7 +121,7 @@ pub struct ParametricBuilder<E: Equation> {
     model: ModelBuilder<E>,
     data: Data,
     parameters: ParameterSpace<UnboundedParameter>,
-    error_models: Vec<(String, ResidualErrorModel)>,
+    error_models: Vec<(String, ObservationModel)>,
 }
 
 impl<E: Equation> ParametricBuilder<E> {
@@ -123,8 +141,24 @@ impl<E: Equation> ParametricBuilder<E> {
         self
     }
 
-    pub fn error_model(mut self, name: impl Into<String>, model: ResidualErrorModel) -> Self {
-        self.error_models.push((name.into(), model));
+    /// Declare an output, accepting either a common model or a legacy residual model.
+    pub fn error_model(
+        mut self,
+        name: impl Into<String>,
+        model: impl Into<ObservationModel>,
+    ) -> Self {
+        self.error_models.push((name.into(), model.into()));
+        self
+    }
+
+    /// Add the same declarations used by a nonparametric problem. Duplicate
+    /// output names are rejected at build time, including across calls.
+    pub fn observation_models(mut self, models: ObservationModels) -> Self {
+        self.error_models.extend(
+            models
+                .iter()
+                .map(|(name, model)| (name.to_string(), *model)),
+        );
         self
     }
 }
@@ -132,19 +166,20 @@ impl<E: Equation> ParametricBuilder<E> {
 impl<E: Equation + EquationMetadataSource> ParametricBuilder<E> {
     pub fn build(self) -> Result<EstimationProblem<E, Parametric>> {
         validate_parametric_parameters(&self.model, &self.parameters)?;
-        validate_parametric_error_models(&self.model, &self.error_models)?;
-
-        let mut all_errors = ResidualErrorModels::new();
-        for (name, error_model) in self.error_models {
-            // Residual error models are keyed by output label, matching the
-            // labels carried by observations and predictions.
-            all_errors = all_errors.add(name, error_model);
+        if self.error_models.is_empty() {
+            anyhow::bail!("at least one residual error model is required");
         }
+        let model = self.model.build()?;
+        let mut error_models = ObservationModels::new();
+        for (name, observation) in self.error_models {
+            error_models = error_models.add(name, observation)?;
+        }
+        validate_observations(&model, &self.data, &error_models)?;
 
         Ok(EstimationProblem {
-            model: self.model.build()?,
+            model,
             data: self.data,
-            error_models: all_errors,
+            error_models,
             prior: self.parameters,
         })
     }
@@ -248,16 +283,15 @@ fn validate_parameter_declarations<E: Equation + EquationMetadataSource>(
     Ok(())
 }
 
-fn validate_nonparametric_error_models<E: Equation + EquationMetadataSource>(
+fn validate_observations<E: Equation + EquationMetadataSource>(
     model: &Model<E>,
     data: &Data,
-    error_models: &AssayErrorModels,
+    error_models: &ObservationModels,
 ) -> Result<()> {
     // Every error model must be keyed by one of the model's declared outputs.
-    model
-        .equation
-        .validate_error_models(error_models)
-        .map_err(|e| anyhow!("invalid assay error model output(s): {e}"))?;
+    error_models
+        .validate(&model.equation)
+        .map_err(|e| anyhow!("invalid observation model: {e}"))?;
 
     // Collect the output labels that appear in the data, resolving each one the
     // same way the simulator does (exact output name).
@@ -291,24 +325,24 @@ fn validate_nonparametric_error_models<E: Equation + EquationMetadataSource>(
     }
 
     // Every observed output needs an entry. An output marked
-    // `AssayErrorModel::None` is predicted but not fitted; an output with no
+    // `ObservationModel::PredictOnly` is predicted but not fitted. An output with no
     // entry at all is an error, so a misspelled label cannot silently drop out
     // of the fit.
     let unmodeled: Vec<&str> = observed_outputs
         .iter()
-        .filter(|label| !error_models.contains(label.as_str()))
+        .filter(|label| error_models.get(label.as_str()).is_none())
         .map(String::as_str)
         .collect();
     if !unmodeled.is_empty() {
         anyhow::bail!(
-            "no assay error model for observed output(s) {}; add one, or mark the output `AssayErrorModel::None` to predict it without fitting it",
+            "no observation model for observed output(s) {}. Add a model or use `ObservationModel::PredictOnly` (legacy `AssayErrorModel::None`) to predict without fitting",
             unmodeled.join(", ")
         );
     }
 
     if fitted_observations == 0 {
         anyhow::bail!(
-            "the data contains no observations of an output with an assay error model, so there is nothing to fit"
+            "the data contains no measurements for the modeled outputs, so there is nothing to fit"
         );
     }
 
@@ -319,49 +353,9 @@ fn validate_nonparametric_error_models<E: Equation + EquationMetadataSource>(
         .collect();
     if !unfitted.is_empty() {
         tracing::info!(
-            "output(s) marked `AssayErrorModel::None` are predicted but not fitted: {}",
+            "output(s) marked `ObservationModel::PredictOnly` are predicted but not fitted: {}",
             unfitted.join(", ")
         );
-    }
-
-    Ok(())
-}
-
-fn validate_parametric_error_models<E: Equation + EquationMetadataSource>(
-    model: &ModelBuilder<E>,
-    error_models: &[(String, ResidualErrorModel)],
-) -> Result<()> {
-    if error_models.is_empty() {
-        anyhow::bail!("at least one residual error model is required");
-    }
-
-    validate_error_model_labels(model, error_models.iter().map(|(name, _)| name.as_str()))
-}
-
-fn validate_error_model_labels<'a, E, I>(model: &ModelBuilder<E>, labels: I) -> Result<()>
-where
-    E: Equation + EquationMetadataSource,
-    I: IntoIterator<Item = &'a str>,
-{
-    let valid_outputs = model.output_names();
-    let mut seen_output_indexes: HashSet<usize> = HashSet::new();
-
-    for name in labels {
-        let outeq = model.output_index(name).ok_or_else(|| {
-            anyhow!(
-                "unknown equation output label: {}. Valid outputs are: {}",
-                name,
-                valid_outputs.join(", ")
-            )
-        })?;
-
-        if !seen_output_indexes.insert(outeq) {
-            anyhow::bail!(
-                "duplicate error model declaration for output '{}' (index {})",
-                name,
-                outeq
-            );
-        }
     }
 
     Ok(())

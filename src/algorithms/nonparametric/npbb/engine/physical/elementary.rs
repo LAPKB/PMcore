@@ -1,7 +1,7 @@
 //! Directed bounds on the monotone elementary functions used by the verifier.
 //! pharmsol supplies the exponential. For the logarithm, only the table and
 //! exceptional inputs require MPFR. Pad each fused Horner step by one float.
-use pharmsol::regions::{rounding_supported, Interval as I};
+use crate::regions::{rounding_supported, Interval as I};
 use std::sync::LazyLock;
 
 #[inline]

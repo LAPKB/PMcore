@@ -1188,7 +1188,7 @@ mod tests {
             src,
             &Data::new(vec![subject]),
             &err,
-            pharmsol::regions::Integration {
+            crate::regions::Integration {
                 order: 10,
                 remainder_target: 1e-10,
                 max_attempts: 8192,
@@ -1462,7 +1462,7 @@ mod tests {
             src,
             &cohort,
             &err,
-            pharmsol::regions::Integration {
+            crate::regions::Integration {
                 order: 6,
                 remainder_target: 1e-4,
                 ..Default::default()

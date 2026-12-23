@@ -2,13 +2,14 @@
 //! model proposes moves. Its coefficients never enter a likelihood or proof.
 use super::*;
 use crate::algorithms::StopReason;
-use pharmsol::{AssayErrorModel, AssayErrorModels, Censor, Data, Equation, Predictions};
+use crate::observation::ObservationModels;
+use pharmsol::{Censor, Data, Equation, Predictions};
 use rayon::prelude::*;
 
 struct Native<'a, E> {
     eq: &'a E,
     data: &'a Data,
-    errors: &'a AssayErrorModels,
+    errors: &'a ObservationModels,
     limited: bool,
 }
 pub(crate) struct Numerical {
@@ -45,7 +46,7 @@ impl Numerical {
         mut self,
         eq: &E,
         data: &Data,
-        errors: &AssayErrorModels,
+        errors: &ObservationModels,
         prior: &Theta,
         supplied: Option<&Weights>,
         pass: usize,
@@ -135,7 +136,7 @@ impl Numerical {
 impl<E: Equation> Native<'_, E> {
     fn logs(&self, x: &[f64]) -> Result<Vec<f64>> {
         let one = |patient| -> Result<f64> {
-            let v = self.eq.log_likelihood(patient, x, self.errors)?;
+            let v = crate::likelihood::evaluate(self.eq, patient, x, self.errors)?;
             ensure!(v.is_finite(), "non-finite subject likelihood");
             Ok(v)
         };
@@ -155,16 +156,14 @@ impl<E: Equation> Native<'_, E> {
                 let mut rows = Vec::new();
                 for y in record.get_predictions() {
                     let Some(obs) = y.observation() else { continue };
-                    if matches!(
-                        self.errors.error_model(y.outeq().as_str())?,
-                        AssayErrorModel::None
-                    ) {
+                    let model = self.errors.for_row(&y)?;
+                    let Some(sigma) = model.sigma(&y)? else {
                         continue;
-                    }
+                    };
                     let z = if y.censoring() == Censor::None {
-                        (y.prediction() - obs) / self.errors.sigma(&y)?
+                        (y.prediction() - obs) / sigma
                     } else {
-                        (-2. * y.log_likelihood(self.errors)?).sqrt()
+                        (-2. * model.score(&y)?).sqrt()
                     };
                     ensure!(z.is_finite(), "invalid differential residual");
                     rows.push(z);
@@ -302,15 +301,11 @@ impl<E: Equation> Core<Native<'_, E>> {
         self.patient_offers(pop, candidates)
     }
 
-    fn patient_metric(&mut self, i: usize, z: &[f64]) -> Option<pharmsol::regions::OdeMetric> {
+    fn patient_metric(&mut self, i: usize, z: &[f64]) -> Option<crate::regions::OdeMetric> {
         self.work.new_sites += 1;
         self.work.patient_calls += 1;
         let patient = &self.model.data.iter().as_slice()[i];
-        let log = self
-            .model
-            .eq
-            .log_likelihood(patient, z, self.model.errors)
-            .ok()?;
+        let log = crate::likelihood::evaluate(self.model.eq, patient, z, self.model.errors).ok()?;
         if !log.is_finite() {
             return None;
         }
@@ -323,7 +318,7 @@ impl<E: Equation> Core<Native<'_, E>> {
                 pos += 1;
             }
         }
-        Some(pharmsol::regions::OdeMetric {
+        Some(crate::regions::OdeMetric {
             log,
             gradient: m.gradient,
             metric: m.hessian,

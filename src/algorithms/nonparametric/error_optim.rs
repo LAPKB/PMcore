@@ -1,10 +1,8 @@
 //! Error-model factor optimization used by non-parametric algorithms.
+use crate::observation::ObservationModels;
 
 use anyhow::Result;
-use pharmsol::prelude::{
-    data::{AssayErrorModels, Data},
-    simulator::Equation,
-};
+use pharmsol::prelude::{data::Data, simulator::Equation};
 use serde::{Deserialize, Serialize};
 
 use crate::estimation::nonparametric::{calculate_psi, ipm::burke, Psi, Theta, Weights};
@@ -76,93 +74,50 @@ pub(crate) fn optimize_error_models<E: Equation + Send + 'static>(
     equation: &E,
     data: &Data,
     theta: &Theta,
-    error_models: &mut AssayErrorModels,
+    error_models: &mut ObservationModels,
     gamma_delta: &mut [f64],
     objf: &mut f64,
     lambda: &mut Weights,
     psi: &mut Psi,
     config: &ErrorOptimConfig,
 ) -> Result<()> {
-    error_models
-        .clone()
-        .iter_mut()
+    // Snapshot only the variable coefficients. Fixed-error fits allocate nothing here.
+    let factors: Vec<_> = error_models
+        .iter()
         .enumerate()
-        .filter_map(|(slot, (outeq, em))| {
-            if em.optimize() {
-                Some((slot, outeq, em))
-            } else {
-                None
-            }
+        .filter_map(|(slot, (label, model))| {
+            let factor = model.assay_factor().filter(|c| c.is_estimated())?;
+            Some((slot, label.clone(), factor.value()))
         })
-        .try_for_each(|(slot, outeq, em)| -> Result<()> {
-            // Optimize the best value of gamma/lambda
-
-            let gamma_up = em.factor()? * (1.0 + gamma_delta[slot]);
-            let gamma_down = em.factor()? / (1.0 + gamma_delta[slot]);
-
-            let mut error_model_up = error_models.clone();
-            error_model_up.set_factor(outeq.as_str(), gamma_up)?;
-
-            let mut error_model_down = error_models.clone();
-            error_model_down.set_factor(outeq.as_str(), gamma_down)?;
-
-            let psi_up = calculate_psi(equation, data, theta, &error_model_up, false)?;
-            let psi_down = calculate_psi(equation, data, theta, &error_model_down, false)?;
-
-            // Treat errors in IPM, such as subjects with zero probability or non-finite
-            // likelihoods as warnings, and continue with the other direction. If both
-            // directions fail, we will not update the error model factor.
-            let up = match burke(&psi_up) {
-                Ok((lambda, objf)) => Some((lambda, objf)),
-                Err(err) => {
-                    tracing::warn!(
-                        "Error in IPM during optim (up) for outeq {}: {:?}",
-                        outeq,
-                        err
-                    );
-                    None
+        .collect();
+    for (slot, label, factor) in factors {
+        let step = 1.0 + gamma_delta[slot];
+        let mut threshold = *objf;
+        let mut best = None;
+        for (direction, value) in [("up", factor * step), ("down", factor / step)] {
+            let candidate = error_models.with_factor(label.as_str(), value)?;
+            let matrix = calculate_psi(equation, data, theta, &candidate, false)?;
+            match burke(&matrix) {
+                Ok((weights, ll)) if ll > threshold => {
+                    threshold = ll;
+                    best = Some((candidate, matrix, weights));
                 }
-            };
-            let down = match burke(&psi_down) {
-                Ok((lambda, objf)) => Some((lambda, objf)),
-                Err(err) => {
-                    tracing::warn!(
-                        "Error in IPM during optim (down) for outeq {}: {:?}",
-                        outeq,
-                        err
-                    );
-                    None
-                }
-            };
-
-            // Select the best improving candidate (if any) over the current
-            // objective. Among the two directions, the one with the higher
-            // objective function wins.
-            let mut best: Option<(f64, Weights, Psi, f64)> = None;
-            if let Some((lambda_up, objf_up)) = up {
-                if objf_up > *objf {
-                    best = Some((objf_up, lambda_up, psi_up, gamma_up));
-                }
+                Ok(_) => {}
+                Err(err) => tracing::warn!("IPM failed for {label} ({direction}): {err:?}"),
             }
-            if let Some((lambda_down, objf_down)) = down {
-                let threshold = best.as_ref().map_or(*objf, |(o, ..)| *o);
-                if objf_down > threshold {
-                    best = Some((objf_down, lambda_down, psi_down, gamma_down));
-                }
-            }
-            if let Some((new_objf, new_lambda, new_psi, gamma)) = best {
-                error_models.set_factor(outeq.as_str(), gamma)?;
-                *objf = new_objf;
-                gamma_delta[slot] *= config.growth;
-                *lambda = new_lambda;
-                *psi = new_psi;
-            }
-            gamma_delta[slot] *= config.shrink;
-            if gamma_delta[slot] <= config.min_step {
-                gamma_delta[slot] = config.step;
-            }
-            Ok(())
-        })?;
+        }
+        if let Some((models, matrix, weights)) = best {
+            *error_models = models;
+            *objf = threshold;
+            *lambda = weights;
+            *psi = matrix;
+            gamma_delta[slot] *= config.growth;
+        }
+        gamma_delta[slot] *= config.shrink;
+        if gamma_delta[slot] <= config.min_step {
+            gamma_delta[slot] = config.step;
+        }
+    }
 
     Ok(())
 }

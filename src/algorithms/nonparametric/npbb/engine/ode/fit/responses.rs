@@ -3,8 +3,8 @@
 //! A trial must still earn entry into the full physical dictionary.
 use super::LogMarginal;
 use super::{log_sum, Population, Search, Span, Theta};
+use crate::regions::{OdeResponsePair, OdeTrialReading};
 use anyhow::Result;
-use pharmsol::regions::{OdeResponsePair, OdeTrialReading};
 use rayon::prelude::*;
 
 #[derive(Default)]

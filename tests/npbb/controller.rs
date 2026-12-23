@@ -221,11 +221,14 @@ fn limits_do_not_imply_convergence_and_proofs_do_not_cross_chains() -> Result<()
 
 #[test]
 fn mismatched_inputs_fail_before_the_first_cycle() -> Result<()> {
+    // A captured constant cannot be lowered even with macro-source enabled.
+    const OFFSET: f64 = 0.125;
     let opaque = pharmsol::ode! {
         name: "opaque", params:[u],states:[central],outputs:[cp],
         diffeq: |_x,_t,dx| {dx[central]=0.0;},
-        out: |_x,_t,y| {y[cp]=u;},
+        out: |_x,_t,y| {y[cp]=u+OFFSET;},
     };
+    assert!(opaque.regional_source().is_none());
     for (eq, free, cfg, msg) in [
         (opaque, false, config(), "ode_with_source"),
         (location(), true, config(), "fixed assay"),

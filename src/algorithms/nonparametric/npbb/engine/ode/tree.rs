@@ -1,7 +1,7 @@
 //! Best-first cover. A failed trial leaves a hole until both children
 //! have valid bounds. Once a cell is bounded, all descendants inherit it.
 use super::{price, verify, OdeOptions, OdeStop, OdeWork, RegionalModel, Result, I};
-use pharmsol::regions::{OdePatch, OdeScore};
+use crate::regions::{OdePatch, OdeScore};
 use std::{cmp::Ordering, collections::BinaryHeap, sync::Arc};
 
 mod chart;
@@ -305,22 +305,23 @@ impl<'a> Search<'a> {
                     | super::OdeCoordinates::Circuit
             )
         {
-            let scale = if options.coordinates == super::OdeCoordinates::Rescale {
-                model.ode_scalings(domain)?.into_iter().min_by(|a, b| {
-                    let width = |i: usize| (domain[i].1 / domain[i].0).ln();
-                    a.partners
-                        .len()
-                        .cmp(&b.partners.len())
-                        .then_with(|| width(a.pivot).total_cmp(&width(b.pivot)))
-                })
-            } else {
-                model.ode_scales(domain)?.into_iter().next().map(|s| {
-                    pharmsol::regions::OdeScaling {
-                        pivot: s.pivot,
-                        partners: s.paired.map(|k| (k, s.ratio)).into_iter().collect(),
-                    }
-                })
-            };
+            let scale =
+                if options.coordinates == super::OdeCoordinates::Rescale {
+                    model.ode_scalings(domain)?.into_iter().min_by(|a, b| {
+                        let width = |i: usize| (domain[i].1 / domain[i].0).ln();
+                        a.partners
+                            .len()
+                            .cmp(&b.partners.len())
+                            .then_with(|| width(a.pivot).total_cmp(&width(b.pivot)))
+                    })
+                } else {
+                    model.ode_scales(domain)?.into_iter().next().map(|s| {
+                        crate::regions::OdeScaling {
+                            pivot: s.pivot,
+                            partners: s.paired.map(|k| (k, s.ratio)).into_iter().collect(),
+                        }
+                    })
+                };
             if let Some(scale) = scale {
                 return scaled::cover(self, scale);
             }

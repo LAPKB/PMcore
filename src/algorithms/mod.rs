@@ -7,7 +7,6 @@ use crate::results::FitResult;
 
 use anyhow::Context;
 use anyhow::Result;
-use ndarray::parallel::prelude::{IntoParallelIterator, ParallelIterator};
 
 use pharmsol::prelude::{data::Data, simulator::Equation};
 
@@ -43,7 +42,12 @@ impl<E: Equation, F: Framework> EstimationProblem<E, F> {
     }
 }
 
-pub trait NonParametricRunner<E: Equation + Send + 'static>: Sync + Send + 'static {
+/// The default model type keeps existing third-party runners source compatible.
+pub trait NonParametricRunner<
+    E: Equation + Send + 'static,
+    M = crate::observation::AssayErrorModels,
+>: Sync + Send + 'static
+{
     /// Identify subjects whose total probability given the model is zero or
     /// non-finite.
     ///
@@ -106,24 +110,18 @@ pub trait NonParametricRunner<E: Equation + Send + 'static>: Sync + Send + 'stat
     fn log_zero_probability_subject(&self, subject: &Subject) {
         tracing::debug!("Subject with zero probability: {}", subject.id());
 
-        let error_model = self.error_models().clone();
-
-        // Simulate every support point for this subject in parallel.
-        let mut results: Vec<_> = self
-            .theta()
+        // Reuse the fitted row. Re-simulating a stochastic model here can
+        // change its scores and obscure the reason for the failure.
+        let Some(row) = self.data().iter().position(|s| s.id() == subject.id()) else {
+            return;
+        };
+        let psi = self.psi();
+        let mut results: Vec<_> = psi
             .matrix()
-            .row_iter()
+            .row(row)
+            .iter()
             .enumerate()
-            .collect::<Vec<_>>()
-            .into_par_iter()
-            .map(|(i, spp)| {
-                let support_point: Vec<f64> = spp.iter().copied().collect();
-                let (pred, ll) = self
-                    .equation()
-                    .simulate(subject, &support_point, Some(&error_model))
-                    .unwrap(); //TODO: Handle error
-                (i, support_point, pred.get_predictions(), ll)
-            })
+            .map(|(i, v)| (i, v.ln() + psi.row_log_scales()[row]))
             .collect();
 
         // Summarise the distribution of likelihood values.
@@ -132,14 +130,13 @@ pub trait NonParametricRunner<E: Equation + Send + 'static>: Sync + Send + 'stat
         let mut neg_inf = 0;
         let mut zero = 0;
         let mut valid = 0;
-        for (_, _, _, ll) in &results {
+        for &(_, ll) in &results {
             match ll {
-                Some(v) if v.is_nan() => nan += 1,
-                Some(v) if v.is_infinite() && v.is_sign_positive() => pos_inf += 1,
-                Some(v) if v.is_infinite() => neg_inf += 1,
-                Some(v) if *v == 0.0 => zero += 1,
-                Some(_) => valid += 1,
-                None => nan += 1,
+                v if v.is_nan() => nan += 1,
+                f64::INFINITY => pos_inf += 1,
+                f64::NEG_INFINITY => neg_inf += 1,
+                0.0 => zero += 1,
+                _ => valid += 1,
             }
         }
 
@@ -157,15 +154,15 @@ pub trait NonParametricRunner<E: Equation + Send + 'static>: Sync + Send + 'stat
         tracing::debug!("\tValid likelihoods: {} ({:.1}%)", valid, pct(valid));
 
         // Show the most likely support points to aid debugging.
-        results.sort_by(|a, b| {
-            b.3.unwrap_or(f64::NEG_INFINITY)
-                .partial_cmp(&a.3.unwrap_or(f64::NEG_INFINITY))
-                .unwrap_or(std::cmp::Ordering::Equal)
-        });
-
+        results.sort_by(|a, b| b.1.total_cmp(&a.1));
         const TAKE: usize = 3;
         tracing::debug!("Top {} most likely support points:", TAKE);
-        for (i, support_point, preds, ll) in results.iter().take(TAKE) {
+        for &(i, ll) in results.iter().take(TAKE) {
+            let support_point: Vec<_> = self.theta().matrix().row(i).iter().copied().collect();
+            let Ok(predictions) = self.equation().predict(subject, &support_point) else {
+                continue;
+            };
+            let preds = predictions.get_predictions();
             tracing::debug!("\tSupport point #{}: {:?}", i, support_point);
             tracing::debug!("\t\tLog-likelihood: {:?}", ll);
             tracing::debug!(
@@ -201,7 +198,7 @@ pub trait NonParametricRunner<E: Equation + Send + 'static>: Sync + Send + 'stat
         tracing::debug!("=====================");
     }
 
-    fn error_models(&self) -> &pharmsol::prelude::data::AssayErrorModels;
+    fn error_models(&self) -> &M;
     /// Get the equation used in the algorithm
     fn equation(&self) -> &E;
     /// Get the data used in the algorithm
@@ -252,7 +249,7 @@ pub trait NonParametricRunner<E: Equation + Send + 'static>: Sync + Send + 'stat
     /// It is typically performed after the estimation step in each cycle of the algorithm.
     fn condensation(&mut self) -> Result<()>;
 
-    /// Performs optimizations on the current `AssayErrorModels` and updates [Psi] accordingly
+    /// Performs optimizations on the current observation models and updates [Psi] accordingly
     ///
     /// This step refines the error model parameters to better fit the data,
     /// and subsequently updates the [Psi] matrix to reflect these changes.

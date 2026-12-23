@@ -6,7 +6,7 @@
 mod parabolas;
 mod target;
 use super::{gaussian, price, Cell, OdeScaling, I};
-use pharmsol::regions::{rounding_supported, AffineReadout, GaussianBand, OdePatch};
+use crate::regions::{rounding_supported, AffineReadout, GaussianBand, OdePatch};
 
 struct Line {
     c: I,
