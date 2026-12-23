@@ -51,7 +51,7 @@ pub struct FitState<E: Equation> {
     /// The solution of the last completed cycle, or `None` before the first one.
     solution: Option<Solution>,
     /// The number of cycles completed so far.
-    cycle: usize,
+    completed_cycles: usize,
     status: Status,
     cycle_log: CycleLog,
 }
@@ -78,7 +78,7 @@ impl<E: Equation> FitState<E> {
             error_models,
             prior,
             solution: None,
-            cycle: 0,
+            completed_cycles: 0,
             status: Status::Continue,
             cycle_log: CycleLog::new(),
         }
@@ -125,7 +125,7 @@ impl<E: Equation> FitState<E> {
 
     /// The number of the cycle that is running, starting at 1.
     pub fn cycle(&self) -> usize {
-        self.last_cycle().map_or(0, NPCycle::cycle) + 1
+        self.completed_cycles + 1
     }
 
     /// The last completed cycle, or `None` before the first one.
@@ -136,8 +136,8 @@ impl<E: Equation> FitState<E> {
     /// Absolute change in log-likelihood from the stored solution to `next` (`None` if there
     /// is no stored solution yet, as in the first cycle).
     ///
-    /// The built-in convergence tolerances compare against this. The cycle log reports the same change
-    /// in objective-function units (-2 × log-likelihood), twice this value.
+    /// The built-in convergence tolerances compare against this. The cycle log reports the same
+    /// change in objective-function units (-2 × log-likelihood), twice this value.
     pub fn log_likelihood_change(&self, next: &Solution) -> Option<f64> {
         self.solution
             .as_ref()
@@ -232,7 +232,7 @@ impl<E: Equation> FitState<E> {
         for (outeq, em) in self.error_models.iter() {
             if *em != AssayErrorModel::None {
                 tracing::debug!(
-                    "Error model for outeq {}: {:.4}",
+                    "Error model for outeq {}: {:.4e}",
                     outeq,
                     em.factor().unwrap_or_default()
                 );
@@ -260,7 +260,7 @@ impl<E: Equation> FitState<E> {
             .map(|change| 2.0 * change);
         let theta = solution.theta();
         self.cycle_log.push(NPCycle::new(
-            self.cycle,
+            self.completed_cycles,
             solution.objf(),
             self.error_models.clone(),
             theta.clone(),
@@ -277,7 +277,7 @@ impl<E: Equation> FitState<E> {
         // A failed cycle leaves the previous solution in place, so this is `None` only when
         // no cycle has completed.
         let Some(solution) = self.solution else {
-            bail!("The fit stopped before its first cycle, so there is no result to return");
+            bail!("No cycle has completed, so there is no result to return");
         };
         let objf = solution.objf();
         let (theta, psi, weights, _) = solution.into_parts();
@@ -290,7 +290,7 @@ impl<E: Equation> FitState<E> {
             psi,
             weights,
             objf,
-            self.cycle,
+            self.completed_cycles,
             self.status,
             self.cycle_log,
         )
@@ -529,7 +529,7 @@ impl<E: Equation> Fit<E> {
         if self.state.status.is_stop() {
             return Ok(None);
         }
-        let cycle = self.state.cycle + 1;
+        let cycle = self.state.cycle();
         let span = tracing::info_span!("", "{}", format!("Cycle {cycle}"));
         let _enter = span.enter();
 
@@ -545,11 +545,14 @@ impl<E: Equation> Fit<E> {
         };
         let converged = self.runner.converged(&self.state, &solution);
         // Only a cycle that succeeds counts, so a retry gets the same number.
-        self.state.cycle = cycle;
+        self.state.completed_cycles = cycle;
         self.state.log_cycle_summary(&solution);
 
         self.state.status = if converged {
-            tracing::info!("The model converged after {} cycles", self.state.cycle);
+            tracing::info!(
+                "The model converged after {} cycles",
+                self.state.completed_cycles
+            );
             Status::Stop(StopReason::Converged)
         } else {
             self.limit_reached().map_or(Status::Continue, Status::Stop)
@@ -560,7 +563,7 @@ impl<E: Equation> Fit<E> {
 
     /// Why the fit must stop although it has not converged, if it must.
     fn limit_reached(&self) -> Option<StopReason> {
-        if self.state.cycle >= self.max_cycles {
+        if self.state.completed_cycles >= self.max_cycles {
             tracing::warn!("Maximum number of cycles reached");
             return Some(StopReason::MaxCycles);
         }
@@ -705,19 +708,6 @@ mod tests {
         assert!(idle_fit().into_result().is_err());
     }
 
-    /// A runner whose every cycle fails.
-    struct Failing;
-
-    impl NonParametricRunner for Failing {
-        fn step<E: Equation>(&mut self, _state: &mut FitState<E>) -> Result<Solution> {
-            anyhow::bail!("cycle failed")
-        }
-
-        fn converged<E: Equation>(&mut self, _state: &FitState<E>, _solution: &Solution) -> bool {
-            false
-        }
-    }
-
     /// A runner whose first cycle fails and whose later cycles evaluate the prior.
     #[derive(Default)]
     struct FailsOnce {
@@ -760,7 +750,7 @@ mod tests {
     #[test]
     fn a_fit_whose_first_cycle_failed_has_no_result() {
         let state = FitState::new(testing::problem().unwrap());
-        let mut fit = Fit::new(state, Failing);
+        let mut fit = Fit::new(state, FailsOnce::default());
         assert!(fit.step().is_err());
         assert!(fit.into_result().is_err());
     }

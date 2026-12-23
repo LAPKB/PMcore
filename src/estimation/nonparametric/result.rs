@@ -671,6 +671,7 @@ mod tests {
         );
     }
 }
+
 #[cfg(test)]
 mod prediction_grid_tests {
     use crate::algorithms::nonparametric::testing::problem;

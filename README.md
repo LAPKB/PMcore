@@ -31,6 +31,8 @@ This project aims to implement several algorithms for non-parametric population 
 
 In the future we also aim to support parametric algorithms, such as the Iterative 2-Stage Bayesian (IT2B)
 
+You can also write your own algorithm in Rust and use it like the ones above. See [`examples/custom_algorithm.rs`](examples/custom_algorithm.rs).
+
 ## Examples
 
 Look at the examples in the `examples` folder to see how to use this library. The examples cover a variety of scenarios.

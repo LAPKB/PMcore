@@ -7,6 +7,9 @@
 //! - NPAG (Non-Parametric Adaptive Grid)
 //! - NPOD (Non-Parametric Optimal Design)
 //! - NPMAP (Maximum a posteriori reweighting)
+//! - NCNPAG (Non-collapsing NPAG)
+//!
+//! You can also write your own: see [algorithms::nonparametric].
 //!
 //! ## Parametric Algorithms (planned)
 //! Represent the population distribution with a parametric form (e.g. a normal distribution) and

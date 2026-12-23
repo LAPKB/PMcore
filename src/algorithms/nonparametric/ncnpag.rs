@@ -121,7 +121,7 @@ fn refine_points<E: Equation>(
             }
             Err(e) => {
                 tracing::warn!(
-                    "NCNPAG: refinement failed for support point {}: {} — keeping original",
+                    "NCNPAG: refinement failed for support point {}: {:#} — keeping original",
                     i + 1,
                     e
                 );

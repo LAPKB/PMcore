@@ -143,7 +143,7 @@ impl Theta {
         Ok(added)
     }
 
-    /// Check if a point is at least `min_dist` away from all existing support points
+    /// Check if a point is more than `min_dist` away from all existing support points
     pub(crate) fn check_point(&self, spp: &[f64], min_dist: f64) -> bool {
         if self.matrix.nrows() == 0 {
             return true;

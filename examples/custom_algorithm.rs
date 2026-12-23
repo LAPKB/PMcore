@@ -69,10 +69,6 @@ impl NonParametricRunner for RandomSearch {
         }
         self.spread < 1e-3
     }
-
-    fn max_cycles(&self) -> usize {
-        500
-    }
 }
 
 fn main() -> Result<()> {

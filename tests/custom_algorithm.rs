@@ -210,7 +210,7 @@ impl NonParametricRunner for Faulty {
                 let none =
                     Theta::from_parts(faer::Mat::zeros(0, 2), good.theta().parameters().clone())?;
                 let psi = Psi::from(faer::Mat::<f64>::zeros(3, 0));
-                Solution::with_weights(none, psi, Weights::from_vec(vec![]))
+                Solution::optimal(none, psi)
             }
             Fault::WrongSubjects => Solution::optimal(
                 good.theta().clone(),
@@ -239,7 +239,10 @@ impl NonParametricRunner for Faulty {
 fn a_faulty_step_is_reported_and_leaves_the_fit_as_it_was() -> Result<()> {
     for (fault, message) in [
         (Fault::Error, "on purpose"),
-        (Fault::NoPoints, "without support points"),
+        (
+            Fault::NoPoints,
+            "returned a solution without support points",
+        ),
         (Fault::WrongSubjects, "2 subjects, but the data has 3"),
         (Fault::WrongParameters, "other parameters"),
     ] {
@@ -327,6 +330,11 @@ impl NonParametricRunner for Em {
     }
 
     fn converged<E: Equation>(&mut self, state: &FitState<E>, solution: &Solution) -> bool {
+        // Still the cycle that `step` just ran.
+        assert_eq!(
+            state.cycle(),
+            state.last_cycle().map_or(0, NPCycle::cycle) + 1
+        );
         state
             .log_likelihood_change(solution)
             .is_some_and(|change| change < 1e-6)
