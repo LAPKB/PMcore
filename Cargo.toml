@@ -29,7 +29,7 @@ tracing-subscriber = { version = "0.3.19", features = [
 ] }
 faer = "0.24.0"
 # Pin regional support while the upstream API is under review.
-pharmsol = { git = "https://github.com/LAPKB/pharmsol.git", rev = "5b7bffaa9f8e1660a96da0b9cbf66fcb58c87e3a" }
+pharmsol = { git = "https://github.com/LAPKB/pharmsol.git", rev = "bbe615d15d439bbfe889b0aac825b92b61ffd083" }
 sha2 = { version = "0.10", optional = true }
 anyhow = "1.0.100"
 rayon = "1.10.0"
