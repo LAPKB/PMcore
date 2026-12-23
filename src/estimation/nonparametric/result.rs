@@ -105,6 +105,9 @@ impl<E: Equation> NonParametricResult<E> {
     /// Uses the optimized theta as the prior for the new run. Keeps the same
     /// equation, data, and error models. Consumes `self`.
     ///
+    /// The number of cycles, cycle log, stop reason and prior of the new result describe only
+    /// the new fit.
+    ///
     /// # Example
     ///
     /// ```ignore

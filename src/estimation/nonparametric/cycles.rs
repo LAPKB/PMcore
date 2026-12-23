@@ -45,6 +45,7 @@ impl NPCycle {
         }
     }
 
+    /// The number of this cycle, starting at 1.
     pub fn cycle(&self) -> usize {
         self.cycle
     }

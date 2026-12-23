@@ -112,18 +112,35 @@ impl Theta {
     }
 
     /// Suggest a new support point to add to the matrix
+    ///
     /// The point is first clamped to the parameter bounds, and is only added if it is
-    /// at least `min_dist` away from all existing support points
-    pub(crate) fn suggest_point(&mut self, spp: &[f64], min_dist: f64) -> Result<()> {
+    /// more than `min_dist` away from all existing support points. This is the Euclidean
+    /// distance with each parameter as a fraction of its range, so 0.01 is 1% of the range
+    /// of a single parameter.
+    ///
+    /// Returns whether the point was added. Fails if it doesn't have one value for each
+    /// parameter, or has a value that isn't a number.
+    pub fn suggest_point(&mut self, spp: &[f64], min_dist: f64) -> Result<bool> {
+        if spp.len() != self.parameters.len() {
+            bail!(
+                "Support point length ({}) does not match number of parameters ({})",
+                spp.len(),
+                self.parameters.len()
+            );
+        }
+        if spp.iter().any(|value| value.is_nan()) {
+            bail!("Support point has a value that is not a number: {spp:?}");
+        }
         let spp: Vec<f64> = spp
             .iter()
             .zip(self.parameters.finite_ranges())
             .map(|(val, (lower, upper))| val.clamp(lower, upper))
             .collect();
-        if self.check_point(&spp, min_dist) {
+        let added = self.check_point(&spp, min_dist);
+        if added {
             self.add_point(&spp)?;
         }
-        Ok(())
+        Ok(added)
     }
 
     /// Check if a point is at least `min_dist` away from all existing support points
@@ -536,7 +553,11 @@ mod tests {
         let mut theta =
             Theta::from_parts(Mat::from_fn(1, 2, |_, j| [0.5, 20.0][j]), params).unwrap();
 
-        theta.suggest_point(&[6.8, 1.0], 1e-4).unwrap();
+        assert!(theta.suggest_point(&[6.8, 1.0], 1e-4).unwrap());
+        assert!(!theta.suggest_point(&[6.8, 1.0], 1e-4).unwrap());
+        assert!(theta.suggest_point(&[6.8], 1e-4).is_err());
+        assert!(theta.suggest_point(&[6.8, 1.0, 1.0], 1e-4).is_err());
+        assert!(theta.suggest_point(&[f64::NAN, 1.0], 1e-4).is_err());
 
         assert_eq!(theta.nspp(), 2);
         assert_eq!(*theta.matrix().get(1, 0), 1.0);

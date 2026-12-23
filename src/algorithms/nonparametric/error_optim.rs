@@ -61,18 +61,23 @@ impl ErrorOptimConfig {
 
 /// Optimizes the error-model factors (gamma/lambda) of a fit, one pass per cycle.
 ///
-/// Holds the per-output adaptive step that carries over between cycles.
-#[derive(Debug)]
-pub(crate) struct ErrorModelOptimizer {
+/// For use in a [`NonParametricRunner`](super::NonParametricRunner): keep one in your algorithm
+/// and call [`optimize`](Self::optimize) at the end of every step. It holds the adaptive step of
+/// each error model, which carries over between cycles. Error models that aren't marked for
+/// optimization are left alone.
+#[derive(Debug, Clone)]
+pub struct ErrorModelOptimizer {
     config: ErrorOptimConfig,
     /// Current relative perturbation step for each error model, in iteration order.
     steps: Vec<f64>,
 }
 
 impl ErrorModelOptimizer {
-    pub(crate) fn new(config: ErrorOptimConfig, error_models: &AssayErrorModels) -> Self {
-        let steps = vec![config.step; error_models.len()];
-        Self { config, steps }
+    pub fn new(config: ErrorOptimConfig) -> Self {
+        Self {
+            config,
+            steps: Vec::new(),
+        }
     }
 
     /// Run one optimization pass over every optimizable error model in `state`, starting from
@@ -81,20 +86,25 @@ impl ErrorModelOptimizer {
     /// Each factor is perturbed up and down, and the current support points are re-solved
     /// under both. The direction with the highest log-likelihood is adopted if it improves on
     /// the current one. The step grows on improvement and shrinks every pass, resetting to
-    /// `config.step` once it falls to `config.min_step`.
+    /// `config.step` once it falls to `config.min_step`. The step is relative, so a factor of 0
+    /// stays 0.
     ///
     /// An IPM failure in one direction is logged and that direction is skipped; if both fail
     /// the factor is left unchanged for this pass.
     ///
-    /// Each adopted factor is used when trying the next one, but the error models are written
-    /// to `state` only once the pass has finished. A pass that fails leaves `state` as it was,
-    /// so its error models still match its stored solution.
-    pub(crate) fn optimize<E: Equation>(
+    /// Each adopted factor is used when trying the next one, and the error models are written
+    /// to `state` once the pass has finished.
+    ///
+    /// The returned solution keeps the weights of the one passed in, even if better error
+    /// models changed its Ψ and log-likelihood. The next cycle solves for the weights again.
+    pub fn optimize<E: Equation>(
         &mut self,
         state: &mut FitState<E>,
         mut solution: Solution,
     ) -> Result<Solution> {
         let mut error_models = state.error_models().clone();
+        // Error models seen for the first time start from the initial step.
+        self.steps.resize(error_models.len(), self.config.step);
         let targets: Vec<(usize, OutputLabel, f64)> = error_models
             .iter()
             .enumerate()

@@ -16,11 +16,37 @@
 //! [`fit_with`](crate::estimation::EstimationProblem::fit_with). When the algorithm is only
 //! known at runtime, use the [`NonParametricAlgorithm`] enum.
 //!
-//! # Structure
+//! # Writing your own algorithm
 //!
-//! Every algorithm runs on the same engine (see the `fit` module): the state shared by all
-//! algorithms (support points, likelihoods, weights, cycle log) lives in one place, and each
-//! algorithm only supplies what a single cycle does to it.
+//! Implement [`NonParametricRunner`] for a type of your own, and pass it to
+//! [`fit_with`](crate::estimation::EstimationProblem::fit_with) or
+//! [`fit_controller`](crate::estimation::EstimationProblem::fit_controller) like a built-in
+//! one. You write what a single cycle does. The engine, which also runs the built-in
+//! algorithms, takes care of the rest. In each cycle you work with a [`FitState`] and return a
+//! [`Solution`].
+//!
+//! The [`NonParametricAlgorithm`] enum holds only the built-in algorithms. To choose between
+//! those and your own at runtime, start each with
+//! [`fit_controller`](crate::estimation::EstimationProblem::fit_controller), which gives the
+//! same [`FitController`] for all of them:
+//!
+//! ```no_run
+//! use pmcore::prelude::*;
+//!
+//! fn fit<E: Equation, Mine: NonParametricRunner>(
+//!     problem: EstimationProblem<E, NonParametric>,
+//!     mine: Option<Mine>,
+//! ) -> Result<NonParametricResult<E>> {
+//!     let fit = match mine {
+//!         Some(mine) => problem.fit_controller(mine)?,
+//!         None => problem.fit_controller(NPAG::new())?,
+//!     };
+//!     fit.finish()
+//! }
+//! ```
+//!
+//! To combine existing algorithms, implement [`Algorithm`](crate::algorithms::Algorithm)
+//! instead.
 //!
 //! # Stopping a running fit
 //!
@@ -28,14 +54,20 @@
 //! [`fit_controller`](crate::estimation::EstimationProblem::fit_controller) stops after
 //! the current cycle if a file named `stop` appears in the working directory, with
 //! [`StopReason::StopFile`](crate::algorithms::StopReason::StopFile). A `stop` file left over
-//! from an earlier run is removed when the fit starts. This applies to the iterative algorithms
-//! (NPAG and NPOD); NPMAP and NCNPAG run a single pass and neither watch nor remove the file.
+//! from an earlier run is removed when the fit starts. A fit limited to a single cycle, as
+//! NPMAP and NCNPAG are, can't be stopped early, so it neither watches nor removes the file.
+//!
+//! With [`chain`](crate::estimation::nonparametric::NonParametricResult::chain), the file stops
+//! only the fit that is running, and the next one removes it and starts. Check the
+//! [`stop_reason`](crate::estimation::nonparametric::NonParametricResult::stop_reason) before
+//! chaining if the file should end everything.
 
 // Shared error-model factor optimization
 pub mod error_optim;
 
 // The engine every algorithm runs on.
 mod fit;
+mod runner;
 mod solution;
 #[cfg(test)]
 pub(crate) mod testing;
@@ -60,21 +92,22 @@ pub use npod::NPOD;
 #[allow(deprecated)]
 pub use {ncnpag::NcnpagConfig, npag::NpagConfig, npmap::NpmapConfig, npod::NpodConfig};
 
+// Re-export what you need to write your own
+pub use error_optim::ErrorModelOptimizer;
+pub use fit::FitState;
+pub use runner::{CycleAlgorithm, NonParametricRunner};
+pub use solution::Solution;
+
 // Re-export the incremental fitting API
 pub use controller::FitController;
 
-use crate::algorithms::Algorithm;
-use crate::estimation::nonparametric::NonParametricResult;
 use crate::estimation::{EstimationProblem, NonParametric};
 use anyhow::Result;
-use fit::{Fit, FitState, Runner};
-use ncnpag::NcnpagRunner;
-use npag::NpagRunner;
-use npmap::NpmapRunner;
-use npod::NpodRunner;
+use fit::Fit;
 use pharmsol::prelude::simulator::Equation;
+use runner::sealed::Start;
 
-/// The non-parametric algorithms supported by PMcore.
+/// The non-parametric algorithms built into PMcore.
 ///
 /// To run an algorithm, pass its struct straight to
 /// [`fit_with`](crate::estimation::EstimationProblem::fit_with) or
@@ -147,55 +180,15 @@ impl From<NCNPAG> for NonParametricAlgorithm {
     }
 }
 
-impl NonParametricAlgorithm {
-    /// Set up a fit of `problem` with this algorithm, ready to run its first cycle.
-    ///
-    /// Both [`fit`](Algorithm::fit) and the stepping [`FitController`] build on this.
-    pub(crate) fn start<E: Equation>(
-        self,
-        problem: EstimationProblem<E, NonParametric>,
-    ) -> Result<Fit<E>> {
-        let state = FitState::new(problem);
-        // Only the iterative algorithms watch the stop file: a single pass can't be stopped
-        // early, so it shouldn't remove a file meant for another fit either.
-        let (runner, max_cycles, iterative): (Box<dyn Runner<E>>, usize, bool) = match self {
-            Self::Npag(config) => {
-                let max_cycles = config.max_cycles;
-                let runner = NpagRunner::new(config, state.prior(), state.error_models());
-                (Box::new(runner), max_cycles, true)
-            }
-            Self::Npod(config) => {
-                let max_cycles = config.max_cycles;
-                (
-                    Box::new(NpodRunner::new(config, state.error_models())),
-                    max_cycles,
-                    true,
-                )
-            }
-            // Single-pass algorithms.
-            Self::Npmap(_) => (Box::new(NpmapRunner), 1, false),
-            Self::Ncnpag(config) => (Box::new(NcnpagRunner::new(config)), 1, false),
-        };
-        let fit = Fit::new(state, runner, max_cycles);
-        if iterative {
-            fit.watch_stop_file()
-        } else {
-            Ok(fit)
+impl CycleAlgorithm for NonParametricAlgorithm {}
+
+impl Start for NonParametricAlgorithm {
+    fn start<E: Equation>(self, problem: EstimationProblem<E, NonParametric>) -> Result<Fit<E>> {
+        match self {
+            Self::Npag(algorithm) => algorithm.start(problem),
+            Self::Npod(algorithm) => algorithm.start(problem),
+            Self::Npmap(algorithm) => algorithm.start(problem),
+            Self::Ncnpag(algorithm) => algorithm.start(problem),
         }
-    }
-}
-
-/// Every non-parametric algorithm can be fitted directly.
-impl<E, A> Algorithm<E, NonParametric> for A
-where
-    E: Equation,
-    A: Into<NonParametricAlgorithm>,
-{
-    type Output = NonParametricResult<E>;
-
-    fn fit(self, problem: EstimationProblem<E, NonParametric>) -> Result<Self::Output> {
-        let mut fit = self.into().start(problem)?;
-        fit.run()?;
-        fit.into_result()
     }
 }

@@ -7,9 +7,28 @@ use serde::{Deserialize, Serialize};
 
 /// Defines an algorithm that can fit an [`EstimationProblem`] to produce a result.
 ///
-/// Implementors are the user-facing algorithm structs, such as
-/// [`NPAG`](crate::algorithms::nonparametric::NPAG), which hold only their settings. The
-/// mutable state used while fitting is an internal implementation detail.
+/// This is implemented for the built-in algorithms, such as
+/// [`NPAG`](crate::algorithms::nonparametric::NPAG), and for every
+/// [`NonParametricRunner`](crate::algorithms::nonparametric::NonParametricRunner), which is what
+/// to implement for a new algorithm that runs in cycles. Implement this trait yourself to
+/// combine algorithms, or for an algorithm that doesn't run in cycles:
+///
+/// ```no_run
+/// use pmcore::prelude::*;
+///
+/// /// A few cycles of NPAG, then NPOD.
+/// struct Hybrid;
+///
+/// impl<E: Equation + EquationMetadataSource> Algorithm<E, NonParametric> for Hybrid {
+///     type Output = NonParametricResult<E>;
+///
+///     fn fit(self, problem: EstimationProblem<E, NonParametric>) -> Result<Self::Output> {
+///         problem
+///             .fit_with(NPAG::new().max_cycles(10))?
+///             .chain(NPOD::new())
+///     }
+/// }
+/// ```
 pub trait Algorithm<E: Equation, F: Framework> {
     /// The specific result struct (e.g. `NonParametricResult<E>`).
     type Output: FitResult;

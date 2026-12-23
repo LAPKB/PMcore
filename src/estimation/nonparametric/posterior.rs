@@ -14,11 +14,13 @@ impl Posterior {
         Posterior { mat }
     }
 
+    /// The probability of each support point (column) for each subject (row), given the
+    /// likelihoods `psi` and the weights `w`.
     pub fn calculate(psi: &Psi, w: &Weights) -> Result<Self> {
         if psi.matrix().ncols() != w.weights().nrows() {
             bail!(
-                "Number of rows in psi ({}) and number of weights ({}) do not match.",
-                psi.matrix().nrows(),
+                "Number of columns in psi ({}) and number of weights ({}) do not match.",
+                psi.matrix().ncols(),
                 w.weights().nrows()
             );
         }

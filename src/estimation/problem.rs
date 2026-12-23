@@ -75,6 +75,28 @@ impl<E: Equation + EquationMetadataSource> EstimationProblem<E, NonParametric> {
     }
 }
 
+impl<E: Equation, F: Framework> EstimationProblem<E, F> {
+    /// The model equation.
+    pub fn equation(&self) -> &E {
+        &self.model.equation
+    }
+
+    /// The data to fit.
+    pub fn data(&self) -> &Data {
+        &self.data
+    }
+
+    /// The error models.
+    pub fn error_models(&self) -> &F::ErrorModels {
+        &self.error_models
+    }
+
+    /// The prior that seeds the algorithm: a [`Theta`] in the non-parametric framework.
+    pub fn prior(&self) -> &F::Prior {
+        &self.prior
+    }
+}
+
 impl<E: Equation> EstimationProblem<E, Parametric> {
     /// Begins building a parametric estimation problem.
     pub fn parametric(equation: E, data: Data) -> ParametricBuilder<E> {

@@ -11,6 +11,13 @@ use serde::{Deserialize, Serialize};
 use super::theta::Theta;
 
 /// [Psi] is a structure that holds the likelihood for each subject (row), for each support point (column)
+///
+/// In a [Psi] computed by a fit, each row is divided by its largest likelihood, as the
+/// likelihoods themselves can be too small to represent. The scale of each row is kept
+/// separately. [`matrix`](Self::matrix) therefore holds relative likelihoods, which are enough
+/// to solve for the weights but not to compute the log-likelihood.
+///
+/// A [Psi] made from a matrix with `From` is taken as unscaled.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Psi {
     matrix: Mat<f64>,
@@ -28,6 +35,7 @@ impl Psi {
         }
     }
 
+    /// The likelihoods, relative to the largest in each row if this was computed by a fit.
     pub fn matrix(&self) -> &Mat<f64> {
         &self.matrix
     }

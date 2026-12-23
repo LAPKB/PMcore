@@ -3,8 +3,9 @@ use faer::Mat;
 use pharmsol::prelude::simulator::Equation;
 use serde::{Deserialize, Serialize};
 
-use super::fit::{Fit, FitState, Runner};
+use super::fit::{Fit, FitState};
 use super::npag::{NpagRunner, NPAG};
+use super::runner::NonParametricRunner;
 use super::solution::Solution;
 use crate::estimation::nonparametric::{Theta, Weights};
 
@@ -68,18 +69,6 @@ impl NCNPAG {
     }
 }
 
-/// Runs [`NCNPAG`] in a single cycle.
-#[derive(Debug)]
-pub(crate) struct NcnpagRunner {
-    config: NCNPAG,
-}
-
-impl NcnpagRunner {
-    pub(crate) fn new(config: NCNPAG) -> Self {
-        Self { config }
-    }
-}
-
 /// Refine each support point with a full NPAG seeded from that single point,
 /// preserving the point's filter weight (NPAGFULL). Points whose refinement
 /// fails or produces no output are kept at their original location.
@@ -105,14 +94,14 @@ fn refine_points<E: Equation>(
             progress,
             ..Default::default()
         };
-        let npag = NpagRunner::new(npag_config, &single_theta, state.error_models());
+        let npag = NpagRunner::new(npag_config, &single_theta);
         let nested = FitState::from_parts(
             state.equation().clone(),
             state.data().clone(),
             state.error_models().clone(),
             single_theta,
         );
-        let mut fit = Fit::new(nested, Box::new(npag), cycles);
+        let mut fit = Fit::new(nested, npag);
         let run = fit.run().map(|()| fit);
 
         let refined = run.map(|fit| {
@@ -156,8 +145,8 @@ fn refine_points<E: Equation>(
     Ok((refined_theta, refined_weights))
 }
 
-impl<E: Equation> Runner<E> for NcnpagRunner {
-    fn step(&mut self, state: &mut FitState<E>) -> Result<Solution> {
+impl NonParametricRunner for NCNPAG {
+    fn step<E: Equation>(&mut self, state: &mut FitState<E>) -> Result<Solution> {
         // Likelihood of each fixed support point for the data.
         let mut theta = state.prior().clone();
         let psi = state.compute_psi(&theta, false)?;
@@ -224,24 +213,22 @@ impl<E: Equation> Runner<E> for NcnpagRunner {
         let mut weights = Weights::from_vec(kept.iter().map(|w| w / sum).collect());
 
         // NPAGFULL: refine each surviving point with a full NPAG seeded from it.
-        if self.config.cycles > 0 {
-            (theta, weights) = refine_points(
-                state,
-                &theta,
-                &weights,
-                self.config.cycles,
-                self.config.progress,
-            )?;
+        if self.cycles > 0 {
+            (theta, weights) = refine_points(state, &theta, &weights, self.cycles, self.progress)?;
         }
 
         // Recompute psi over the final support points so psi/weights stay aligned.
         let psi = state.compute_psi(&theta, false)?;
-        Ok(Solution::with_weights(theta, psi, weights))
+        Solution::with_weights(theta, psi, weights)
     }
 
     /// A single pass: done after one cycle.
-    fn converged(&mut self, _state: &FitState<E>, _solution: &Solution) -> bool {
+    fn converged<E: Equation>(&mut self, _state: &FitState<E>, _solution: &Solution) -> bool {
         true
+    }
+
+    fn max_cycles(&self) -> usize {
+        1
     }
 }
 
@@ -262,7 +249,7 @@ mod tests {
                 result.theta().clone(),
                 result.psi().clone(),
                 result.weights().clone(),
-            )
+            )?
             .log_likelihood();
             approx::assert_relative_eq!(result.objf(), -2.0 * log_likelihood, epsilon = 1e-10);
             assert_eq!(result.cycles(), 1);

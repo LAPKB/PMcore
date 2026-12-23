@@ -1,14 +1,16 @@
 use anyhow::Result;
 use ndarray::Array1;
-use pharmsol::prelude::{data::AssayErrorModels, simulator::Equation};
+use pharmsol::prelude::simulator::Equation;
 use pharmsol::ParameterOptimizer;
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use super::error_optim::{ErrorModelOptimizer, ErrorOptimConfig};
-use super::fit::{FitState, Runner};
+use super::fit::{Fit, FitState};
+use super::runner::{sealed::Start, CycleAlgorithm, NonParametricRunner};
 use super::solution::Solution;
 use crate::estimation::nonparametric::Theta;
+use crate::estimation::{EstimationProblem, NonParametric};
 
 /// The Non-Parametric Optimal Design (NPOD) algorithm and its settings.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -100,16 +102,26 @@ pub(crate) struct NpodRunner {
 }
 
 impl NpodRunner {
-    pub(crate) fn new(config: NPOD, error_models: &AssayErrorModels) -> Self {
+    pub(crate) fn new(config: NPOD) -> Self {
         Self {
-            error_optimizer: ErrorModelOptimizer::new(config.error_optim.clone(), error_models),
+            error_optimizer: ErrorModelOptimizer::new(config.error_optim.clone()),
             config,
         }
     }
 }
 
-impl<E: Equation> Runner<E> for NpodRunner {
-    fn step(&mut self, state: &mut FitState<E>) -> Result<Solution> {
+impl CycleAlgorithm for NPOD {}
+
+impl Start for NPOD {
+    fn start<E: Equation>(self, problem: EstimationProblem<E, NonParametric>) -> Result<Fit<E>> {
+        let state = FitState::new(problem);
+        let runner = NpodRunner::new(self);
+        Fit::start(state, runner)
+    }
+}
+
+impl NonParametricRunner for NpodRunner {
+    fn step<E: Equation>(&mut self, state: &mut FitState<E>) -> Result<Solution> {
         let (theta, progress) = match state.solution() {
             None => (state.prior().clone(), self.config.progress),
             Some(previous) => (expand(state, previous, self.config.min_distance)?, false),
@@ -125,10 +137,14 @@ impl<E: Equation> Runner<E> for NpodRunner {
     }
 
     /// NPOD has converged once the log-likelihood changes by at most `log_likelihood_tolerance`.
-    fn converged(&mut self, state: &FitState<E>, solution: &Solution) -> bool {
+    fn converged<E: Equation>(&mut self, state: &FitState<E>, solution: &Solution) -> bool {
         state
             .log_likelihood_change(solution)
             .is_some_and(|change| change <= self.config.log_likelihood_tolerance)
+    }
+
+    fn max_cycles(&self) -> usize {
+        self.config.max_cycles
     }
 }
 

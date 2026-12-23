@@ -75,7 +75,10 @@ pub mod prelude {
         BoundedParameter, Parameter, ParameterScale, ParameterSpace, UnboundedParameter,
     };
 
-    pub use crate::algorithms::nonparametric::FitController;
+    pub use crate::algorithms::nonparametric::{
+        CycleAlgorithm, ErrorModelOptimizer, ErrorOptimConfig, FitController, FitState,
+        NonParametricRunner, Solution,
+    };
     pub use crate::estimation::nonparametric::{
         CycleLog, NPCycle, NPPredictions, NonParametricResult, Posterior, PredictionGrid, Psi,
         Theta, Weights, ZeroProbabilityError,

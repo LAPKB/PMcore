@@ -50,7 +50,7 @@ fn main() -> Result<()> {
         .chain(NPOD::new().max_cycles(5))?;
 
     println!(
-        "Chained NPAG→NPOD: OBJF = {:.2}, {} support points, {} total cycles",
+        "Chained NPAG→NPOD: OBJF = {:.2}, {} support points, {} NPOD cycles",
         result.objf(),
         result.theta().nspp(),
         result.cycles(),

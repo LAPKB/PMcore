@@ -5,7 +5,7 @@
 //! - [`FitState`] describes the fit at a point in time: the problem (equation, data, error
 //!   models, prior), the current [`Solution`], and the cycle bookkeeping. It is the same for
 //!   every algorithm.
-//! - A [`Runner`] holds only what is specific to one algorithm (its settings and any
+//! - A [`NonParametricRunner`] holds only what is specific to one algorithm (its settings and any
 //!   adaptive state, such as NPAG's grid resolution) and knows how to run a single cycle.
 //!
 //! [`Fit`] pairs the two and owns everything around the cycle: the counter, the cycle cap, the
@@ -16,7 +16,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use anyhow::{bail, Context, Result};
+use anyhow::{bail, ensure, Context, Result};
 use pharmsol::prelude::{
     data::{AssayErrorModel, AssayErrorModels, Data},
     simulator::Equation,
@@ -24,6 +24,7 @@ use pharmsol::prelude::{
 use pharmsol::{Predictions, Subject};
 use rayon::prelude::*;
 
+use super::runner::{DynRunner, NonParametricRunner};
 use super::solution::Solution;
 use crate::algorithms::{Status, StopReason};
 use crate::estimation::nonparametric::{
@@ -34,37 +35,14 @@ use crate::estimation::{EstimationProblem, NonParametric};
 /// A file with this name in the working directory stops a watched fit after the current cycle.
 const STOP_FILE: &str = "stop";
 
-/// One non-parametric algorithm: how a single cycle turns the previous solution into the next.
-pub(crate) trait Runner<E: Equation>: Send + Sync {
-    /// Run one cycle and return its solution.
-    ///
-    /// [`state.solution()`](FitState::solution) is the previous cycle's solution, or `None` in
-    /// the first cycle, when the fit starts from [`state.prior()`](FitState::prior). A runner
-    /// that optimizes the error models updates them with
-    /// [`set_error_models`](FitState::set_error_models), once nothing in the step can fail
-    /// any more: a step that returns an error must leave the state as the last completed
-    /// cycle left it, so that the fit can be retried or turned into a result from there.
-    ///
-    /// Everything else (storing the solution, the cycle cap, the stop file, logging, and the
-    /// cycle log) is handled by [`Fit`].
-    fn step(&mut self, state: &mut FitState<E>) -> Result<Solution>;
-
-    /// Whether the fit has converged, judged on the `solution` that [`step`](Self::step) just
-    /// returned. `state` still holds the previous cycle's solution.
-    ///
-    /// [`Fit`] calls this exactly once after each successful step, before it stores the
-    /// solution, so a runner may update its own adaptive state here (NPAG refines its grid
-    /// resolution).
-    fn converged(&mut self, state: &FitState<E>, solution: &Solution) -> bool;
-}
-
 /// The state of a non-parametric fit, shared by every algorithm.
 ///
-/// Runners can read everything, but the only thing they change is the error models, through
-/// [`set_error_models`](Self::set_error_models). The solution and the cycle bookkeeping belong
-/// to [`Fit`].
+/// This is what a [`NonParametricRunner`] works with in each cycle. It can read everything, but
+/// the only thing it changes is the error models, through
+/// [`set_error_models`](Self::set_error_models). It returns the new solution, and the engine
+/// stores it.
 #[derive(Debug)]
-pub(crate) struct FitState<E: Equation> {
+pub struct FitState<E: Equation> {
     equation: E,
     data: Data,
     error_models: AssayErrorModels,
@@ -106,30 +84,37 @@ impl<E: Equation> FitState<E> {
         }
     }
 
-    pub(crate) fn equation(&self) -> &E {
+    /// The model equation.
+    pub fn equation(&self) -> &E {
         &self.equation
     }
 
-    pub(crate) fn data(&self) -> &Data {
+    /// The data being fitted.
+    pub fn data(&self) -> &Data {
         &self.data
     }
 
-    pub(crate) fn error_models(&self) -> &AssayErrorModels {
+    /// The current error models.
+    pub fn error_models(&self) -> &AssayErrorModels {
         &self.error_models
     }
 
     /// Switch to new error models. Solutions computed from now on use them.
-    pub(crate) fn set_error_models(&mut self, error_models: AssayErrorModels) {
+    ///
+    /// The solution returned from the step must be computed under the error models set last, as
+    /// the cycle log and the result record the two together. If the step fails, the fit goes
+    /// back to the previous error models.
+    pub fn set_error_models(&mut self, error_models: AssayErrorModels) {
         self.error_models = error_models;
     }
 
     /// The support points the fit started from.
-    pub(crate) fn prior(&self) -> &Theta {
+    pub fn prior(&self) -> &Theta {
         &self.prior
     }
 
     /// The solution of the last completed cycle, or `None` before the first one.
-    pub(crate) fn solution(&self) -> Option<&Solution> {
+    pub fn solution(&self) -> Option<&Solution> {
         self.solution.as_ref()
     }
 
@@ -138,17 +123,22 @@ impl<E: Equation> FitState<E> {
         self.status.stop_reason()
     }
 
+    /// The number of the cycle that is running, starting at 1.
+    pub fn cycle(&self) -> usize {
+        self.last_cycle().map_or(0, NPCycle::cycle) + 1
+    }
+
     /// The last completed cycle, or `None` before the first one.
-    pub(crate) fn last_cycle(&self) -> Option<&NPCycle> {
+    pub fn last_cycle(&self) -> Option<&NPCycle> {
         self.cycle_log.cycles().last()
     }
 
     /// Absolute change in log-likelihood from the stored solution to `next` (`None` if there
     /// is no stored solution yet, as in the first cycle).
     ///
-    /// The convergence tolerances compare against this. The cycle log reports the same change
+    /// The built-in convergence tolerances compare against this. The cycle log reports the same change
     /// in objective-function units (-2 × log-likelihood), twice this value.
-    pub(crate) fn log_likelihood_change(&self, next: &Solution) -> Option<f64> {
+    pub fn log_likelihood_change(&self, next: &Solution) -> Option<f64> {
         self.solution
             .as_ref()
             .map(|previous| (previous.log_likelihood() - next.log_likelihood()).abs())
@@ -158,7 +148,7 @@ impl<E: Equation> FitState<E> {
     ///
     /// If some subjects have zero probability at every support point, likelihood diagnostics
     /// for them are logged before the [`ZeroProbabilityError`] is returned.
-    pub(crate) fn compute_psi(&self, theta: &Theta, progress: bool) -> Result<Psi> {
+    pub fn compute_psi(&self, theta: &Theta, progress: bool) -> Result<Psi> {
         calculate_psi(
             &self.equation,
             &self.data,
@@ -177,8 +167,11 @@ impl<E: Equation> FitState<E> {
         })
     }
 
-    /// Evaluate `theta` and solve for its optimal weights.
-    pub(crate) fn estimate(&self, theta: Theta, progress: bool) -> Result<Solution> {
+    /// Compute the likelihoods of the support points `theta` and solve for their optimal weights.
+    ///
+    /// Shows a progress bar if `progress` is set. Fails with a [`ZeroProbabilityError`] if some
+    /// subjects have zero probability at every support point.
+    pub fn estimate(&self, theta: Theta, progress: bool) -> Result<Solution> {
         let psi = self.compute_psi(&theta, progress)?;
         self.check_zero_probability_subjects(&theta, &psi)?;
         Solution::optimal(theta, psi).context("IPM failed during estimation")
@@ -190,13 +183,13 @@ impl<E: Equation> FitState<E> {
     /// A point is dropped when its weight in `estimate` is at most `prune_threshold` × the
     /// largest weight, or when its column of [`Psi`] is (numerically) a combination of the
     /// others, as judged by a rank-revealing QR decomposition with tolerance `qr_tolerance`.
-    pub(crate) fn condense(
+    pub fn condense(
         &self,
         estimate: Solution,
         prune_threshold: f64,
         qr_tolerance: f64,
     ) -> Result<Solution> {
-        let (mut theta, mut psi, lambda, _) = estimate.into_parts();
+        let (mut theta, mut psi, lambda, _) = self.check(estimate)?.into_parts();
 
         let max_lambda = lambda.iter().fold(f64::NEG_INFINITY, f64::max);
         let keep: Vec<usize> = lambda
@@ -250,10 +243,10 @@ impl<E: Equation> FitState<E> {
         if let Some(previous) = &self.solution {
             if previous.log_likelihood() > solution.log_likelihood() + 1e-4 {
                 tracing::warn!(
-                    "Objective function decreased from {:.4} to {:.4} (delta = {})",
+                    "Objective function increased from {:.4} to {:.4} (delta = {})",
                     previous.objf(),
                     solution.objf(),
-                    previous.objf() - solution.objf()
+                    solution.objf() - previous.objf()
                 );
             }
         }
@@ -301,6 +294,33 @@ impl<E: Equation> FitState<E> {
             self.status,
             self.cycle_log,
         )
+    }
+
+    /// Fail if a runner returned a solution that doesn't fit this problem.
+    fn check(&self, solution: Solution) -> Result<Solution> {
+        let (theta, prior) = (solution.theta(), &self.prior);
+        ensure!(
+            theta.nspp() > 0,
+            "The algorithm returned a solution without support points"
+        );
+        ensure!(
+            theta.matrix().ncols() == theta.parameters().len(),
+            "The algorithm returned support points with {} values for {} parameters",
+            theta.matrix().ncols(),
+            theta.parameters().len()
+        );
+        ensure!(
+            theta.parameters() == prior.parameters(),
+            "The algorithm returned a solution for other parameters ({:?}) than the prior's ({:?})",
+            theta.param_names(),
+            prior.param_names()
+        );
+        let (nsub, expected) = (solution.psi().nsub(), self.data.subjects().len());
+        ensure!(
+            nsub == expected,
+            "The algorithm returned a solution for {nsub} subjects, but the data has {expected}"
+        );
+        Ok(solution)
     }
 
     /// Fail if any subject has zero (or non-finite) probability at the support points `theta`.
@@ -446,23 +466,36 @@ fn retain_support_points(theta: &mut Theta, psi: &mut Psi, keep: &[usize], step:
     psi.filter_column_indices(keep);
 }
 
-/// A non-parametric fit in progress: the shared [`FitState`] plus the [`Runner`] that advances it.
-pub(crate) struct Fit<E: Equation> {
+/// A non-parametric fit in progress: the shared [`FitState`] plus the runner that advances it.
+pub struct Fit<E: Equation> {
     state: FitState<E>,
-    runner: Box<dyn Runner<E>>,
+    runner: Box<dyn DynRunner<E>>,
     max_cycles: usize,
     /// The stop file this fit watches, if any.
     stop_file: Option<PathBuf>,
 }
 
 impl<E: Equation> Fit<E> {
-    /// Prepare a fit that stops on convergence or after `max_cycles` cycles.
-    pub(crate) fn new(state: FitState<E>, runner: Box<dyn Runner<E>>, max_cycles: usize) -> Self {
+    /// Prepare a fit that stops when `runner` converges or reaches its cycle limit.
+    pub(crate) fn new(state: FitState<E>, runner: impl NonParametricRunner) -> Self {
         Self {
             state,
-            runner,
-            max_cycles,
+            max_cycles: runner.max_cycles(),
+            runner: Box::new(runner),
             stop_file: None,
+        }
+    }
+
+    /// Prepare a fit started by the user, which also watches the stop file.
+    ///
+    /// Except if it runs a single cycle: that can't be stopped early, so it shouldn't remove a
+    /// file meant for another fit either.
+    pub(crate) fn start(state: FitState<E>, runner: impl NonParametricRunner) -> Result<Self> {
+        let fit = Self::new(state, runner);
+        if fit.max_cycles > 1 {
+            fit.watch_stop_file()
+        } else {
+            Ok(fit)
         }
     }
 
@@ -500,10 +533,19 @@ impl<E: Equation> Fit<E> {
         let span = tracing::info_span!("", "{}", format!("Cycle {cycle}"));
         let _enter = span.enter();
 
-        let solution = self.runner.step(&mut self.state)?;
+        let error_models = self.state.error_models.clone();
+        let step = self.runner.step(&mut self.state);
+        let solution = match step.and_then(|solution| self.state.check(solution)) {
+            Ok(solution) => solution,
+            Err(err) => {
+                // Go back to the ones the stored solution was computed under.
+                self.state.error_models = error_models;
+                return Err(err);
+            }
+        };
+        let converged = self.runner.converged(&self.state, &solution);
         // Only a cycle that succeeds counts, so a retry gets the same number.
         self.state.cycle = cycle;
-        let converged = self.runner.converged(&self.state, &solution);
         self.state.log_cycle_summary(&solution);
 
         self.state.status = if converged {
@@ -551,30 +593,31 @@ impl<E: Equation> Fit<E> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::algorithms::nonparametric::runner::sealed::Start;
     use crate::algorithms::nonparametric::testing;
-    use crate::algorithms::nonparametric::{NonParametricAlgorithm, NCNPAG, NPAG, NPMAP, NPOD};
+    use crate::algorithms::nonparametric::{NCNPAG, NPAG, NPMAP, NPOD};
     use crate::estimation::nonparametric::Weights;
     use pharmsol::equation::ODE;
 
     /// A runner that evaluates the prior once, then keeps that solution and never converges.
     struct Idle;
 
-    impl<E: Equation> Runner<E> for Idle {
-        fn step(&mut self, state: &mut FitState<E>) -> Result<Solution> {
+    impl NonParametricRunner for Idle {
+        fn step<E: Equation>(&mut self, state: &mut FitState<E>) -> Result<Solution> {
             match state.solution() {
                 Some(previous) => Ok(previous.clone()),
                 None => state.estimate(state.prior().clone(), false),
             }
         }
 
-        fn converged(&mut self, _state: &FitState<E>, _solution: &Solution) -> bool {
+        fn converged<E: Equation>(&mut self, _state: &FitState<E>, _solution: &Solution) -> bool {
             false
         }
     }
 
     fn idle_fit() -> Fit<ODE> {
         let state = FitState::new(testing::problem().unwrap());
-        Fit::new(state, Box::new(Idle), 10)
+        Fit::new(state, Idle)
     }
 
     /// A stop-file path unique to one test, so tests running in parallel can't see each other's.
@@ -641,7 +684,7 @@ mod tests {
         let weights = Weights::from_vec(vec![1.0, 1e-6]);
 
         let err = state
-            .condense(Solution::with_weights(theta, psi, weights), 1e-3, 1e-8)
+            .condense(Solution::with_weights(theta, psi, weights)?, 1e-3, 1e-8)
             .expect_err("subject 4 has no support left");
         let zero = err
             .downcast_ref::<ZeroProbabilityError>()
@@ -665,12 +708,12 @@ mod tests {
     /// A runner whose every cycle fails.
     struct Failing;
 
-    impl<E: Equation> Runner<E> for Failing {
-        fn step(&mut self, _state: &mut FitState<E>) -> Result<Solution> {
+    impl NonParametricRunner for Failing {
+        fn step<E: Equation>(&mut self, _state: &mut FitState<E>) -> Result<Solution> {
             anyhow::bail!("cycle failed")
         }
 
-        fn converged(&mut self, _state: &FitState<E>, _solution: &Solution) -> bool {
+        fn converged<E: Equation>(&mut self, _state: &FitState<E>, _solution: &Solution) -> bool {
             false
         }
     }
@@ -681,8 +724,8 @@ mod tests {
         failed: bool,
     }
 
-    impl<E: Equation> Runner<E> for FailsOnce {
-        fn step(&mut self, state: &mut FitState<E>) -> Result<Solution> {
+    impl NonParametricRunner for FailsOnce {
+        fn step<E: Equation>(&mut self, state: &mut FitState<E>) -> Result<Solution> {
             if !self.failed {
                 self.failed = true;
                 anyhow::bail!("first cycle failed");
@@ -690,7 +733,7 @@ mod tests {
             state.estimate(state.prior().clone(), false)
         }
 
-        fn converged(&mut self, _state: &FitState<E>, _solution: &Solution) -> bool {
+        fn converged<E: Equation>(&mut self, _state: &FitState<E>, _solution: &Solution) -> bool {
             true
         }
     }
@@ -700,7 +743,7 @@ mod tests {
     #[test]
     fn a_retry_after_a_failed_first_cycle_starts_from_the_prior() -> Result<()> {
         let state = FitState::new(testing::problem()?);
-        let mut fit = Fit::new(state, Box::new(FailsOnce::default()), 10);
+        let mut fit = Fit::new(state, FailsOnce::default());
 
         assert!(fit.step().is_err());
         assert!(fit.state().solution().is_none());
@@ -717,7 +760,7 @@ mod tests {
     #[test]
     fn a_fit_whose_first_cycle_failed_has_no_result() {
         let state = FitState::new(testing::problem().unwrap());
-        let mut fit = Fit::new(state, Box::new(Failing), 10);
+        let mut fit = Fit::new(state, Failing);
         assert!(fit.step().is_err());
         assert!(fit.into_result().is_err());
     }
@@ -730,7 +773,7 @@ mod tests {
         let weights = Weights::from_vec(vec![0.5, 0.5]);
 
         let err = state
-            .condense(Solution::with_weights(theta, psi, weights), 1.0, 1e-8)
+            .condense(Solution::with_weights(theta, psi, weights)?, 1.0, 1e-8)
             .expect_err("a threshold of 1 drops every point");
         assert!(err.downcast_ref::<ZeroProbabilityError>().is_none());
         assert!(err.to_string().contains("prune_threshold"), "{err}");
@@ -738,14 +781,15 @@ mod tests {
     }
 
     #[test]
-    fn only_the_iterative_algorithms_watch_the_stop_file() -> Result<()> {
-        let watches = |algorithm: NonParametricAlgorithm| -> Result<bool> {
+    fn only_fits_of_more_than_one_cycle_watch_the_stop_file() -> Result<()> {
+        fn watches(algorithm: impl Start) -> Result<bool> {
             Ok(algorithm.start(testing::problem()?)?.stop_file.is_some())
-        };
-        assert!(watches(NPAG::new().into())?);
-        assert!(watches(NPOD::new().into())?);
-        assert!(!watches(NPMAP::new().into())?);
-        assert!(!watches(NCNPAG::new().into())?);
+        }
+        assert!(watches(NPAG::new())?);
+        assert!(watches(NPOD::new())?);
+        assert!(!watches(NPMAP::new())?);
+        assert!(!watches(NCNPAG::new())?);
+        assert!(!watches(NPAG::new().max_cycles(1))?);
         Ok(())
     }
 }
