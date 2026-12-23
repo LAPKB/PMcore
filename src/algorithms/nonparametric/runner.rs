@@ -7,7 +7,7 @@ use pharmsol::prelude::simulator::Equation;
 
 use super::fit::{Fit, FitState};
 use super::solution::Solution;
-use crate::algorithms::Algorithm;
+use crate::algorithms::{Algorithm, StopReason};
 use crate::estimation::nonparametric::NonParametricResult;
 use crate::estimation::{EstimationProblem, NonParametric};
 
@@ -115,7 +115,16 @@ pub trait NonParametricRunner: Send + Sync + 'static {
 /// [`NonParametricRunner`] for one equation type, so that a fit can hold any runner in a box.
 pub(super) trait DynRunner<E: Equation>: Send + Sync {
     fn step(&mut self, state: &mut FitState<E>) -> Result<Solution>;
-    fn converged(&mut self, state: &FitState<E>, solution: &Solution) -> bool;
+    fn stop_reason(
+        &mut self,
+        state: &FitState<E>,
+        solution: &Solution,
+    ) -> Result<Option<StopReason>>;
+    fn cycle_limit(&self) -> usize;
+    // The engine builds the result. A runner can attach evidence from its search.
+    fn finish(self: Box<Self>, result: NonParametricResult<E>) -> Result<NonParametricResult<E>> {
+        Ok(result)
+    }
 }
 
 impl<E: Equation, R: NonParametricRunner> DynRunner<E> for R {
@@ -123,8 +132,17 @@ impl<E: Equation, R: NonParametricRunner> DynRunner<E> for R {
         NonParametricRunner::step(self, state)
     }
 
-    fn converged(&mut self, state: &FitState<E>, solution: &Solution) -> bool {
-        NonParametricRunner::converged(self, state, solution)
+    fn stop_reason(
+        &mut self,
+        state: &FitState<E>,
+        solution: &Solution,
+    ) -> Result<Option<StopReason>> {
+        Ok(self
+            .converged(state, solution)
+            .then_some(StopReason::Converged))
+    }
+    fn cycle_limit(&self) -> usize {
+        self.max_cycles()
     }
 }
 

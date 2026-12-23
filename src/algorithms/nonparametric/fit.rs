@@ -5,7 +5,7 @@
 //! - [`FitState`] describes the fit at a point in time: the problem (equation, data, error
 //!   models, prior), the current [`Solution`], and the cycle bookkeeping. It is the same for
 //!   every algorithm.
-//! - A [`NonParametricRunner`] holds only what is specific to one algorithm (its settings and any
+//! - A [`NonParametricRunner`](super::NonParametricRunner) holds only what is specific to one algorithm (its settings and any
 //!   adaptive state, such as NPAG's grid resolution) and knows how to run a single cycle.
 //!
 //! [`Fit`] pairs the two and owns everything around the cycle: the counter, the cycle cap, the
@@ -16,15 +16,15 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use crate::observation::{AssayErrorModels, ObservationModels};
 use anyhow::{bail, ensure, Context, Result};
-use pharmsol::prelude::{
-    data::{AssayErrorModel, AssayErrorModels, Data},
-    simulator::Equation,
-};
+use pharmsol::prelude::{data::Data, simulator::Equation};
 use pharmsol::{Predictions, Subject};
 use rayon::prelude::*;
 
-use super::runner::{DynRunner, NonParametricRunner};
+use super::runner::DynRunner;
+#[cfg(test)]
+use super::runner::NonParametricRunner;
 use super::solution::Solution;
 use crate::algorithms::{Status, StopReason};
 use crate::estimation::nonparametric::{
@@ -37,7 +37,7 @@ const STOP_FILE: &str = "stop";
 
 /// The state of a non-parametric fit, shared by every algorithm.
 ///
-/// This is what a [`NonParametricRunner`] works with in each cycle. It can read everything, but
+/// This is what a [`NonParametricRunner`](super::NonParametricRunner) works with in each cycle. It can read everything, but
 /// the only thing it changes is the error models, through
 /// [`set_error_models`](Self::set_error_models). It returns the new solution, and the engine
 /// stores it.
@@ -45,7 +45,7 @@ const STOP_FILE: &str = "stop";
 pub struct FitState<E: Equation> {
     equation: E,
     data: Data,
-    error_models: AssayErrorModels,
+    error_models: ObservationModels,
     /// The support points the fit started from.
     prior: Theta,
     /// The solution of the last completed cycle, or `None` before the first one.
@@ -69,13 +69,13 @@ impl<E: Equation> FitState<E> {
     pub(crate) fn from_parts(
         equation: E,
         data: Data,
-        error_models: AssayErrorModels,
+        error_models: impl Into<ObservationModels>,
         prior: Theta,
     ) -> Self {
         Self {
             equation,
             data,
-            error_models,
+            error_models: error_models.into(),
             prior,
             solution: None,
             completed_cycles: 0,
@@ -94,9 +94,14 @@ impl<E: Equation> FitState<E> {
         &self.data
     }
 
-    /// The current error models.
-    pub fn error_models(&self) -> &AssayErrorModels {
+    /// All current observation models, including any updated assay factors.
+    pub fn observation_models(&self) -> &ObservationModels {
         &self.error_models
+    }
+
+    /// Legacy assays only. Use [Self::observation_models] for all outputs.
+    pub fn error_models(&self) -> &AssayErrorModels {
+        self.observation_models().assays()
     }
 
     /// Switch to new error models. Solutions computed from now on use them.
@@ -104,8 +109,8 @@ impl<E: Equation> FitState<E> {
     /// The solution returned from the step must be computed under the error models set last, as
     /// the cycle log and the result record the two together. If the step fails, the fit goes
     /// back to the previous error models.
-    pub fn set_error_models(&mut self, error_models: AssayErrorModels) {
-        self.error_models = error_models;
+    pub fn set_error_models(&mut self, error_models: impl Into<ObservationModels>) {
+        self.error_models = error_models.into();
     }
 
     /// The support points the fit started from.
@@ -230,12 +235,8 @@ impl<E: Equation> FitState<E> {
         tracing::debug!("Support points: {}", solution.theta().nspp());
 
         for (outeq, em) in self.error_models.iter() {
-            if *em != AssayErrorModel::None {
-                tracing::debug!(
-                    "Error model for outeq {}: {:.4e}",
-                    outeq,
-                    em.factor().unwrap_or_default()
-                );
+            if let Some(factor) = em.assay_factor() {
+                tracing::debug!("Error model for outeq {}: {:.4e}", outeq, factor.value());
             }
         }
 
@@ -375,23 +376,24 @@ impl<E: Equation> FitState<E> {
             .into_par_iter()
             .map(|i| {
                 let support_point: Vec<f64> = theta.matrix().row(i).iter().copied().collect();
-                match self
-                    .equation
-                    .simulate(subject, &support_point, Some(&self.error_models))
-                {
-                    Ok((pred, ll)) => (i, support_point, pred.get_predictions(), ll),
+                match crate::likelihood::predict_and_score(
+                    &self.equation,
+                    subject,
+                    &support_point,
+                    &self.error_models,
+                ) {
+                    Ok((pred, ll)) => (i, support_point, pred.get_predictions(), Some(ll)),
                     Err(_) => (i, support_point, Vec::new(), None),
                 }
             })
             .collect();
 
-        let (mut nan, mut pos_inf, mut neg_inf, mut zero, mut valid) = (0, 0, 0, 0, 0);
+        let (mut nan, mut pos_inf, mut zero, mut valid) = (0, 0, 0, 0);
         for (_, _, _, ll) in &results {
             match ll {
                 Some(v) if v.is_nan() => nan += 1,
                 Some(v) if v.is_infinite() && v.is_sign_positive() => pos_inf += 1,
-                Some(v) if v.is_infinite() => neg_inf += 1,
-                Some(v) if *v == 0.0 => zero += 1,
+                Some(v) if *v == f64::NEG_INFINITY => zero += 1,
                 Some(_) => valid += 1,
                 None => nan += 1,
             }
@@ -406,7 +408,6 @@ impl<E: Equation> FitState<E> {
         );
         tracing::debug!("\tNaN likelihoods: {} ({:.1}%)", nan, pct(nan));
         tracing::debug!("\t+Inf likelihoods: {} ({:.1}%)", pos_inf, pct(pos_inf));
-        tracing::debug!("\t-Inf likelihoods: {} ({:.1}%)", neg_inf, pct(neg_inf));
         tracing::debug!("\tZero likelihoods: {} ({:.1}%)", zero, pct(zero));
         tracing::debug!("\tValid likelihoods: {} ({:.1}%)", valid, pct(valid));
 
@@ -477,10 +478,10 @@ pub struct Fit<E: Equation> {
 
 impl<E: Equation> Fit<E> {
     /// Prepare a fit that stops when `runner` converges or reaches its cycle limit.
-    pub(crate) fn new(state: FitState<E>, runner: impl NonParametricRunner) -> Self {
+    pub(super) fn new(state: FitState<E>, runner: impl DynRunner<E> + 'static) -> Self {
         Self {
             state,
-            max_cycles: runner.max_cycles(),
+            max_cycles: runner.cycle_limit(),
             runner: Box::new(runner),
             stop_file: None,
         }
@@ -490,7 +491,7 @@ impl<E: Equation> Fit<E> {
     ///
     /// Except if it runs a single cycle: that can't be stopped early, so it shouldn't remove a
     /// file meant for another fit either.
-    pub(crate) fn start(state: FitState<E>, runner: impl NonParametricRunner) -> Result<Self> {
+    pub(super) fn start(state: FitState<E>, runner: impl DynRunner<E> + 'static) -> Result<Self> {
         let fit = Self::new(state, runner);
         if fit.max_cycles > 1 {
             fit.watch_stop_file()
@@ -535,28 +536,31 @@ impl<E: Equation> Fit<E> {
 
         let error_models = self.state.error_models.clone();
         let step = self.runner.step(&mut self.state);
-        let solution = match step.and_then(|solution| self.state.check(solution)) {
-            Ok(solution) => solution,
+        let (solution, reason) = match step.and_then(|solution| {
+            let solution = self.state.check(solution)?;
+            let reason = self.runner.stop_reason(&self.state, &solution)?;
+            Ok((solution, reason))
+        }) {
+            Ok(checked) => checked,
             Err(err) => {
                 // Go back to the ones the stored solution was computed under.
                 self.state.error_models = error_models;
                 return Err(err);
             }
         };
-        let converged = self.runner.converged(&self.state, &solution);
         // Only a cycle that succeeds counts, so a retry gets the same number.
         self.state.completed_cycles = cycle;
         self.state.log_cycle_summary(&solution);
 
-        self.state.status = if converged {
+        if reason == Some(StopReason::Converged) {
             tracing::info!(
                 "The model converged after {} cycles",
                 self.state.completed_cycles
             );
-            Status::Stop(StopReason::Converged)
-        } else {
-            self.limit_reached().map_or(Status::Continue, Status::Stop)
-        };
+        }
+        self.state.status = reason
+            .or_else(|| self.limit_reached())
+            .map_or(Status::Continue, Status::Stop);
         self.state.complete_cycle(solution);
         Ok(self.state.last_cycle())
     }
@@ -585,11 +589,12 @@ impl<E: Equation> Fit<E> {
     pub(crate) fn request_stop(&mut self) {
         if self.state.status.is_continue() {
             self.state.status = Status::Stop(StopReason::Aborted);
+            self.state.cycle_log.mark_aborted();
         }
     }
 
     pub(crate) fn into_result(self) -> Result<NonParametricResult<E>> {
-        self.state.into_result()
+        self.runner.finish(self.state.into_result()?)
     }
 }
 

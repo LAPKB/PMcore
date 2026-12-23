@@ -95,28 +95,6 @@ impl<E: EquationMetadataSource> ModelBuilder<E> {
             })
             .unwrap_or_default()
     }
-
-    pub(crate) fn output_names(&self) -> Vec<String> {
-        self.equation
-            .equation_metadata()
-            .map(|metadata| {
-                metadata
-                    .outputs()
-                    .iter()
-                    .map(|output| output.name().to_string())
-                    .collect()
-            })
-            .unwrap_or_default()
-    }
-
-    pub(crate) fn output_index(&self, name: &str) -> Option<usize> {
-        self.equation.equation_metadata().and_then(|metadata| {
-            metadata
-                .outputs()
-                .iter()
-                .position(|output| output.name() == name)
-        })
-    }
 }
 
 pub trait EquationMetadataSource: Equation {

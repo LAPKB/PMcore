@@ -7,8 +7,9 @@
 //! [`run_until`](FitController::run_until) a condition of yours. Every route runs the same fit
 //! and ends in the same result.
 
+use crate::observation::{AssayErrorModels, ObservationModels};
 use anyhow::Result;
-use pharmsol::prelude::{data::AssayErrorModels, simulator::Equation};
+use pharmsol::Equation;
 
 use crate::algorithms::StopReason;
 use crate::estimation::nonparametric::{NPCycle, NonParametricResult, Psi};
@@ -91,7 +92,12 @@ impl<E: Equation> FitController<E> {
         self.fit.state().solution().map(Solution::psi)
     }
 
-    /// The current error models (updated when the algorithm optimizes them).
+    /// All output declarations at the last completed cycle.
+    pub fn observation_models(&self) -> &ObservationModels {
+        self.fit.state().observation_models()
+    }
+
+    /// Legacy assays only. Use [Self::observation_models] for all outputs.
     pub fn error_models(&self) -> &AssayErrorModels {
         self.fit.state().error_models()
     }

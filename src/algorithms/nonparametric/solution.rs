@@ -28,6 +28,17 @@ pub struct Solution {
 }
 
 impl Solution {
+    // The regional evaluator has already replayed the law. Keep its exact score.
+    #[cfg(feature = "cnpo")]
+    pub(super) fn from_checkpoint(fit: super::cnpo::CurrentFit<'_>) -> Self {
+        Self {
+            theta: fit.theta.clone(),
+            psi: fit.psi.clone(),
+            weights: fit.weights.clone(),
+            log_likelihood: fit.ll,
+        }
+    }
+
     /// Solve for the weights that maximize the likelihood, using Burke's interior point method.
     ///
     /// Fails if `psi` doesn't have one column for each support point.

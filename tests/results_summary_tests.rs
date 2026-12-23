@@ -1,5 +1,6 @@
 use anyhow::Result;
-use pharmsol::{AssayErrorModel, ErrorPoly};
+use pharmsol::ErrorPoly;
+use pmcore::observation::AssayErrorModel;
 use pmcore::prelude::*;
 
 fn simple_equation() -> equation::ODE {

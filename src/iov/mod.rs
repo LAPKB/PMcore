@@ -15,20 +15,16 @@
 //!
 //! # Example
 //!
-//! ```ignore
+//! ```no_run
 //! use pmcore::prelude::*;
-//! use pmcore::iov::DiffusionOptimize;
-//! use pmcore::iov::DiffusionConfig;
-//!
-//! let r_ode = problem.fit_with(NPAG::new())?;
-//! let mut joint = r_ode.theta()
-//!     .with_added_parameter("ske", 1e-6, 1.0, 0.01)?;
-//!
+//! # fn example(sde: SDE, problem: EstimationProblem<ODE, NonParametric>) -> Result<()> {
+//! let fit = problem.fit_with(NPAG::new())?;
+//! let mut joint = fit.theta().with_added_parameter("ske", 1e-6, 1.0, 0.01)?;
 //! let diff = sde.optimize_diffusion(
-//!     &r_ode.data(), &mut joint,
-//!     &["ske"], &r_ode.error_models(),
-//!     DiffusionConfig::default(),
+//!     fit.data(), &mut joint, &["ske".into()], fit.observation_models(),
+//!     None, DiffusionConfig::default(),
 //! )?;
+//! # Ok(()) }
 //! ```
 
 mod optimizer;
@@ -36,7 +32,8 @@ mod optimizer;
 use anyhow::bail;
 use rayon::prelude::*;
 
-use pharmsol::prelude::data::AssayErrorModels;
+use crate::observation::AssayErrorModels;
+use crate::observation::ObservationModels;
 use pharmsol::{Data, SDE};
 
 use crate::estimation::nonparametric::Theta;
@@ -101,7 +98,7 @@ pub struct DiffusionResult {
 /// Trait for SDEs that support diffusion parameter optimization.
 ///
 /// This enables method-style calls: `sde.optimize_diffusion(...)`.
-pub trait DiffusionOptimize {
+pub trait DiffusionOptimize<M = AssayErrorModels> {
     /// Optimize SDE diffusion parameters for each support point independently.
     ///
     /// Modifies `theta` **in-place**: for each support point, the sigma parameter
@@ -120,19 +117,19 @@ pub trait DiffusionOptimize {
         data: &Data,
         theta: &mut Theta,
         sigma_params: &[String],
-        error_models: &AssayErrorModels,
+        error_models: &M,
         posterior: Option<&crate::estimation::nonparametric::Posterior>,
         config: DiffusionConfig,
     ) -> anyhow::Result<DiffusionResult>;
 }
 
-impl DiffusionOptimize for SDE {
+impl<M: Clone + Into<ObservationModels>> DiffusionOptimize<M> for SDE {
     fn optimize_diffusion(
         &self,
         data: &Data,
         theta: &mut Theta,
         sigma_params: &[String],
-        error_models: &AssayErrorModels,
+        error_models: &M,
         posterior: Option<&crate::estimation::nonparametric::Posterior>,
         config: DiffusionConfig,
     ) -> anyhow::Result<DiffusionResult> {
@@ -141,7 +138,7 @@ impl DiffusionOptimize for SDE {
             data,
             theta,
             sigma_params,
-            error_models,
+            &error_models.clone().into(),
             posterior,
             config,
         )
@@ -164,10 +161,11 @@ pub(crate) fn optimize_diffusion(
     data: &Data,
     theta: &mut Theta,
     sigma_params: &[String],
-    error_models: &AssayErrorModels,
+    error_models: &ObservationModels,
     posterior: Option<&crate::estimation::nonparametric::Posterior>,
     config: DiffusionConfig,
 ) -> anyhow::Result<DiffusionResult> {
+    error_models.validate(sde)?;
     let n_spp = theta.nspp();
     if n_spp == 0 {
         bail!("theta has no support points");

@@ -87,13 +87,9 @@ impl Theta {
 
     /// Modify the [Theta::matrix] to only include the rows specified by `indices`
     pub(crate) fn filter_indices(&mut self, indices: &[usize]) {
-        let matrix = self.matrix.to_owned();
-
-        let new = Mat::from_fn(indices.len(), matrix.ncols(), |r, c| {
-            *matrix.get(indices[r], c)
+        self.matrix = Mat::from_fn(indices.len(), self.matrix.ncols(), |r, c| {
+            *self.matrix.get(indices[r], c)
         });
-
-        self.matrix = new;
     }
 
     /// Forcibly add a support point to the matrix
@@ -545,6 +541,31 @@ mod tests {
         ParameterSpace::<BoundedParameter>::new()
             .add("ke", 0.1, 1.0)
             .add("v", 5.0, 50.0)
+    }
+
+    #[test]
+    fn row_selection_preserves_parameters_order_and_duplicates() -> Result<()> {
+        use rand::prelude::*;
+        let mut rng = StdRng::seed_from_u64(0x5eed);
+        let grid = Theta::latin_with_seed(&parameters(), 37, 42)?;
+        for count in 0..=2 * grid.nspp() {
+            let indices: Vec<_> = (0..count)
+                .map(|_| rng.random_range(0..grid.nspp()))
+                .collect();
+            let mut selected = grid.clone();
+            selected.filter_indices(&indices);
+            assert_eq!(selected.parameters(), grid.parameters());
+            assert_eq!(selected.matrix.shape(), (count, grid.matrix.ncols()));
+            for (i, &source) in indices.iter().enumerate() {
+                for j in 0..grid.matrix.ncols() {
+                    assert_eq!(
+                        selected.matrix[(i, j)].to_bits(),
+                        grid.matrix[(source, j)].to_bits()
+                    );
+                }
+            }
+        }
+        Ok(())
     }
 
     #[test]

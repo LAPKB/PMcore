@@ -2,10 +2,9 @@
 //!
 //! Internal module — not exposed publicly.
 
+use crate::observation::ObservationModels;
 use argmin::core::{CostFunction, Error, Executor};
 use argmin::solver::neldermead::NelderMead;
-use pharmsol::prelude::data::AssayErrorModels;
-use pharmsol::prelude::simulator::Equation;
 use pharmsol::{Data, SDE};
 
 use super::DiffusionConfig;
@@ -29,7 +28,7 @@ pub(crate) struct SigmaCost<'a> {
     primary: Vec<f64>,
     primary_indices: Vec<usize>,
     sigma_indices: Vec<usize>,
-    error_models: &'a AssayErrorModels,
+    error_models: &'a ObservationModels,
     /// Per-subject responsibilities for this support point.
     /// None → uniform weighting (all subjects equal).
     #[allow(dead_code)]
@@ -44,7 +43,7 @@ impl<'a> SigmaCost<'a> {
         primary: &[f64],
         primary_indices: &[usize],
         sigma_indices: &[usize],
-        error_models: &'a AssayErrorModels,
+        error_models: &'a ObservationModels,
         responsibilities: Option<&'a [f64]>,
     ) -> Self {
         let n_total = primary.len() + sigma_indices.len();
@@ -83,15 +82,8 @@ impl SigmaCost<'_> {
         let full_params = self.build_params(sigma);
         let mut total_ll = 0.0f64;
 
-        for subject in self.data.subjects().iter() {
-            let (_, likelihood) = sde
-                .simulate(subject, &full_params, Some(self.error_models))
-                .map_err(|e| Error::msg(e.to_string()))?;
-
-            match likelihood {
-                Some(ll) if ll > 0.0 => total_ll += ll.ln(),
-                _ => return Ok(1e10),
-            }
+        for subject in self.data.iter() {
+            total_ll += crate::likelihood::evaluate(sde, subject, &full_params, self.error_models)?;
         }
 
         if !total_ll.is_finite() {

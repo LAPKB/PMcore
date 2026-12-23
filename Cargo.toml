@@ -19,6 +19,8 @@ csv = "1.3.1"
 ndarray = { version = "0.17.2", features = ["rayon"] }
 serde = "1.0.188"
 serde_json = "1.0.66"
+statrs = { version = "0.19", default-features = false }
+thiserror = "2"
 sobol_burley = "0.5.0"
 argmin = "0.11.0"
 tracing = "0.1.41"
@@ -28,7 +30,12 @@ tracing-subscriber = { version = "0.3.19", features = [
     "time",
 ] }
 faer = "0.24.0"
-pharmsol = "0.31.0"
+# Pin regional support while the upstream API is under review.
+pharmsol = { git = "https://github.com/LAPKB/pharmsol.git", rev = "bbe615d15d439bbfe889b0aac825b92b61ffd083" }
+pharmsol-dsl = { optional = true, git = "https://github.com/LAPKB/pharmsol.git", rev = "bbe615d15d439bbfe889b0aac825b92b61ffd083" }
+# Stable encoding for input fingerprints. No external bincode is decoded.
+bincode = { version = "=1.3.3", optional = true }
+sha2 = { version = "0.10", optional = true }
 anyhow = "1.0.100"
 rayon = "1.10.0"
 rand = "0.10.1"
@@ -38,6 +45,8 @@ default = []
 json = []
 exa = []
 dsl = ["pharmsol/dsl"]
+cnpo = ["pharmsol/regions", "dep:pharmsol-dsl", "dep:sha2", "dep:bincode", "dep:cc", "dep:pkg-config", "dep:vcpkg"]
+macro-source = ["cnpo", "pharmsol/macro-source"]
 
 [profile.release]
 codegen-units = 1
@@ -45,6 +54,11 @@ opt-level = 3
 
 [profile.test]
 inherits = "release"
+
+[build-dependencies]
+cc = { version = "1.2", optional = true }
+pkg-config = { version = "0.3", optional = true }
+vcpkg = { version = "0.2.15", optional = true }
 
 [dev-dependencies]
 approx = "0.7.0"
@@ -66,3 +80,23 @@ required-features = ["dsl"]
 name = "bimodal_ke_backend_compare"
 path = "examples/bimodal_ke_backend_compare.rs"
 required-features = ["dsl"]
+
+[[example]]
+name = "cnpo"
+path = "examples/cnpo.rs"
+required-features = ["cnpo"]
+
+[[example]]
+name = "cnpo_drusano"
+path = "examples/cnpo_drusano.rs"
+required-features = ["cnpo"]
+
+[[test]]
+name = "regions"
+path = "tests/regions/main.rs"
+required-features = ["cnpo"]
+
+[[test]]
+name = "cnpo"
+path = "tests/cnpo/main.rs"
+required-features = ["cnpo"]

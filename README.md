@@ -26,12 +26,21 @@ This project aims to implement several algorithms for non-parametric population 
 - [x] Non Parametric Optimal Design (NPOD)
   - [Otalvaro et al (2023)](https://pubmed.ncbi.nlm.nih.gov/36478350/)
   - [Leary et al (2003)](https://www.page-meeting.org/default.asp?abstract=421)
+- [ ] [Certifiable Nonparametric Optimization (CNPO)](docs/cnpo.md) – experimental, opt in with `--features cnpo`
 - [ ] Non Parametric Simulated Annealing (NPSA)
   - [Chen et al (2023)](https://arxiv.org/abs/2301.12656)
 
 In the future we also aim to support parametric algorithms, such as the Iterative 2-Stage Bayesian (IT2B)
 
 You can also write your own algorithm in Rust and use it like the ones above. See [`examples/custom_algorithm.rs`](examples/custom_algorithm.rs).
+
+
+## Observation models
+
+pharmsol simulates the model. PMcore uses `ObservationModels` to score the
+predictions, including censored measurements. The same declaration works for
+a single subject, a parameter grid and a population fit. See the [complete
+example](src/observation/mod.rs) and [migration guide](docs/observations.md).
 
 ## Examples
 

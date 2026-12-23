@@ -1,7 +1,8 @@
 //! Error-model factor optimization used by non-parametric algorithms.
 
+use crate::observation::ObservationModels;
 use anyhow::Result;
-use pharmsol::prelude::{data::AssayErrorModels, simulator::Equation};
+use pharmsol::Equation;
 use pharmsol::OutputLabel;
 use serde::{Deserialize, Serialize};
 
@@ -102,15 +103,20 @@ impl ErrorModelOptimizer {
         state: &mut FitState<E>,
         mut solution: Solution,
     ) -> Result<Solution> {
-        let mut error_models = state.error_models().clone();
-        // Error models seen for the first time start from the initial step.
-        self.steps.resize(error_models.len(), self.config.step);
-        let targets: Vec<(usize, OutputLabel, f64)> = error_models
+        let models = state.observation_models();
+        let targets: Vec<_> = models
             .iter()
             .enumerate()
-            .filter(|(_, (_, em))| em.optimize())
-            .map(|(slot, (outeq, em))| Ok((slot, outeq.clone(), em.factor()?)))
-            .collect::<Result<_>>()?;
+            .filter_map(|(slot, (label, model))| {
+                let factor = model.assay_factor().filter(|v| v.is_estimated())?;
+                Some((slot, label.clone(), factor.value()))
+            })
+            .collect();
+        if targets.is_empty() {
+            return Ok(solution);
+        }
+        self.steps.resize(models.iter().len(), self.config.step);
+        let mut error_models = models.clone();
 
         for (slot, outeq, factor) in targets {
             let step = &mut self.steps[slot];
@@ -153,7 +159,7 @@ impl ErrorModelOptimizer {
 
 /// The error models with one factor set to a trial value, and the solution they give.
 struct Candidate {
-    error_models: AssayErrorModels,
+    error_models: ObservationModels,
     solution: Solution,
 }
 
@@ -163,14 +169,13 @@ struct Candidate {
 /// Returns `None` (after logging a warning) if the IPM fails for this factor.
 fn evaluate_factor<E: Equation>(
     state: &FitState<E>,
-    error_models: &AssayErrorModels,
+    error_models: &ObservationModels,
     theta: &Theta,
     outeq: &OutputLabel,
     factor: f64,
     direction: &str,
 ) -> Result<Option<Candidate>> {
-    let mut error_models = error_models.clone();
-    error_models.set_factor(outeq, factor)?;
+    let error_models = error_models.with_factor(outeq.as_str(), factor)?;
     let psi = calculate_psi(state.equation(), state.data(), theta, &error_models, false)?;
 
     match Solution::optimal(theta.clone(), psi) {

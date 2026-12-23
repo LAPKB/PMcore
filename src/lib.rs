@@ -36,6 +36,15 @@ pub mod algorithms;
 /// Estimation problems and the non-parametric and parametric fitting families.
 pub mod estimation;
 
+/// Conditional observation models shared by population estimators.
+pub mod observation;
+
+/// Conditional log likelihoods for subjects, parameter batches and grids.
+pub mod likelihood;
+
+#[cfg(feature = "cnpo")]
+pub mod regions;
+
 /// Model-domain types: parameters, parameter spaces, and metadata.
 pub mod model;
 
@@ -61,10 +70,18 @@ pub mod prelude {
     pub use super::HashMap;
     pub use super::Result;
     pub use crate::algorithms;
+    #[cfg(feature = "cnpo")]
+    pub use crate::algorithms::nonparametric::cnpo;
     pub use crate::algorithms::{Algorithm, StopReason};
+    pub use crate::observation::{
+        AssayErrorModel, AssayErrorModels, Coefficient, Factor, ObservationModel,
+        ObservationModels, ResidualErrorModel, ResidualErrorModels,
+    };
 
     pub use crate::estimation::NonParametric;
     pub use crate::estimation::Parametric;
+    #[cfg(feature = "cnpo")]
+    pub use crate::estimation::CNPO;
     pub use crate::estimation::{
         ErrorModels, EstimationProblem, FitProgress, NonParametricAlgorithm,
         NonparametricCycleProgress, ParametricAlgorithm, NCNPAG, NPAG, NPMAP, NPOD, SAEM,
@@ -106,6 +123,9 @@ pub mod prelude {
         pub use pharmsol::prelude::simulator::*;
     }
     pub mod data {
+        pub use crate::observation::{
+            AssayErrorModel, AssayErrorModels, ResidualErrorModel, ResidualErrorModels,
+        };
         pub use pharmsol::prelude::data::*;
     }
     pub mod models {
