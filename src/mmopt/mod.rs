@@ -6,7 +6,7 @@
 //! The distribution over the model parameters is supplied by the caller as support points
 //! ([`Theta`](crate::estimation::nonparametric::Theta)) and probability
 //! [`Weights`](crate::estimation::nonparametric::Weights). It typically comes from a population
-//! fit, optionally updated with the patient's earlier samples by NPMAP or NCNPAG.
+//! fit.
 //!
 //! # Flow
 //!
@@ -39,6 +39,30 @@
 //! # }
 //! ```
 //!
+//! # A patient with earlier samples
+//!
+//! If the patient has been sampled before, update the weights with what those samples say. The
+//! right weights are the patient's posterior probabilities, which combine the likelihood of the
+//! samples with the population weights:
+//!
+//! ```rust,no_run
+//! # use pmcore::prelude::*;
+//! # fn example(fit: NonParametricResult<ODE>, patient: Subject) -> Result<Weights> {
+//! let data = Data::new(vec![patient]);
+//! let (equation, error_models) = (fit.equation().clone(), fit.error_models().clone());
+//! let likelihoods =
+//!     EstimationProblem::nonparametric(equation, data, fit.theta().clone(), error_models)?
+//!         .fit_with(NPMAP::new())?;
+//! let posterior = Posterior::calculate(likelihoods.psi(), fit.weights())?;
+//! let weights = Weights::from_vec(posterior.matrix().row(0).iter().copied().collect());
+//! # Ok(weights)
+//! # }
+//! ```
+//!
+//! Don't use the weights of the NPMAP result itself. They ignore the population weights, and for a
+//! single patient they put everything on the one support point that fits best. Then there is
+//! nothing left to tell apart.
+//!
 //! # What is minimized
 //!
 //! Suppose the patient is classified as the support point that is most probable given the samples.
@@ -51,10 +75,18 @@
 //! ```
 //!
 //! where pᵢ is the weight of support point i, μᵢₖ its prediction for observation k, and σᵢₖ the
-//! assay error at that prediction. The bound assumes independent, normally distributed errors. It
-//! ranks designs well but can be far above the risk itself, and even above 1. Use
-//! [`MmoptProblem::bayes_risk`](crate::mmopt::MmoptProblem::bayes_risk) to estimate the risk of a
-//! design.
+//! assay error at that prediction. The bound can be far above the risk itself, and even above 1.
+//! Use [`MmoptProblem::bayes_risk`](crate::mmopt::MmoptProblem::bayes_risk) to estimate the risk of
+//! a design.
+//!
+//! # Assumptions
+//!
+//! - The assay errors are independent and normally distributed, and they are the only reason why a
+//!   sample differs from the prediction. Stochastic models (SDEs) are therefore not supported.
+//! - The error models hold at every candidate time. If the error only shrinks with the
+//!   concentration, very late samples look very precise, and MMopt will choose them. Use an error
+//!   model with a realistic constant part, or leave out times at which concentrations may be below
+//!   the limit of quantification.
 //!
 //! # Reference
 //!
@@ -65,7 +97,7 @@
 use std::cmp::Ordering;
 
 use anyhow::{bail, ensure, Context, Result};
-use pharmsol::{AssayErrorModels, Equation, Event, Predictions, Subject};
+use pharmsol::{AssayErrorModels, Equation, Event, ModelKind, Predictions, Subject};
 use rand::rngs::StdRng;
 use rand::{RngExt, SeedableRng};
 use rayon::prelude::*;
@@ -74,6 +106,9 @@ use crate::estimation::nonparametric::{Theta, Weights};
 
 /// The largest number of designs [`MmoptProblem::optimize`] will compare.
 const MAX_DESIGNS: u128 = 100_000_000;
+
+/// The largest number of samples in a design found by [`MmoptProblem::optimize`].
+const MAX_SAMPLES: usize = 1_000;
 
 /// The number of simulated patients that share a random number generator.
 const SIMULATIONS_PER_CHUNK: usize = 1_000;
@@ -85,9 +120,8 @@ const SIMULATIONS_PER_CHUNK: usize = 1_000;
 /// [`bayes_risk`](Self::bayes_risk) to judge a design of your own.
 ///
 /// In all of them, a [`Subject`] describes the dosing and the observations to make. The values of
-/// its observations are not used, so
-/// [`missing_observation`](pharmsol::data::builder::SubjectBuilder::missing_observation) is the natural way to
-/// add them. The subject must have a single occasion.
+/// its observations are not used, so `missing_observation` is the natural way to add them. The
+/// subject must have a single occasion.
 #[derive(Debug, Clone)]
 pub struct MmoptProblem<E: Equation> {
     equation: E,
@@ -100,14 +134,29 @@ pub struct MmoptProblem<E: Equation> {
 impl<E: Equation> MmoptProblem<E> {
     /// Create a problem from a model, a distribution over its parameters, and its error models.
     ///
+    /// Support points without weight are dropped, as they don't matter.
+    ///
     /// Fails unless there is one weight for each support point, the weights are probabilities that
-    /// sum to 1, and at least two of them are positive.
+    /// sum to 1, and at least two of them are positive. Also fails if `theta` doesn't have the
+    /// parameters of the model in the model's order, or if the model is stochastic.
     pub fn new(
         equation: E,
-        theta: Theta,
-        mut weights: Weights,
+        mut theta: Theta,
+        weights: Weights,
         error_models: AssayErrorModels,
     ) -> Result<Self> {
+        if let Some(metadata) = equation.metadata() {
+            ensure!(
+                metadata.kind() != ModelKind::Sde,
+                "MMopt doesn't support stochastic models, as it only accounts for assay error"
+            );
+            ensure!(
+                metadata.parameter_names() == theta.param_names(),
+                "The support points have the parameters {:?}, but the model has {:?}",
+                theta.param_names(),
+                metadata.parameter_names()
+            );
+        }
         ensure!(
             weights.len() == theta.nspp(),
             "There are {} weights for {} support points",
@@ -119,11 +168,14 @@ impl<E: Equation> MmoptProblem<E> {
             weights.iter().all(|weight| weight >= 0.0) && (sum - 1.0).abs() <= 1e-5,
             "The weights must be probabilities that sum to 1, but they sum to {sum}"
         );
+        let positive: Vec<usize> = (0..weights.len()).filter(|&i| weights[i] > 0.0).collect();
         ensure!(
-            weights.iter().filter(|&weight| weight > 0.0).count() >= 2,
-            "At least two support points must have a positive weight, as samples can't tell a \
-             single one from anything"
+            positive.len() >= 2,
+            "At least two support points must have a positive weight, or there is nothing to tell \
+             apart"
         );
+        theta.filter_indices(&positive);
+        let mut weights = Weights::from_vec(positive.iter().map(|&i| weights[i]).collect());
         weights.normalize();
         Ok(Self {
             equation,
@@ -147,14 +199,16 @@ impl<E: Equation> MmoptProblem<E> {
     ///
     /// The candidate times are those of the observations in `candidates`. A sample measures every
     /// output that `candidates` observes at its time. Every combination of times is compared, so
-    /// the result is the best there is among the candidates. If several are equally good, the
-    /// earliest times are returned.
+    /// the result is the best there is among the candidates.
     ///
-    /// Fails if there are more than 100 million combinations, or if the assay error of a candidate
-    /// observation isn't positive for some support point. The latter can happen with an error that
-    /// depends on the prediction, at times when that is zero.
+    /// Fails if there are more than 100 million combinations or 1000 samples, or if the assay error
+    /// of a candidate observation isn't positive for some support point. The latter can happen with
+    /// an error that depends on the prediction, at times when that is zero.
     pub fn optimize(&self, candidates: &Subject, samples: usize) -> Result<MmoptResult> {
-        ensure!(samples > 0, "The number of samples must be at least 1");
+        ensure!(
+            (1..=MAX_SAMPLES).contains(&samples),
+            "The number of samples must be at least 1 and at most {MAX_SAMPLES}"
+        );
         let observations = self.observations(candidates)?;
 
         // One set of factors for each time, over all the outputs observed then.
@@ -238,11 +292,15 @@ impl<E: Equation> MmoptProblem<E> {
         let observations = self.observations(design)?;
         let weights = self.weights.to_vec();
 
+        // Draw the seed of each chunk, so that different values of `seed` share no simulations.
+        let mut seeds = StdRng::seed_from_u64(seed);
         let chunks = simulations.div_ceil(SIMULATIONS_PER_CHUNK);
-        let totals: Vec<f64> = (0..chunks)
+        let seeds: Vec<u64> = (0..chunks).map(|_| seeds.random()).collect();
+        let totals: Vec<f64> = seeds
             .into_par_iter()
-            .map(|chunk| {
-                let mut rng = StdRng::seed_from_u64(seed.wrapping_add(chunk as u64));
+            .enumerate()
+            .map(|(chunk, seed)| {
+                let mut rng = StdRng::seed_from_u64(seed);
                 let done = chunk * SIMULATIONS_PER_CHUNK;
                 let simulations = SIMULATIONS_PER_CHUNK.min(simulations - done);
                 (0..simulations)
@@ -254,12 +312,12 @@ impl<E: Equation> MmoptProblem<E> {
         Ok(totals.iter().sum::<f64>() / simulations as f64)
     }
 
-    /// The support points of the distribution.
+    /// The support points of the distribution that have a positive weight.
     pub fn theta(&self) -> &Theta {
         &self.theta
     }
 
-    /// The probability weights of the distribution.
+    /// The weights of those support points.
     pub fn weights(&self) -> &Weights {
         &self.weights
     }
@@ -290,10 +348,17 @@ impl<E: Equation> MmoptProblem<E> {
                     )
                 };
                 ensure!(mean.is_finite(), context());
-                let sd = self
-                    .error_models
-                    .sigma_from_value(outeq, mean)
-                    .with_context(context)?;
+                // As in a fit, an observation's own error polynomial comes first.
+                let sd = match prediction.errorpoly() {
+                    Some(poly) => {
+                        let mut error_models = self.error_models.clone();
+                        error_models
+                            .set_errorpoly(outeq, poly)
+                            .and_then(|()| error_models.sigma_from_value(outeq, mean))
+                    }
+                    None => self.error_models.sigma_from_value(outeq, mean),
+                }
+                .with_context(context)?;
                 if i == 0 {
                     observations.push(PredictedObservation::new(time));
                 }
@@ -302,6 +367,7 @@ impl<E: Equation> MmoptProblem<E> {
             }
         }
         ensure!(!observations.is_empty(), "The subject has no observations");
+        // `optimize` groups neighbours with the same time.
         observations.sort_by(|a, b| a.time.total_cmp(&b.time));
         Ok(observations)
     }

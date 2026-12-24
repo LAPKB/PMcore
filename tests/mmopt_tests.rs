@@ -297,6 +297,76 @@ fn the_result_is_the_best_of_all_designs() -> Result<()> {
     Ok(())
 }
 
+/// The risk with unequal weights and an assay error that depends on the prediction.
+#[test]
+fn the_risk_is_the_overlap_of_the_two_distributions() -> Result<()> {
+    let error = AssayErrorModel::additive(ErrorPoly::new(0.1, 0.4, 0.0, 0.0), 0.0);
+    let problem = MmoptProblem::new(
+        one_compartment(),
+        theta(["ke", "v"], &[[1.5, 1.0], [0.25, 1.0]])?,
+        Weights::from_vec(vec![0.7, 0.3]),
+        AssayErrorModels::new().add("cp", error)?,
+    )?;
+
+    // The classifier is wrong with the probability of the less likely support point.
+    let density = |weight: f64, ke: f64, y: f64| {
+        let mean = (-ke * 1.0_f64).exp();
+        let sd = 0.1 + 0.4 * mean;
+        weight * (-0.5 * ((y - mean) / sd).powi(2)).exp() / (sd * std::f64::consts::TAU.sqrt())
+    };
+    let step = 1e-3;
+    let exact: f64 = (-5_000..5_000)
+        .map(|i| i as f64 * step)
+        .map(|y| density(0.7, 1.5, y).min(density(0.3, 0.25, y)) * step)
+        .sum();
+
+    let risk = problem.bayes_risk(&unit_bolus(&[1.0]), 200_000, 1)?;
+    assert_relative_eq!(risk, exact, epsilon = 0.002);
+    Ok(())
+}
+
+/// An observation can have an error polynomial of its own, which a fit uses too.
+#[test]
+fn an_observations_own_error_polynomial_is_used() -> Result<()> {
+    let imprecise = ErrorPoly::new(3.0, 0.0, 0.0, 0.0);
+    let candidates = Subject::builder("s")
+        .bolus(0.0, 1.0, "iv")
+        .observation_with_error(1.4, 0.0, "cp", imprecise, pharmsol::Censor::None)
+        .missing_observation(3.0, "cp")
+        .build();
+    // Without the polynomial, 1.4 h would be the better time.
+    let result = two_points()?.optimize(&candidates, 1)?;
+    assert_eq!(result.times(), [3.0]);
+    Ok(())
+}
+
+/// The way to use a patient's earlier samples that the module documentation describes.
+#[test]
+fn earlier_samples_update_the_weights() -> Result<()> {
+    let points = theta(["ke", "v"], &[[1.5, 1.0], [0.25, 1.0]])?;
+    let error_models = constant_error(&["cp"], 0.3)?;
+    let patient = Subject::builder("s")
+        .bolus(0.0, 1.0, "iv")
+        .observation(1.0, 0.6, "cp")
+        .build();
+    let likelihoods = EstimationProblem::nonparametric(
+        one_compartment(),
+        Data::new(vec![patient]),
+        points.clone(),
+        error_models.clone(),
+    )?
+    .fit_with(NPMAP::new())?;
+    let population = Weights::from_vec(vec![0.8, 0.2]);
+    let posterior = Posterior::calculate(likelihoods.psi(), &population)?;
+    let weights = Weights::from_vec(posterior.matrix().row(0).iter().copied().collect());
+
+    let likelihood = |ke: f64| (-0.5 * ((0.6 - (-ke).exp()) / 0.3).powi(2)).exp();
+    let (fast, slow) = (0.8 * likelihood(1.5), 0.2 * likelihood(0.25));
+    assert_relative_eq!(weights[0], fast / (fast + slow), epsilon = 1e-9);
+    MmoptProblem::new(one_compartment(), points, weights, error_models)?;
+    Ok(())
+}
+
 #[test]
 fn the_risk_is_reproducible_and_ranges_from_a_guess_to_zero() -> Result<()> {
     let problem = two_points()?;
@@ -336,6 +406,68 @@ fn invalid_distributions_are_rejected() -> Result<()> {
 }
 
 #[test]
+fn support_points_must_match_the_model() -> Result<()> {
+    for names in [["v", "ke"], ["ke", "volume"]] {
+        let error = MmoptProblem::new(
+            one_compartment(),
+            theta(names, &[[1.5, 1.0], [0.25, 1.0]])?,
+            Weights::uniform(2),
+            constant_error(&["cp"], 0.3)?,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("but the model has"), "{error}");
+    }
+    Ok(())
+}
+
+#[test]
+fn stochastic_models_are_rejected() -> Result<()> {
+    let equation = sde! {
+        name: "stochastic",
+        params: [ke, v],
+        states: [central],
+        outputs: [cp],
+        particles: 10,
+        routes: [bolus(iv) -> central],
+        drift: |x, _t, dx| {
+            dx[central] = -ke * x[central];
+        },
+        diffusion: |s| {
+            s[central] = 0.1;
+        },
+        out: |x, _t, y| {
+            y[cp] = x[central] / v;
+        },
+    };
+    let error = MmoptProblem::new(
+        equation,
+        theta(["ke", "v"], &[[1.5, 1.0], [0.25, 1.0]])?,
+        Weights::uniform(2),
+        constant_error(&["cp"], 0.3)?,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(error.contains("stochastic"), "{error}");
+    Ok(())
+}
+
+/// A support point without weight changes nothing, even if it can't be simulated.
+#[test]
+fn support_points_without_weight_are_dropped() -> Result<()> {
+    let problem = MmoptProblem::new(
+        one_compartment(),
+        theta(["ke", "v"], &[[1.5, 1.0], [1.0, 0.0], [0.25, 1.0]])?,
+        Weights::from_vec(vec![0.5, 0.0, 0.5]),
+        constant_error(&["cp"], 0.3)?,
+    )?;
+    assert_eq!(problem.theta().nspp(), 2);
+    let design = unit_bolus(&[1.4]);
+    assert_eq!(problem.bound(&design)?, two_points()?.bound(&design)?);
+    Ok(())
+}
+
+#[test]
 fn impossible_searches_are_rejected() -> Result<()> {
     let problem = two_points()?;
     let candidates = unit_bolus(&[1.0, 2.0]);
@@ -349,6 +481,7 @@ fn impossible_searches_are_rejected() -> Result<()> {
         .build();
     for (subject, samples, message) in [
         (&candidates, 0, "at least 1"),
+        (&candidates, 1_001, "at most 1000"),
         (&candidates, 3, "3 different sampling times from 2"),
         (&unit_bolus(&[]), 1, "no observations"),
         (&unit_bolus(&many), 500, "more than 100000000 ways"),
