@@ -5,93 +5,15 @@ use super::{intersect, pairs, Entry, I, J};
 
 const HALF: f64 = 0.5;
 
-#[cfg(test)]
-thread_local! {
-    pub(super) static MPFR_ONLY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
-// Keep site replay on directed MPFR. An AD patch already carries a
-// nonzero remainder, so a few additional outward ulps are economical.
-#[inline]
-fn accelerate(v: &[I]) -> bool {
-    #[cfg(test)]
-    if MPFR_ONLY.get() {
-        return false;
-    }
-    !v.is_empty()
-}
-
-#[inline]
-fn exp(x: I, fast: bool) -> I {
-    if fast {
-        x.fast_exp()
-    } else {
-        x.exp()
-    }
-}
-
-// For *any* finite y, q = x/exp(y) is positive and
-//     y + 1 - 1/q <= log(x) <= y + q - 1.
-// The native logarithm only proposes y. The directed exp enclosure and
-// the inequalities prove both bounds independently of libm accuracy.
-// Used for the Hölder envelope, whose endpoint ratio is away from 1.
-fn log_ratio(x: I, fast: bool) -> I {
-    if fast && x.is_valid() && x.lower() > 0. {
-        let y = I::point(x.midpoint().ln());
-        if y.is_valid() && y.magnitude() <= 700. {
-            let q = x / y.fast_exp();
-            if q.is_valid() && q.lower() >= 0.5 && q.upper() <= 2. {
-                let lo = y + (I::ONE - q.reciprocal());
-                let hi = y + (q - I::ONE);
-                let bound = I::new(lo.lower(), hi.upper());
-                if bound.is_valid() {
-                    return bound;
-                }
-            }
-        }
-    }
-    x.ln()
-}
-
-#[test]
-fn log_correction_contains_directed_mpfr() {
-    let check = |x: I| {
-        let exact = x.ln();
-        let faster = log_ratio(x, true);
-        assert_eq!(log_ratio(x, false), exact);
-        assert!(
-            faster.contains(exact.lower()) && faster.contains(exact.upper()),
-            "{x:?} -> {faster:?} vs {exact:?}"
-        );
-        assert!(
-            faster.upper() - faster.lower() <= 2e-14 * exact.magnitude().max(1.),
-            "{x:?} -> {faster:?}"
-        );
-    };
-    for k in -1074..=1023 {
-        let x = if k < -1022 {
-            f64::from_bits(1 << (k + 1074))
-        } else {
-            f64::from_bits(((k + 1023) as u64) << 52)
-        };
-        check(I::point(x));
-    }
-    for x in [0.8, 1., 1.25, 4., 1e-300, 1e300] {
-        check(I::point(x) / I::point(1.00001));
-    }
-    assert!(!log_ratio(I::new(-1., 1.), true).is_valid());
-    assert!(!accelerate(&[]));
-}
-
 /// R(a,b) = ∫(1-s) exp((1-s)a+s b) ds on [0,1] is increasing in
 /// both endpoints. Intersect the convex chord and Jensen bounds with
 /// a divided difference when it is resolved.
-fn exp_tail(a: I, b: I, fast: bool) -> Option<(I, I)> {
+fn exp_tail(a: I, b: I) -> Option<(I, I)> {
     let point = |u: f64, w: f64| -> Option<(I, I)> {
         let (u, w) = (I::point(u), I::point(w));
-        let (eu, ew) = (exp(u, fast), exp(w, fast));
+        let (eu, ew) = (u.exp(), w.exp());
         let delta = w - u;
-        let lo = I::point(HALF) * exp((I::point(2.) * u + w) / I::point(3.), fast);
+        let lo = I::point(HALF) * ((I::point(2.) * u + w) / I::point(3.)).exp();
         let hi = eu / I::point(3.) + ew / I::point(6.);
         if !lo.is_valid() || !hi.is_valid() {
             return None;
@@ -121,8 +43,7 @@ fn exp_tail(a: I, b: I, fast: bool) -> Option<(I, I)> {
 }
 
 pub(super) fn exponential(x: &Entry, v: &[I]) -> Option<Entry> {
-    let fast = accelerate(v);
-    let y = exp(x.jet.value, fast);
+    let y = x.jet.value.exp();
     if !y.is_valid() {
         return None;
     }
@@ -134,7 +55,7 @@ pub(super) fn exponential(x: &Entry, v: &[I]) -> Option<Entry> {
     let (r, first) = if x.jet.value == x.range {
         (I::point(HALF) * y, y)
     } else {
-        exp_tail(x.jet.value, x.range, fast)?
+        exp_tail(x.jet.value, x.range)?
     };
     for (k, (i, j)) in pairs(v.len()).enumerate() {
         let q = if i == j {
@@ -147,7 +68,7 @@ pub(super) fn exponential(x: &Entry, v: &[I]) -> Option<Entry> {
     let projected = if x.jet.value == x.range {
         y
     } else {
-        exp(x.range, fast)
+        x.range.exp()
     };
     Entry::new(result, v, Some(projected))?.restrict(|j| first * x.d[j])
 }
@@ -156,14 +77,14 @@ pub(super) fn exponential(x: &Entry, v: &[I]) -> Option<Entry> {
 // exponential so w<=u. Integration by parts is well conditioned away
 // from coincidence. Near coincidence a common small Taylor series
 // includes a uniform remainder <= 2*(1/2)^17/17! < 4.3e-20.
-fn moments(u: f64, w: f64, fast: bool) -> Option<[I; 6]> {
+fn moments(u: f64, w: f64) -> Option<[I; 6]> {
     if !u.is_finite() || !w.is_finite() {
         return None;
     }
     let flip = u < w;
     let (a, b) = (I::point(u.max(w)), I::point(u.min(w)));
     let h = a - b;
-    let ea = exp(a, fast);
+    let ea = a.exp();
     if !ea.is_valid() || !h.is_valid() {
         return None;
     }
@@ -181,7 +102,7 @@ fn moments(u: f64, w: f64, fast: bool) -> Option<[I; 6]> {
         };
         [integral(0), integral(1), integral(2)]
     } else {
-        let eb = exp(b, fast);
+        let eb = b.exp();
         let m0 = (ea - eb) / h;
         let m1 = (m0 - eb) / h;
         let m2 = (I::point(2.) * m1 - eb) / h;
@@ -204,9 +125,9 @@ fn moments(u: f64, w: f64, fast: bool) -> Option<[I; 6]> {
 
 /// Both arguments enter the exponential with nonnegative weights.
 /// This gives monotonicity and convexity of every mixed partial.
-fn box_moments(a: I, b: I, fast: bool) -> Option<[I; 6]> {
-    let lo = moments(a.lower(), b.lower(), fast)?;
-    let hi = moments(a.upper(), b.upper(), fast)?;
+fn box_moments(a: I, b: I) -> Option<[I; 6]> {
+    let lo = moments(a.lower(), b.lower())?;
+    let hi = moments(a.upper(), b.upper())?;
     let all = std::array::from_fn(|k| I::new(lo[k].lower(), hi[k].upper()));
     all.iter().all(|x| x.is_valid()).then_some(all)
 }
@@ -216,7 +137,7 @@ fn box_moments(a: I, b: I, fast: bool) -> Option<[I; 6]> {
 // this majorant over s with weight 1 or 1-s. Use the ordinary chord
 // near equality. This avoids assigning a far endpoint's high curvature
 // to the entire interval.
-fn average(a: I, b: I, lower: f64, weighted: bool, fast: bool) -> I {
+fn average(a: I, b: I, lower: f64, weighted: bool) -> I {
     let a = I::point(a.upper());
     let b = I::point(b.upper());
     let plain = if weighted {
@@ -229,7 +150,7 @@ fn average(a: I, b: I, lower: f64, weighted: bool, fast: bool) -> I {
         && b.lower() > 0.
         && (a.lower() > b.lower() * 1.25 || b.lower() > a.lower() * 1.25)
     {
-        let z = log_ratio(b / a, fast);
+        let z = (b / a).ln();
         let log_chord = if weighted {
             (b - a * (I::ONE + z)) / z.square()
         } else {
@@ -244,8 +165,7 @@ fn average(a: I, b: I, lower: f64, weighted: bool, fast: bool) -> I {
 
 pub(super) fn divided_exp(x: &Entry, y: &Entry, v: &[I]) -> Option<Entry> {
     let (a, b) = (x.jet.value, y.jet.value);
-    let fast = accelerate(v);
-    let at = box_moments(a, b, fast)?;
+    let at = box_moments(a, b)?;
     if x.d.is_empty() && y.d.is_empty() {
         return Some(Entry::scalar(at[0]));
     }
@@ -253,7 +173,7 @@ pub(super) fn divided_exp(x: &Entry, y: &Entry, v: &[I]) -> Option<Entry> {
     let projected = if coincide {
         at
     } else {
-        box_moments(a.hull(x.range), b.hull(y.range), fast)?
+        box_moments(a.hull(x.range), b.hull(y.range))?
     };
     let mut z = J::zero(v.len());
     z.axpy(at[1], &x.jet);
@@ -265,11 +185,11 @@ pub(super) fn divided_exp(x: &Entry, y: &Entry, v: &[I]) -> Option<Entry> {
     let mid = if coincide {
         at
     } else {
-        moments(mean(a, x.range).lower(), mean(b, y.range).lower(), fast)?
+        moments(mean(a, x.range).lower(), mean(b, y.range).lower())?
     };
     let remainder = |k: usize| {
         let lower = I::point(HALF) * mid[k];
-        average(at[k], projected[k], lower.lower(), true, fast)
+        average(at[k], projected[k], lower.lower(), true)
     };
     let (r11, r12, r22) = (remainder(3), remainder(4), remainder(5));
     let coord = |p: &Entry, i: usize| p.d.get(i).copied().unwrap_or(I::ZERO);
@@ -281,8 +201,8 @@ pub(super) fn divided_exp(x: &Entry, y: &Entry, v: &[I]) -> Option<Entry> {
     }
     // The contracted slope of this lift is the averaged gradient of D
     // dotted into the incoming slopes, by integration by parts.
-    let dx = average(at[1], projected[1], projected[1].lower(), false, fast);
-    let dy = average(at[2], projected[2], projected[2].lower(), false, fast);
+    let dx = average(at[1], projected[1], projected[1].lower(), false);
+    let dy = average(at[2], projected[2], projected[2].lower(), false);
     Entry::new(z, v, Some(projected[0]))?.restrict(|j| dx * coord(x, j) + dy * coord(y, j))
 }
 

@@ -42,7 +42,6 @@ pub mod observation;
 /// Conditional log likelihoods for subjects, parameter batches and grids.
 pub mod likelihood;
 
-#[cfg(feature = "cnpo")]
 pub mod regions;
 
 /// Model-domain types: parameters, parameter spaces, and metadata.
@@ -67,7 +66,6 @@ pub mod prelude {
     pub use super::HashMap;
     pub use super::Result;
     pub use crate::algorithms;
-    #[cfg(feature = "cnpo")]
     pub use crate::algorithms::nonparametric::cnpo;
     pub use crate::algorithms::{Algorithm, StopReason};
     pub use crate::observation::{
@@ -77,7 +75,6 @@ pub mod prelude {
 
     pub use crate::estimation::NonParametric;
     pub use crate::estimation::Parametric;
-    #[cfg(feature = "cnpo")]
     pub use crate::estimation::CNPO;
     pub use crate::estimation::{
         EstimationProblem, NonParametricAlgorithm, ParametricAlgorithm, NCNPAG, NPAG, NPMAP, NPOD,

@@ -68,14 +68,14 @@ fn trial(scores: &[OdeScore], q: &[I], v: &[I]) -> Option<Vec<f64>> {
 }
 
 // log(x) >= y + 1 - exp(y)/x for any y. Only the lower endpoint of the
-// directed expression is used. A subnormal reciprocal may need MPFR.
+// directed expression is used. Subnormal reciprocals can require scalar bounds.
 fn lower_log(x: f64) -> Option<f64> {
     if !x.is_finite() || x <= 0. {
         return None;
     }
     let y = I::point(x.ln());
     let a = I::point(x);
-    let h = y + I::ONE - y.fast_exp() / a;
+    let h = y + I::ONE - y.exp() / a;
     let r = if h.is_valid() { h } else { a.ln() };
     r.is_valid().then_some(r.lower())
 }
@@ -124,7 +124,7 @@ pub(in super::super) fn tangent_cap(
         let a = z.value - I::point(q.lower());
         let range = change(z, v, &mut d)? + a;
         let h = I::point(upper(range)?.min(upper(s.bound - I::point(q.lower()))?));
-        let p = h.fast_exp();
+        let p = h.exp();
         upper(p)?;
         direct.push(p);
         terms.push((z, a, range, h, p));

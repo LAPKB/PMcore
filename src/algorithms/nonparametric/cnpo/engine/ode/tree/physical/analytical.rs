@@ -151,7 +151,7 @@ impl Planes {
                 return None;
             }
             let hi = I::point(h.upper());
-            let top = hi.fast_exp();
+            let top = hi.exp();
             if !top.is_valid() {
                 return None;
             }

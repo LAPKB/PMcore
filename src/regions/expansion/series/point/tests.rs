@@ -11,31 +11,6 @@ fn settings() -> Settings {
 }
 
 #[test]
-fn log_bounds_contain_directed_mpfr_near_one_and_at_the_exponent_limits() {
-    assert!(!broad_log(I::new(-1., 1.)).is_valid());
-    assert_eq!(broad_log(I::ONE), I::ZERO);
-    for t in [f64::from_bits(1), f64::MIN_POSITIVE, 0.5, 1., 2., f64::MAX]
-        .into_iter()
-        .chain((-700..=700).step_by(5).map(|k| (k as f64).exp()))
-    {
-        for x in [
-            I::point(t),
-            I::new(
-                t.next_down().max(f64::from_bits(1)),
-                t.next_up().min(f64::MAX),
-            ),
-        ] {
-            let y = x.ln();
-            let bound = broad_log(x);
-            assert!(
-                y.is_valid() && bound.lower() <= y.lower() && bound.upper() >= y.upper(),
-                "{x:?} {bound:?} {y:?}"
-            );
-        }
-    }
-}
-
-#[test]
 fn divided_differences_keep_the_same_incoming_errors_across_operations() {
     type S = Signed<4>;
     let a = S {

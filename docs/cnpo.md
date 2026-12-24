@@ -1,15 +1,15 @@
 # Certifiable Nonparametric Optimization
 
-CNPO maximizes total log likelihood over distributions on a bounded parameter space. Enable the `cnpo` feature to use it through the ordinary PMcore fitting API. Install the [arithmetic dependencies](regions.md#build) first.
+CNPO maximizes total log likelihood over distributions on a bounded parameter space. Use the ordinary PMcore fitting API.
 
 ```sh
-cargo run --release --features cnpo --example cnpo
-cargo test --features cnpo,dsl --test cnpo
+cargo run --release --example cnpo
+cargo test --features dsl --test cnpo
 ```
 
 ## Fit a population
 
-Declare the model once with [`ode!`](../examples/cnpo.rs), `analytical!` or the pharmsol DSL. The `cnpo` feature enables [regional bounds](regions.md) for supported declarations. Enable `dsl` to compile text at runtime. Supply fixed assay factors and a bounded starting grid with the equation’s parameter names in declaration order. The grid bounds define the search domain.
+Declare the model once with [`ode!`](../examples/cnpo.rs), `analytical!` or the pharmsol DSL. PMcore retains the equations needed for [regional bounds](regions.md) on supported models. Enable `dsl` to compile text at runtime. Supply fixed assay factors and a bounded starting grid with the equation’s parameter names in declaration order. The grid bounds define the search domain.
 
 ```rust
 use pmcore::prelude::*;
@@ -73,7 +73,7 @@ For fast ODE proposals, `trust_region(true)` also tests partial joint moves. The
 For models such as [Drusano](../examples/cnpo_drusano.rs), use the native option with fixed error factors. Configure the solver and tolerances on the equation. This mode cannot branch or supply a validated likelihood interval. A separate certificate needs an equation with supported source, which opaque callbacks lack.
 
 ```sh
-cargo run --release --features cnpo --example cnpo_drusano
+cargo run --release --example cnpo_drusano
 ```
 
 ## Read a bound
@@ -91,5 +91,7 @@ println!("Tolerance proved {}", proof.is_certified());
 `NoImprovement` means the search stopped at a plateau. A plateau or an evaluation limit does not establish a global optimum. `certify()` targets 0.001 total natural log-likelihood units. A finite `global_upper` is an upper bound and may be unattainable. `gap_upper = None` means no finite global gap was established. Use `certify_with(cnpo::OdeOptions { tolerance: 0.01, ..Default::default() })` to run a fresh check with another tolerance.
 
 For private replay, `fit.cnpo().unwrap().snapshot()?` on a regional fit records its original population and witness. Keep any later `proof.witness()` separately. Replay needs the same model, observations, domain and assay. Snapshots and witnesses can contain subject-level quantities.
+
+Exact replay also requires the same arithmetic. After a software change, recover the original sites and weights with `saved.population(&domain)?` and make a fresh check with `cnpo::certify_ode(&model, &theta, &weights, options)?`. Keep the original snapshot to reproduce the earlier result.
 
 Exact replay also checks the bits of the original upper bound. Keep the original software versions to reproduce it. After a verifier update, use `saved.with_new_verification(&model, domain, options)?` for a fresh bound on the same population. Keep both records if you need to compare them.

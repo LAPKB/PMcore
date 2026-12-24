@@ -217,9 +217,9 @@ out(cp) = a
 }
 
 #[test]
-fn long_repeated_chains_overlap_directed_mpfr_replay() {
+fn long_repeated_chains_overlap_scalar_bounds_replay() {
     // At h=2 the comparison uses the table exponential. At h=512
-    // its inversion exponent is below -700 and must use MPFR.
+    // its inversion exponent is below -700 and requires the scalar exponential.
     for h in [2., 512.] {
         let mut patient = Subject::builder("A");
         for k in 0..256 {

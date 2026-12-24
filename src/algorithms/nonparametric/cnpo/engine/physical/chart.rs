@@ -2,7 +2,6 @@
 //! amplitude and rate restrictions. All restrictions are inferred from
 //! the compiled model. No design, number of patients or site is hardcoded.
 use super::*;
-use elementary::{exp, ln};
 
 // log A, log B, additional relative late response T = C/B-1,
 // then up to three ordered scalar rates and an explicit backup share.
@@ -312,8 +311,8 @@ impl Chart {
         // A,B are actual mixtures with the *same* S, alpha and beta.
         let physical =
             |a: I, b: I, c: I| positive(self.scale * mix(self.beta, c, mix(self.alpha, a, b)));
-        keep!(*loga, ln(physical(u.e.val, v.e.val, y.e.val)?));
-        keep!(*logb, ln(physical(u.l.val, v.l.val, y.l.val)?));
+        keep!(*loga, physical(u.e.val, v.e.val, y.e.val)?.ln());
+        keep!(*logb, physical(u.l.val, v.l.val, y.l.val)?.ln());
         let f = y.h.val;
         let mut share = initial_share;
         keep!(
@@ -321,7 +320,7 @@ impl Chart {
             I::ONE / (I::ONE + ((I::ONE - self.alpha) / self.alpha) * (v.l.val / u.l.val))
         );
         let omega = valid(odds(self.beta))?;
-        let mut ratio = positive(exp(*logb - *loga))?;
+        let mut ratio = positive((*logb - *loga).exp())?;
         let mut h = positive(mix(share, u.h.val, v.h.val))?;
         let [a0, a1, a2] = [&u, &v, &y].map(|r| r.residual[self.third].val);
         for _ in 0..2 {
@@ -332,10 +331,10 @@ impl Chart {
             let lo = (I::ONE + p(f.lower()) * p(j.upper())) / (p(h.upper()) + p(j.upper()));
             let hi = (I::ONE + p(f.upper()) * p(j.lower())) / (p(h.lower()) + p(j.lower()));
             keep!(ratio, I::new(valid(lo)?.lower(), valid(hi)?.upper()));
-            let diff = ln(ratio);
+            let diff = ratio.ln();
             keep!(*logb, *loga + diff);
             keep!(*loga, *logb - diff);
-            keep!(ratio, exp(*logb - *loga));
+            keep!(ratio, (*logb - *loga).exp());
             // H = 1/r + J(F/r-1), r=B/A. Use both constraints.
             keep!(h, I::ONE / ratio + j * (f / ratio - I::ONE));
             keep!(h, I::new(0., valid(I::ONE / ratio)?.upper()));
@@ -416,8 +415,8 @@ impl Chart {
                 keep!(share, I::new(0., bound.upper().min(1.)));
             }
         }
-        let a = positive(exp(*loga))?;
-        let b = positive(exp(*logb))?;
+        let a = positive(loga.exp())?;
+        let b = positive(logb.exp())?;
         keep!(h, positive(mix(share, u.h.val, v.h.val))?);
         let d = positive(mix(share, I::ONE / u.l.val, I::ONE / v.l.val))?;
         let mut det = I::ONE - h * f;

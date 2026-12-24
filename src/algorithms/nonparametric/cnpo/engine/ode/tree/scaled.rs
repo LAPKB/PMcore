@@ -86,7 +86,7 @@ fn log_cap(logs: impl Iterator<Item = f64>, q: &[I]) -> Option<f64> {
     let mut total = I::ZERO;
     let mut n = 0;
     for (l, &v) in logs.zip(q) {
-        total = total + (I::point(l) - v).fast_exp();
+        total = total + (I::point(l) - v).exp();
         n += 1;
     }
     let h = total.ln();

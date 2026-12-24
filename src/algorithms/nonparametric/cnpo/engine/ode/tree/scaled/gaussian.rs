@@ -14,11 +14,11 @@ pub(super) fn log_upper(x: f64) -> Option<f64> {
         return Some(0.);
     }
     let y = I::point(x.ln());
-    let bound = y + (I::point(x) / y.fast_exp() - I::ONE);
+    let bound = y + (I::point(x) / y.exp() - I::ONE);
     bound.is_valid().then_some(bound.upper())
 }
 pub(super) fn exp(x: f64) -> Option<f64> {
-    let y = I::point(x).fast_exp();
+    let y = I::point(x).exp();
     y.is_valid().then_some(y.upper())
 }
 // Lower-bound the loss using the nearest prediction over a nonnegative

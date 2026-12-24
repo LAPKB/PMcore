@@ -198,7 +198,7 @@ impl Domain {
             }
             let center = p(range.midpoint());
             let (prediction, prediction0) = if log {
-                (valid(ln(range))?, valid(ln(center))?)
+                (valid(range.ln())?, valid(center.ln())?)
             } else {
                 (range, center)
             };

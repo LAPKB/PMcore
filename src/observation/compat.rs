@@ -83,7 +83,6 @@ impl ObservationModels {
         })
     }
 
-    #[cfg(feature = "cnpo")]
     pub(crate) fn require_assays(&self) -> anyhow::Result<&AssayErrorModels> {
         let assays = self.assays();
         anyhow::ensure!(

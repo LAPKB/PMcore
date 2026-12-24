@@ -39,44 +39,33 @@ out(y) = right / scale
     crate::regions::RegionalModel::new(src, &Data::new(subjects), &e, Default::default()).unwrap()
 }
 
-fn one_worker<T: Send>(f: impl FnOnce() -> T + Send) -> T {
-    rayon::ThreadPoolBuilder::new()
-        .num_threads(1)
-        .build()
-        .unwrap()
-        .install(f)
-}
-
 #[test]
-fn directed_fast_patch_agrees_with_mpfr_on_scores_and_gradients() {
-    one_worker(|| {
-        let m = cohort(4, 17);
-        let intersects = |x: I, y: I| x.lower() <= y.upper() && y.lower() <= x.upper();
-        for (u, v) in [(0.8, 0.1), (0.25, 0.25), (0.05, 2.), (1.01, 1.)] {
-            let x = [u, v, 0.5, 1.];
-            for width in [0.001, 0.1, 0.35] {
-                let bounds = x.map(|p| (p * (1. - width), p * (1. + width)));
-                edge::MPFR_ONLY.set(true);
-                let reference = m.ode_patch(&bounds, &x).unwrap().scores(&bounds).unwrap();
-                let sites = m.ode_values(&x).unwrap();
-                edge::MPFR_ONLY.set(false);
-                let fast = m.ode_patch(&bounds, &x).unwrap().scores(&bounds).unwrap();
-                assert_eq!(sites, m.ode_values(&x).unwrap());
-                for ((a, b), y) in reference.iter().zip(&fast).zip(&sites.0) {
-                    assert!(intersects(a.log.value, b.log.value));
-                    assert!(intersects(*y, b.log.value));
-                    for (&p, &q) in a.log.gradient.iter().zip(&b.log.gradient) {
-                        assert!(intersects(p, q), "{p:?} vs {q:?}");
-                    }
-                    let change = (a.bound.upper() - b.bound.upper())
-                        .abs()
-                        .max((a.bound.lower() - b.bound.lower()).abs())
-                        / a.bound.magnitude().max(1.);
-                    assert!(change < 1e-8, "{:?} vs {:?}", a.bound, b.bound);
+fn regional_scores_cover_the_center_and_its_gradient() {
+    let model = cohort(4, 17);
+    let intersects = |x: I, y: I| x.lower() <= y.upper() && y.lower() <= x.upper();
+    for (u, v) in [(0.8, 0.1), (0.25, 0.25), (0.05, 2.), (1.01, 1.)] {
+        let x = [u, v, 0.5, 1.];
+        let sites = model.ode_values(&x).unwrap();
+        let point = x.map(|p| (p, p));
+        let reference = model.ode_patch(&point, &x).unwrap().scores(&point).unwrap();
+        for width in [0.001, 0.1, 0.35] {
+            let bounds = x.map(|p| (p * (1. - width), p * (1. + width)));
+            let region = model
+                .ode_patch(&bounds, &x)
+                .unwrap()
+                .scores(&bounds)
+                .unwrap();
+            assert_eq!(region.len(), reference.len());
+            for ((a, b), y) in reference.iter().zip(&region).zip(&sites.0) {
+                assert!(intersects(a.log.value, b.log.value));
+                assert!(intersects(*y, b.log.value));
+                assert_eq!(a.log.gradient.len(), b.log.gradient.len());
+                for (&p, &q) in a.log.gradient.iter().zip(&b.log.gradient) {
+                    assert!(intersects(p, q), "{p:?} vs {q:?}");
                 }
             }
         }
-    });
+    }
 }
 
 #[test]

@@ -60,7 +60,7 @@ fn joint_curvature(t: I, ratio: I, size: I, observations: usize) -> Option<(I, I
         z = (z - (z * (2. * h + b * z) - w) / (2. * (h + b * z) + w)).clamp(0., t.upper());
     }
     let z = valid(p(z))?;
-    let e = delta * exp(-z);
+    let e = delta * (-z).exp();
     let at = e + (extra + alpha * z / p(3.)) * z.square() / d;
     let slope = (p(2.) * extra + alpha * z) * z / d - e;
     let lower = valid(at + slope * (I::new(0., t.upper()) - z))?
@@ -101,8 +101,8 @@ impl Patient {
             center = center + ((r.observed - u.prediction0) * r.precision).square();
         }
         valid(dist)?;
-        let fx = valid(exp(self.log_factor - p(0.5) * dist))?;
-        let f0 = valid(exp(self.log_factor - p(0.5) * center))?;
+        let fx = valid((self.log_factor - p(0.5) * dist).exp())?;
+        let f0 = valid((self.log_factor - p(0.5) * center).exp())?;
         term.raw = term.raw + fx;
         term.value = term.value + f0;
         let mut diag = [I::ZERO; 2];
@@ -195,8 +195,8 @@ impl Patient {
                 I::ZERO
             };
             let rho = valid(
-                (v - I::ONE) * exp(self.log_factor - p(0.5) * v)
-                    + p(sig) * root * exp(self.log_factor - p(0.5) * d),
+                (v - I::ONE) * (self.log_factor - p(0.5) * v).exp()
+                    + p(sig) * root * (self.log_factor - p(0.5) * d).exp(),
             )?;
             valid(p(rho.upper().max(0.)) * width2)?.upper()
         };
@@ -211,7 +211,7 @@ impl Patient {
             {
                 (valid(f0 * a)?, valid(f0 * b)?)
             } else {
-                let e = exp(t);
+                let e = t.exp();
                 let phi = valid(p(2.) * (e - I::ONE - t) / t.square())?;
                 (
                     valid(f0 * phi)?,

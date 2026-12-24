@@ -60,37 +60,6 @@ jobs:
       - name: Build (default features)
         run: cargo build --verbose
 
-      - name: Install CNPO arithmetic libraries (Linux)
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y pkg-config libgmp-dev libmpfr-dev
-
-      - name: Install CNPO arithmetic libraries (macOS)
-        if: runner.os == 'macOS'
-        run: |
-          brew install pkgconf gmp mpfr
-          echo "PKG_CONFIG_PATH=$(brew --prefix gmp)/lib/pkgconfig:$(brew --prefix mpfr)/lib/pkgconfig" >> "$GITHUB_ENV"
-
-      - name: Install CNPO arithmetic libraries (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $root = $env:VCPKG_INSTALLATION_ROOT
-          if (!$root) { throw 'The Windows runner needs vcpkg' }
-          & "$root\vcpkg.exe" install mpfr:x64-windows-static-md
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          "VCPKG_ROOT=$root" >> $env:GITHUB_ENV
-          "VCPKGRS_TRIPLET=x64-windows-static-md" >> $env:GITHUB_ENV
-
-      - name: Check MPFR exponent limits in an isolated process
-        if: runner.os != 'Windows'
-        shell: bash
-        run: |
-          cc -std=c11 $(pkg-config --cflags mpfr gmp) src/regions/round.c tests/regions_mpfr.c \
-            $(pkg-config --libs mpfr gmp) -lm -o "$RUNNER_TEMP/regions_mpfr"
-          "$RUNNER_TEMP/regions_mpfr"
-
       - name: Build (all features)
         run: cargo build --verbose --all-features
 

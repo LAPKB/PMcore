@@ -2,7 +2,6 @@
 //! still needs a signed transition: summing absolute coefficient errors
 //! separately loses contraction even for x' = -x.
 use super::super::super::Settings;
-use super::super::fractional::logarithm::enclose as broad_log;
 use super::{Arithmetic, Inputs, Op, Program, Unary, I, J};
 #[cfg(test)]
 mod tests;
@@ -15,9 +14,7 @@ fn scalar(x: &J) -> I {
     }
 }
 
-struct Plain {
-    broad: bool,
-}
+struct Plain;
 impl Arithmetic for Plain {
     type Core = I;
     type Term = I;
@@ -55,11 +52,7 @@ impl Arithmetic for Plain {
         Some(x / *y)
     }
     fn unary(&self, op: Unary, x: &I) -> Option<I> {
-        Some(match (self.broad, op) {
-            (true, Unary::Exp) => x.fast_exp(),
-            (true, Unary::Log) => broad_log(*x),
-            _ => op.value(*x),
-        })
+        Some(op.value(*x))
     }
 }
 
@@ -169,7 +162,7 @@ impl<const N: usize> Arithmetic for Signed<N> {
             // The mean value theorem requires the *whole* segment.
             let domain = x.base.hull(x.full);
             let slope = match op {
-                Unary::Exp => domain.fast_exp(),
+                Unary::Exp => domain.exp(),
                 Unary::Sqrt => op.first(domain, domain.sqrt()),
                 _ => op.first(domain, y.base),
             };
@@ -184,14 +177,7 @@ impl<const N: usize> Arithmetic for Signed<N> {
 
 impl Inputs<'_> {
     fn plain(&self, prog: &Program, x: &[J], degree: usize) -> Option<Vec<Vec<I>>> {
-        self.run_with(
-            prog,
-            x.iter().map(Plain::jet),
-            &Plain {
-                broad: self.h.value != I::ZERO,
-            },
-            degree,
-        )
+        self.run_with(prog, x.iter().map(Plain::jet), &Plain, degree)
     }
     // For a state-free code listing return the Taylor coefficients of
     // h * F(t + h z). run_with integrates each coefficient once, so
@@ -206,7 +192,7 @@ impl Inputs<'_> {
             return None;
         }
         let init = std::iter::repeat_n(I::ZERO, code.results.len());
-        let mut rows = self.run_with(code, init, &Plain { broad: true }, order.checked_add(1)?)?;
+        let mut rows = self.run_with(code, init, &Plain, order.checked_add(1)?)?;
         for r in &mut rows {
             if r.len() != order + 2 {
                 return None;
@@ -335,12 +321,7 @@ impl Folded {
             h: &J::constant(I::ONE),
             nonnegative: &[],
         }
-        .run_with(
-            &prog.slice(&roots),
-            std::iter::empty(),
-            &Plain { broad: false },
-            0,
-        )?;
+        .run_with(&prog.slice(&roots), std::iter::empty(), &Plain, 0)?;
         let mut params = params.to_vec();
         let mut ops = prog.ops.clone();
         for (k, y) in roots.into_iter().zip(values) {

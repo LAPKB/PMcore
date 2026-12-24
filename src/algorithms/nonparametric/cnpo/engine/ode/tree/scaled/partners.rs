@@ -93,7 +93,7 @@ fn shared(scores: &[OdeScore], q: &[I], v: &[I], common: &Common, p: usize, s: I
         let q = I::point(reference.lower());
         let range = r.bound - q;
         let h = I::point(range.upper());
-        let top = h.fast_exp();
+        let top = h.exp();
         if !range.is_valid() || !top.is_valid() {
             return None;
         }
@@ -163,7 +163,7 @@ pub(super) fn cap(
             pivot: r.axis,
         })
         .collect::<Vec<_>>();
-    let target = I::point(goal).fast_exp().lower();
+    let target = I::point(goal).exp().lower();
     let mut raw = price::bounded(&scores, q, &displacement, target, None, &slabs)?;
     if raw > target {
         let p = scale.pivot;

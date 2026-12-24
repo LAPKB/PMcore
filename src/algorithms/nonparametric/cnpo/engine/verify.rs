@@ -94,16 +94,10 @@ pub(super) fn primal(columns: &[Column<'_>]) -> Option<(f64, f64)> {
 // shift instead. Shifting each endpoint separately keeps even a wide input
 // enclosure away from log(0).
 pub(super) fn log_sum_exp(terms: &[I]) -> Option<I> {
-    log_sum_exp_with(terms, I::exp)
-}
-
-// Keep MPFR for fixed-law scores. Price searches can use the directed
-// fast exponential with exactly the same shifts and pairwise summation.
-pub(super) fn log_sum_exp_with(terms: &[I], exp: impl Fn(I) -> I) -> Option<I> {
     shifted_sum(
         terms,
         &mut Vec::with_capacity(terms.len()),
-        |_, x| exp(x),
+        |_, x| x.exp(),
         None,
     )
 }

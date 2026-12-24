@@ -204,7 +204,6 @@ impl AssayErrorModels {
 
     // A regional calculation resolves the scale once per reading, before
     // there is a trajectory. No dummy predictions or label copies are needed.
-    #[cfg(feature = "cnpo")]
     pub(crate) fn observed_scale(
         &self,
         row: &pharmsol::Observation,

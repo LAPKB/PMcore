@@ -35,7 +35,7 @@ impl Inherited {
         for (i, (&l, &r)) in logs.iter().zip(q).enumerate() {
             let upper = l - r;
             if upper.is_valid() && upper.upper() <= cutoff {
-                cost.push(I::point(upper.upper().max(-700.)).fast_exp());
+                cost.push(I::point(upper.upper().max(-700.)).exp());
             } else {
                 live.push(i);
             }
@@ -68,7 +68,7 @@ impl Inherited {
         Ok(logs)
     }
     pub(super) fn active_goal(&self, goal: f64) -> f64 {
-        let t = I::point(goal).fast_exp() - I::point(self.charge);
+        let t = I::point(goal).exp() - I::point(self.charge);
         if t.is_valid() && t.lower() > 0. {
             t.ln().lower()
         } else {
@@ -76,7 +76,7 @@ impl Inherited {
         }
     }
     pub(super) fn restore(&self, cap: f64) -> Option<f64> {
-        let v = I::point(cap).fast_exp() + I::point(self.charge);
+        let v = I::point(cap).exp() + I::point(self.charge);
         let x = v.ln();
         (v.is_valid() && x.is_valid()).then_some(x.upper())
     }
@@ -233,7 +233,7 @@ impl Local {
         };
         let scores = p.scores(cell).ok()?;
         let v = p.displacement(cell).ok()?;
-        let target = I::point(goal).fast_exp().lower();
+        let target = I::point(goal).exp().lower();
         let slabs = chart
             .map(|c| {
                 c.slabs(

@@ -1,6 +1,5 @@
 //! Physical response chart for eligible scalar ODE outputs.
 mod chart;
-mod elementary;
 mod price;
 mod projected;
 mod stationary;

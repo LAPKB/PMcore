@@ -229,7 +229,7 @@ impl Chart {
             // score polynomial uses z - anchor without any other shift.
             (patch.scores(cell).ok()?, patch.displacement(cell).ok()?)
         };
-        let target = I::point(goal).fast_exp().lower();
+        let target = I::point(goal).exp().lower();
         let slabs = self.slabs(&center, &v);
         let raw = price::bounded(&scores, q, &v, target, None, &slabs);
         let mut previous = score_cap(raw, &scores, q);

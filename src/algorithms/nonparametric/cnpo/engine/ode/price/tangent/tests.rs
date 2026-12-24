@@ -11,7 +11,7 @@ fn conditional_chord_respects_roundoff_and_tiny_contributions() {
         -745., -743., -712., -700., -128., -1., 0., 1., 350., 699., 708.,
     ] {
         let hi = I::point(h);
-        let top = hi.fast_exp();
+        let top = hi.exp();
         assert!(top.is_valid());
         for shift in [0., 1e-14, 1e-10, 0.125, 1., 10., 50.] {
             let t = I::point(h - shift);
@@ -199,7 +199,7 @@ out(cp) = amount
 
 // The most adverse permitted orientation of the residual is aligned with
 // the contact, until the separate lower on the log tangent takes effect.
-// Test that entire range against directed MPFR exponentials.
+// Test that entire range against scalar exponentials.
 #[test]
 fn radial_prices_cover_contacts_chords_clipping_and_underflow() {
     let p = I::point;

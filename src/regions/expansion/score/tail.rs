@@ -1,6 +1,6 @@
 //! Directed log-CDF and inverse Mills enclosures on frequently repeated
 //! child boxes. Only segments of width <=1/128 around dyadic centers
-//! are used. Scalar likelihood replay always uses MPFR directly.
+//! are used. Scalar likelihood replay uses the scalar formula.
 use super::{mills, I};
 use std::sync::OnceLock;
 
@@ -107,7 +107,7 @@ pub(super) fn range(x: I, norm: I) -> (I, I) {
 mod tests {
     use super::*;
     #[test]
-    fn matches_directed_mpfr_near_ties_and_tails() {
+    fn matches_scalar_bounds_near_ties_and_tails() {
         let n = I::point(0.5) * (I::point(2.) * I::pi()).ln();
         for j in -128..=128 {
             for dx in [-0.5, -0.49, -0.25, 0., 0.25, 0.499, 0.5] {

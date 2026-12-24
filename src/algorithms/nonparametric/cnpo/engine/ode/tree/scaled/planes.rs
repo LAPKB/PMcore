@@ -319,7 +319,7 @@ impl Planes {
                 return None;
             }
             let h = I::point(bounds.upper());
-            let top = h.fast_exp();
+            let top = h.exp();
             direct = direct + top;
             let beta = price::slope(I::point(bounds.lower()), h, top);
             if beta == I::ZERO {

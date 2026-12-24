@@ -1,5 +1,5 @@
 //! Bound each subject's log likelihood over a range of elimination rates and volumes.
-//! cargo run --features cnpo --example regions
+//! cargo run --example regions
 
 use pmcore::prelude::*;
 use pmcore::regions::{Integration, RegionalModel};
@@ -37,6 +37,19 @@ fn main() -> Result<()> {
             "Subject {} has log likelihood in [{lower}, {upper}]",
             subject.id()
         );
+    }
+    // Bound the gain over a complete fit on the same parameter domain.
+    let domain = ParameterSpace::bounded()
+        .add("ke", 0.20, 0.30)
+        .add("v", 9., 11.);
+    let grid = Theta::sobol_with_seed(&domain, 32, 42)?;
+    let problem = EstimationProblem::nonparametric(equation, data, grid, assays)?;
+    let fit = problem.fit_with(NPAG::new().progress(false))?;
+    let bound = fit.certify()?;
+    if let Some(gap) = bound.gap_upper {
+        println!("NPAG is within {gap} log-likelihood units of the global maximum");
+    } else {
+        println!("No finite global upper bound was established");
     }
     Ok(())
 }

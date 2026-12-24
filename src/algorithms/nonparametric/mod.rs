@@ -9,7 +9,7 @@
 //! - [NPOD](npod): Non-Parametric Optimal Design
 //! - [NPMAP](npmap): Maximum a posteriori reweighting
 //! - [NCNPAG](ncnpag): Non-collapsing NPAG
-//! - CNPO: Certifiable Nonparametric Optimization (enable the `cnpo` feature)
+//! - CNPO: Certifiable Nonparametric Optimization
 //!
 //! # Algorithm Selection
 //!
@@ -74,7 +74,6 @@ mod solution;
 pub(crate) mod testing;
 
 // Algorithm implementations
-#[cfg(feature = "cnpo")]
 pub mod cnpo;
 pub mod ncnpag;
 pub mod npag;
@@ -85,7 +84,6 @@ pub mod npod;
 pub mod controller;
 
 // Re-export the algorithms
-#[cfg(feature = "cnpo")]
 pub use cnpo::CNPO;
 pub use ncnpag::NCNPAG;
 pub use npag::NPAG;
@@ -155,10 +153,8 @@ pub enum NonParametricAlgorithm {
     /// Non-collapsing NPAG (Bayesian filtering of the prior points, then NPAG refinement of each).
     Ncnpag(NCNPAG),
     /// Certifiable Nonparametric Optimization.
-    #[cfg(feature = "cnpo")]
     Cnpo(CNPO),
     /// CNPO with a starting weight for each row of the prior. See [CNPO::with_weights].
-    #[cfg(feature = "cnpo")]
     CnpoWarm(CNPO, crate::estimation::nonparametric::Weights),
 }
 
@@ -192,7 +188,6 @@ impl From<NCNPAG> for NonParametricAlgorithm {
     }
 }
 
-#[cfg(feature = "cnpo")]
 impl From<CNPO> for NonParametricAlgorithm {
     fn from(algorithm: CNPO) -> Self {
         Self::Cnpo(algorithm)
@@ -208,9 +203,7 @@ impl Start for NonParametricAlgorithm {
             Self::Npod(algorithm) => algorithm.start(problem),
             Self::Npmap(algorithm) => algorithm.start(problem),
             Self::Ncnpag(algorithm) => algorithm.start(problem),
-            #[cfg(feature = "cnpo")]
             Self::Cnpo(algorithm) => algorithm.start(problem),
-            #[cfg(feature = "cnpo")]
             Self::CnpoWarm(algorithm, weights) => algorithm.start_with(problem, Some(weights)),
         }
     }

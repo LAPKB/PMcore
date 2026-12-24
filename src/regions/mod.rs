@@ -142,7 +142,7 @@ fn check_arithmetic() -> Result<()> {
     let supported = supported && !test_environment::REJECT.with(std::cell::Cell::get);
     if !supported {
         return Err(Invalid(
-            "requires normal IEEE rounding, subnormals and thread-safe MPFR".into(),
+            "requires IEEE round-to-nearest and gradual underflow".into(),
         ));
     }
     Ok(())
@@ -417,7 +417,7 @@ impl RegionalModel {
         params: &[A],
         rows: &mut Vec<residual::Row>,
     ) -> Result<(LogPlane, usize)> {
-        // The FPU mode and the MPFR exponent range are thread-local.
+        // The floating-point environment is thread-local.
         check_arithmetic()?;
         let (id, occasions) = &self.subjects[k];
         let mut work = 0;
@@ -570,7 +570,7 @@ mod test_environment {
     use super::*;
     use std::cell::Cell;
 
-    // Model a worker whose MPFR/FPU state fails the C guard. Changing the
+    // Model a worker with unsupported rounding. Changing the
     // process floating-point environment in a Rust test would be unsafe.
     std::thread_local!(pub(super) static REJECT: Cell<bool> = const { Cell::new(false) });
 

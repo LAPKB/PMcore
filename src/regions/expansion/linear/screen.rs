@@ -70,11 +70,11 @@ impl Diagonal {
         if rate.upper() <= 0. {
             argument = I::new(argument.lower(), argument.upper().min(0.));
         }
-        let low = I::point(argument.lower()).fast_exp();
+        let low = I::point(argument.lower()).exp();
         let high = if argument.lower() == argument.upper() {
             low
         } else {
-            I::point(argument.upper()).fast_exp()
+            I::point(argument.upper()).exp()
         };
         let value = I::new(low.lower(), high.upper());
         value.is_valid().then_some(Self {
@@ -162,7 +162,7 @@ fn transported(a: &Diagonal, b: &Diagonal, left: I, right: I) -> Option<I> {
             }
         }
         let z = lo.midpoint(hi);
-        let ez = I::point(z).fast_exp();
+        let ez = I::point(z).exp();
         if let Some(d) = divided(v, z, a.high, ez) {
             tangent(z, ez, d);
         }

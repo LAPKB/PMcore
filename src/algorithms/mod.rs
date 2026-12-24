@@ -115,13 +115,10 @@ pub enum StopReason {
     // Serde formats can identify a variant by its index. Always append
     // feature-specific reasons after the four original stop reasons.
     /// No more new trial locations could be evaluated within the site budget.
-    #[cfg(feature = "cnpo")]
     EvaluationLimit,
     /// The enabled proposal mechanisms found no further accepted moves.
-    #[cfg(feature = "cnpo")]
     NoImprovement,
     /// An earlier feasible law was recovered after a failed final check.
-    #[cfg(feature = "cnpo")]
     VerificationLimit,
 }
 
@@ -146,11 +143,8 @@ impl std::fmt::Display for StopReason {
         let reason = match self {
             StopReason::Converged => "converged",
             StopReason::MaxCycles => "maximum cycles reached",
-            #[cfg(feature = "cnpo")]
             StopReason::EvaluationLimit => "site evaluation limit reached",
-            #[cfg(feature = "cnpo")]
             StopReason::NoImprovement => "no further accepted move",
-            #[cfg(feature = "cnpo")]
             StopReason::VerificationLimit => "verification limit reached",
             StopReason::StopFile => "stop file detected",
             StopReason::Aborted => "aborted",

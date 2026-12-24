@@ -100,7 +100,7 @@ pub(super) fn intersect(
             }
             dist = dist + z.square();
         }
-        let fx = valid(exp(person.log_factor - p(0.5) * dist))?;
+        let fx = valid((person.log_factor - p(0.5) * dist).exp())?;
         for (r, u, z, der) in residuals() {
             let corr = if person.log_scale {
                 -r.precision
@@ -234,7 +234,7 @@ pub(super) fn intersect(
         if !clip(&mut u, coords[i])? {
             return Some(Contact::Excluded);
         }
-        let range = if i < 2 { ln(u) } else { u };
+        let range = if i < 2 { u.ln() } else { u };
         if (i < 3 || width(range) < 0.6 * width(x[i])) && !clip(&mut x[i], range)? {
             return Some(Contact::Excluded);
         }

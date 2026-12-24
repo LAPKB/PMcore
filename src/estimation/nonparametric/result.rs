@@ -4,7 +4,6 @@ use std::path::Path;
 use pharmsol::Equation;
 use serde::Serialize;
 
-#[cfg(feature = "cnpo")]
 use crate::algorithms::nonparametric::cnpo::{OdeFit, OdeFitWork, Report};
 use crate::algorithms::{Status, StopReason};
 use crate::estimation::nonparametric::{
@@ -16,12 +15,9 @@ use pharmsol::Data;
 
 /// Fitted population and diagnostics for a nonparametric estimate.
 ///
-/// Enable the `cnpo` feature for optional likelihood certification on
-/// supported models with fixed assay errors, including NPAG and NPOD fits.
-#[cfg_attr(
-    feature = "cnpo",
-    doc = "Use [Self::pool] to combine completed CNPO fits and [Self::certify] to bound the remaining gain."
-)]
+/// Use [Self::certify] to bound the remaining gain for a supported model
+/// with fixed assay errors, including fits from NPAG or NPOD.
+/// [Self::pool] combines completed CNPO fits.
 #[derive(Debug)]
 pub struct NonParametricResult<E: Equation> {
     equation: E,
@@ -35,7 +31,6 @@ pub struct NonParametricResult<E: Equation> {
     cycles: usize,
     status: Status,
     cyclelog: CycleLog,
-    #[cfg(feature = "cnpo")]
     cnpo: Option<Report>,
 }
 
@@ -66,13 +61,11 @@ impl<E: Equation> NonParametricResult<E> {
             cycles,
             status,
             cyclelog,
-            #[cfg(feature = "cnpo")]
             cnpo: None,
         })
     }
 
     /// Search work for either CNPO evaluator. Other algorithms return `None`.
-    #[cfg(feature = "cnpo")]
     pub fn cnpo_work(&self) -> Option<&OdeFitWork> {
         Some(match self.cnpo.as_ref()? {
             Report::Regional(fit) => fit.work(),
@@ -82,7 +75,6 @@ impl<E: Equation> NonParametricResult<E> {
 
     /// Directed score and evidence for the returned population. A native
     /// numerical fit has [Self::cnpo_work] but no directed evidence.
-    #[cfg(feature = "cnpo")]
     pub fn cnpo(&self) -> Option<&OdeFit> {
         match self.cnpo.as_ref()? {
             Report::Regional(fit) => Some(fit),
@@ -90,7 +82,6 @@ impl<E: Equation> NonParametricResult<E> {
         }
     }
 
-    #[cfg(feature = "cnpo")]
     pub(crate) fn with_cnpo(mut self, report: Report) -> Self {
         self.cnpo = Some(report);
         self

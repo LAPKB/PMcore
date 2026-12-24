@@ -101,7 +101,7 @@ fn exp_term(x: f64) -> I {
     if x <= -746. {
         I::new(0., f64::from_bits(1))
     } else {
-        I::point(x).fast_exp()
+        I::point(x).exp()
     }
 }
 pub(in super::super) fn moment(nodes: &[I]) -> Option<I> {

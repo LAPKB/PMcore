@@ -60,7 +60,7 @@ fn basis(u: I) -> Option<(I, I, I)> {
         let p = I::ONE + u * q;
         return Some((I::ONE + u * p, p, q));
     }
-    let e = u.fast_exp();
+    let e = u.exp();
     let p = (e - I::ONE) / u;
     let q = (p - I::ONE) / u;
     (e.is_valid() && p.is_valid() && q.is_valid()).then_some((e, p, q))

@@ -87,7 +87,7 @@ impl Inst {
             }
             Square(i) => v[i].square(),
             Ln(i) => v[i].ln(),
-            Exp(i) => v[i].fast_exp(),
+            Exp(i) => v[i].exp(),
             Sqrt(i) => v[i].sqrt(),
             Moment(ids, n) => {
                 let mut a = [I::ZERO; DIM + 1];

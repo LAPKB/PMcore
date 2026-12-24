@@ -276,7 +276,7 @@ impl Matrix {
         let mut running = Self::zero(n);
         let mut p = Self::zero(n);
         let mut q = Self::zero(n);
-        let mut w = (-mu).fast_exp();
+        let mut w = (-mu).exp();
         for k in 0..=18 {
             if k > 0 {
                 power = self.product(&power)?;

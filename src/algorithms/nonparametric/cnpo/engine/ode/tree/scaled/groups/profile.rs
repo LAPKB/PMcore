@@ -249,7 +249,7 @@ pub(super) fn upper(
             b[i] = b[i] + t.slope;
             h[i] = h[i] + t.half;
         }
-        let w = a.fast_exp();
+        let w = a.exp();
         // L-L0=D·delta. The integral exponential remainder is bounded
         // by the chord of exp between L0 and L, integrated against 1-t.
         // The raw patient charge bounds exp(L) across the rectangle,

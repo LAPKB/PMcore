@@ -180,7 +180,7 @@ fn log_price(logs: impl Iterator<Item = I>, q: &[I]) -> Option<I> {
     if v.len() != q.len() {
         return None;
     }
-    verify::log_sum_exp_with(&v, I::fast_exp)
+    verify::log_sum_exp(&v)
 }
 
 fn normal_log_upper(raw: f64) -> Option<f64> {
@@ -219,7 +219,7 @@ fn cap(
                 return Some(upper.unwrap_or(f64::INFINITY).min(p));
             }
         } else if let Ok((scores, w)) = patch.centered_scores(cell) {
-            let target = I::point(goal).fast_exp().lower();
+            let target = I::point(goal).exp().lower();
             let raw = price::cap_to(&scores, q, &w, target).and_then(normal_log_upper);
             return upper.into_iter().chain(raw).reduce(f64::min);
         }
@@ -234,7 +234,7 @@ fn restricted(
     constraint: Option<price::Product>,
 ) -> Option<f64> {
     let (scores, v) = patch.price_scores(cell).ok()?;
-    let target = I::point(goal).fast_exp().lower();
+    let target = I::point(goal).exp().lower();
     let raw = price::bounded(&scores, q, &v, target, constraint, &[]);
     score_cap(raw, &scores, q)
 }

@@ -289,7 +289,6 @@ fn json_exports_all_outputs_and_preserves_legacy_assay_files() -> Result<()> {
     Ok(())
 }
 
-#[cfg(feature = "cnpo")]
 #[test]
 fn a_mixed_model_cannot_be_certified_as_an_assay_subset() -> Result<()> {
     let mixed = ObservationModels::new()
@@ -319,7 +318,6 @@ fn a_mixed_model_cannot_be_certified_as_an_assay_subset() -> Result<()> {
     Ok(())
 }
 
-#[cfg(feature = "cnpo")]
 #[test]
 fn fixed_assays_reach_both_cnpo_backends_and_preserve_verification() -> Result<()> {
     let eq = ode! {

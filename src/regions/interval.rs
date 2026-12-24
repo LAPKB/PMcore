@@ -1,31 +1,27 @@
 //! Closed finite binary64 intervals. An invalid expression stays invalid.
 //! Binary operations use one representable number of outward padding.
-//! MPFR supplies directed bounds for the transcendental functions.
+//! Elementary functions use outward bounds from the Rust port of CORE-MATH.
 use std::ops::{Add, Div, Mul, Neg, Sub};
-mod quick;
+mod rounded;
 
-unsafe extern "C" {
-    fn pmcore_region_round(op: i32, x: f64, upper: i32) -> f64;
-    fn pmcore_region_ieee() -> i32;
-}
-
-/// Check the arithmetic environment of the calling thread.
-pub fn rounding_supported() -> bool {
-    // SAFETY: the C function has no arguments or user-owned state.
-    unsafe { pmcore_region_ieee() == 1 }
-}
-
-fn round(op: i32, x: f64, upper: bool) -> f64 {
-    // SAFETY: value-only FFI with no pointers. The C wrapper initializes and
-    // releases its own MPFR value on every path.
-    unsafe { pmcore_region_round(op, x, upper as i32) }
+/// Check gradual underflow and round-to-nearest on this worker.
+pub(crate) fn rounding_supported() -> bool {
+    use std::hint::black_box as bb;
+    let half = bb(f64::EPSILON / 2.);
+    let one = bb(1.0f64);
+    let tiny = bb(f64::from_bits(1));
+    bb(one + half) == one
+        && bb(-one - half) == -one
+        && bb(one - half * 0.5) == one
+        && bb(one + 3. * half) == one.next_up().next_up()
+        && bb(bb(f64::MIN_POSITIVE) * 0.5) > 0.
+        && bb(tiny + tiny) == f64::from_bits(2)
 }
 
 /// A closed interval. Arithmetic outside the finite domain returns an invalid
 /// interval. Check `is_valid()` before using a result in a certificate.
 /// Arithmetic requires [rounding_supported] on each worker throughout
-/// the calculation. Do not change the floating-point environment or
-/// the MPFR exponent range while evaluating an interval.
+/// the calculation. Keep the floating-point environment unchanged.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Interval {
     lo: f64,
@@ -150,7 +146,7 @@ impl Interval {
         if self == Self::ZERO {
             return Self::ONE;
         }
-        self.increasing(0)
+        self.increasing(rounded::exp)
     }
     pub fn ln(self) -> Self {
         if self.lo <= 0.0 {
@@ -159,28 +155,30 @@ impl Interval {
         if self == Self::ONE {
             return Self::ZERO;
         }
-        self.increasing(1)
+        self.increasing(rounded::ln)
     }
     pub fn sqrt(self) -> Self {
         if self.lo < 0.0 {
             return Self::INVALID;
         }
-        self.increasing(2)
+        self.increasing(rounded::sqrt)
     }
     pub fn pi() -> Self {
-        Self::new(round(3, 0., false), round(3, 0., true))
+        let pi = std::f64::consts::PI;
+        Self::new(pi, pi.next_up())
     }
-    fn increasing(self, op: i32) -> Self {
-        if !self.is_valid() {
+    fn increasing(self, f: fn(f64) -> (f64, f64)) -> Self {
+        if !self.is_valid() || !rounding_supported() {
             return Self::INVALID;
         }
-        Self::new(round(op, self.lo, false), round(op, self.hi, true))
+        let (lo, hi) = f(self.lo);
+        Self::new(lo, if self.lo == self.hi { hi } else { f(self.hi).1 })
     }
     // Both functions are 1-Lipschitz. Bound the exact image of a
     // midpoint and expand by the whole input radius, without assuming
     // monotonicity on a long interval or reducing large arguments by hand.
-    fn circular(self, op: i32) -> Self {
-        if !self.is_valid() {
+    fn circular(self, f: fn(f64) -> f64) -> Self {
+        if !self.is_valid() || !rounding_supported() {
             return Self::INVALID;
         }
         let m = self.midpoint();
@@ -188,7 +186,12 @@ impl Interval {
         if delta >= 2. {
             return Self::new(-1., 1.);
         }
-        let at = Self::new(round(op, m, false), round(op, m, true));
+        let y = f(m);
+        let at = if m == 0. {
+            Self::point(y)
+        } else {
+            Self::new(y.next_down(), y.next_up())
+        };
         let v = at + Self::symmetric(delta);
         if !v.is_valid() {
             return Self::INVALID;
@@ -196,10 +199,10 @@ impl Interval {
         Self::new(v.lo.max(-1.), v.hi.min(1.))
     }
     pub(crate) fn sin(self) -> Self {
-        self.circular(5)
+        self.circular(core_math_rust::f64::sin)
     }
     pub(crate) fn cos(self) -> Self {
-        self.circular(6)
+        self.circular(core_math_rust::f64::cos)
     }
     #[inline]
     pub fn square(self) -> Self {
@@ -227,27 +230,7 @@ impl Interval {
     /// Log of the standard normal cumulative distribution function.
     /// Both endpoints are enclosed even for strongly censored readings.
     pub fn log_phi(self) -> Self {
-        fn scalar(x: f64) -> Interval {
-            if x >= -1024.0 {
-                return Interval::point(x).increasing(4);
-            }
-            // Mills bounds phi(t)*t/(t^2+1) <= Phi(-t) <= phi(t)/t.
-            // Avoid underflow even if erfc exceeds MPFR's exponent range.
-            let t = Interval::point(-x);
-            let log_pdf =
-                -(t.square() + (Interval::point(2.) * Interval::pi()).ln()) * Interval::point(0.5);
-            let hi = log_pdf - t.ln();
-            let lo = hi - (Interval::ONE + t.square().reciprocal()).ln();
-            Interval::new(lo.lo, hi.hi)
-        }
-        if !self.is_valid() {
-            return Self::INVALID;
-        }
-        let l = scalar(self.lo);
-        if self.lo == self.hi {
-            return l;
-        }
-        Self::new(l.lo, scalar(self.hi).hi)
+        self.increasing(rounded::log_phi)
     }
 }
 impl Add for Interval {
@@ -549,6 +532,18 @@ mod tests {
     }
 
     #[test]
+    fn scalar_bounds_cover_extreme_exponents_and_exact_values() {
+        let smallest = f64::from_bits(1);
+        assert!(I::point(smallest).ln().contains(-744.4400719213812));
+        for x in [smallest, f64::MIN_POSITIVE, 0.5, 1., 2., 1e300] {
+            assert!(I::point(x).ln().exp().contains(x));
+            assert!(I::point(x).sqrt().square().contains(x));
+        }
+        assert_eq!(I::point(4.).sqrt(), I::point(2.));
+        assert!(!I::point(710.).exp().is_valid());
+    }
+
+    #[test]
     fn stable_tail_and_central_region() {
         assert!(I::ZERO.log_phi().contains(-std::f64::consts::LN_2));
         for x in [-1e6, -1040., -40., -2., 1., 40.] {
@@ -556,5 +551,9 @@ mod tests {
             assert!(v.is_valid() && v.upper() <= 0.);
         }
         assert!(I::point(-40.).log_phi().contains(-804.6084420137538));
+        let near = I::new((-8.0_f64).next_down(), -8.).log_phi();
+        assert!(near.contains(-35.01343715991457) && near.contains(-35.013437159914545));
+        assert!(I::point(38.).log_phi().contains(-2.88542835e-316));
+        assert!(!I::point(-f64::MAX).log_phi().is_valid());
     }
 }

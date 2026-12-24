@@ -29,7 +29,6 @@ pub struct NPSolution {
 
 impl NPSolution {
     // The regional evaluator has already replayed the law. Keep its exact score.
-    #[cfg(feature = "cnpo")]
     pub(super) fn from_checkpoint(fit: super::cnpo::CurrentFit<'_>) -> Self {
         Self {
             theta: fit.theta.clone(),

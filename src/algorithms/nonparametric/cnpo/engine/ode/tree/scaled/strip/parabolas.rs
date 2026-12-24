@@ -383,7 +383,7 @@ impl Strip {
                 return None;
             }
             let ceiling = I::point(gaussian::log_upper(c)?.min(extent.upper()));
-            let top = ceiling.fast_exp();
+            let top = ceiling.exp();
             if !top.is_valid() {
                 return None;
             }

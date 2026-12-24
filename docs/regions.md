@@ -1,9 +1,11 @@
 # Regional likelihoods
 
-Use `pmcore::regions` to bound each subject’s log likelihood over a range of parameter values. The [runnable example](../examples/regions.rs) uses a single IV dose and two subjects.
+To check a fit, call `let bound = fit.certify()?;` on the result of NPAG, NPOD or CNPO. When available, `bound.gap_upper` gives the most the total log likelihood could still improve over the fitted population. The check leaves the fit unchanged.
+
+Use `pmcore::regions` directly to inspect individual log likelihoods over a parameter range. The [example](../examples/regions.rs) shows both operations for two subjects after a single IV dose.
 
 ```sh
-cargo run --features cnpo --example regions
+cargo run --example regions
 ```
 
 ## One model, one operation
@@ -37,12 +39,6 @@ Each interval covers the subject’s entire record, including censored observati
 
 The bounds apply to the real equations with the supplied binary64 inputs. A native solver can round differently. Use one recorded time for coincident events. A sample at the time of a bolus precedes delivery.
 
-## Build
+## Arithmetic
 
-This feature needs a C11 compiler, GMP and thread-safe MPFR 4.1 or later with thread-local storage. Default builds and `dsl` alone have no such requirement.
-
-- On Debian or Ubuntu, install `build-essential pkg-config libmpfr-dev libgmp-dev`.
-- On macOS, install the Command Line Tools and run `brew install pkgconf mpfr gmp`.
-- On Windows x64 with MSVC, set `VCPKG_ROOT` to your vcpkg installation and run `vcpkg install mpfr:x64-windows-static-md` with the default Rust C runtime. Set `VCPKGRS_TRIPLET=x64-windows-static-md` if needed.
-
-Outside MSVC, set `PKG_CONFIG_PATH` if MPFR or GMP is outside the `pkg-config` search path. Keep IEEE round-to-nearest and gradual underflow enabled on each worker. Avoid fast-math.
+The default build includes the evaluator. It uses binary64 interval arithmetic and the Rust port of CORE-MATH. Keep IEEE round-to-nearest and gradual underflow enabled on each worker. Avoid fast-math.

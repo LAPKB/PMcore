@@ -6,7 +6,6 @@ mod gradient;
 mod linear;
 mod readout;
 use chart::Domain;
-use elementary::{exp, ln};
 use projected::{Affine, Upper};
 use taylor::Band;
 

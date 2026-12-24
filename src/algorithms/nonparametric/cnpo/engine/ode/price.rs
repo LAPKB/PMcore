@@ -58,7 +58,7 @@ pub(super) fn slope(lo: I, hi: I, top: I) -> I {
     if lo == hi {
         return I::ZERO;
     }
-    let bottom = lo.fast_exp();
+    let bottom = lo.exp();
     if !bottom.is_valid() {
         return I::ZERO;
     }
@@ -247,7 +247,7 @@ pub(super) fn bounded(
         let mut cheap = I::ZERO;
         for ((s, q), saved) in scores.iter().zip(log_reference).zip(&mut direct) {
             let bound = s.bound - I::point(q.lower());
-            *saved = I::point(bound.upper()).fast_exp();
+            *saved = I::point(bound.upper()).exp();
             cheap = cheap + *saved;
             if !cheap.is_valid() || cheap.upper() > goal {
                 break;
@@ -278,7 +278,7 @@ pub(super) fn bounded(
         // Reuse a directed exponential from the shortcut only when
         // the additional quadratic range left its argument unchanged.
         if *saved == I::ZERO || r.upper() != bound.upper() {
-            *saved = hi.fast_exp();
+            *saved = hi.exp();
         }
         let top = *saved;
         upper(top)?;
@@ -287,7 +287,7 @@ pub(super) fn bounded(
         secant.add(&s.log, top + beta * (anchor - hi), beta, None);
 
         // Keep w as an interval since 1+t may have either sign.
-        let w = anchor.fast_exp();
+        let w = anchor.exp();
         if let Some(gamma) = remainder(anchor, w, hi, top) {
             taylor.add(&s.log, w, w, Some((gamma, &d)));
         } else {

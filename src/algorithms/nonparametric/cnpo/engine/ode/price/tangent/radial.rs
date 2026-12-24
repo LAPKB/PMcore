@@ -45,7 +45,7 @@ pub(super) fn line(
     if !lower.is_finite() || radius <= lower {
         return None;
     }
-    let tail = (peak - p(0.5) * p(radius).square()).fast_exp();
+    let tail = (peak - p(0.5) * p(radius).square()).exp();
     if !tail.is_valid() {
         return None;
     }
@@ -54,7 +54,7 @@ pub(super) fn line(
         // On [1,infinity) the Gaussian is convex. A chord starting
         // earlier also works if its initial slope is at least the
         // derivative there. The negative derivative is unimodal.
-        let top = (peak - p(0.5) * p(lower).square()).fast_exp();
+        let top = (peak - p(0.5) * p(lower).square()).exp();
         let k = (top - tail) / (p(radius) - p(lower));
         if k.is_valid() && k.lower() >= 0. && (lower >= 1. || k.upper() <= (top * p(lower)).lower())
         {
@@ -70,7 +70,7 @@ pub(super) fn line(
     // lie on or below the tangent. Neither the quality of this guess
     // nor the floating-point signs in the bisection enter the proof.
     let rho = p(contact(norm.midpoint(), radius)?);
-    let at = (peak - p(0.5) * rho.square()).fast_exp();
+    let at = (peak - p(0.5) * rho.square()).exp();
     let k = at * rho;
     // exp(a-r²/2)+k r is concave up to 1 with stationary point rho,
     // then convex. Its upper is at rho or the far endpoint.

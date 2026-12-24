@@ -399,7 +399,7 @@ impl Strip {
             let h = x.plane(m, &mut fa)? + y.plane(n, &mut fb)?;
             let lo = h + s * linear(&fa, &self.v) + t * linear(&fb, &self.v);
             let ceiling = I::point(gaussian::log_upper(c)?);
-            let top = ceiling.fast_exp();
+            let top = ceiling.exp();
             if !lo.is_valid() || !top.is_valid() {
                 return None;
             }
@@ -519,7 +519,7 @@ out(secondary) = b/(r*v)
                                     let r = if group { gain_box } else { scale_box };
                                     v = v - I::point(0.5) * (obs - x * r).square();
                                 }
-                                v.fast_exp().upper()
+                                v.exp().upper()
                             })
                             .collect::<Vec<_>>();
                         let Some(limit) = env.upper(scale_box, gain_box, &cap) else {

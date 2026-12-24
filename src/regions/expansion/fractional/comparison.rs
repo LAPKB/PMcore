@@ -8,7 +8,7 @@
 //! sign of F(x_initial) then selects time, since a scalar autonomous
 //! trajectory cannot cross an equilibrium. None of these comparisons
 //! requires F to be increasing in x itself.
-use super::{intersect, logarithm, Coefficients, Op, Program, ScalarMap, Settings, I};
+use super::{intersect, Coefficients, Op, Program, ScalarMap, Settings, I};
 
 // Reusing the image of the same interval under one deterministic unary
 // function is exact. This does not infer a dependency between two inputs.
@@ -43,7 +43,6 @@ pub(super) struct Scratch {
 }
 
 impl Scratch {
-    // Keep the original directed functions at singleton cells.
     pub(super) fn for_box(params: &[I]) -> Self {
         Self {
             quick: params.iter().any(|p| p.lower() != p.upper()),
@@ -104,17 +103,8 @@ fn evaluate(
                 values[i].lower().max(values[j].lower()),
                 values[i].upper().max(values[j].upper()),
             ),
-            Op::Ln(i) | Op::PowLog(i, _) => scratch.log.image(
-                values[i],
-                if scratch.quick {
-                    logarithm::enclose
-                } else {
-                    I::ln
-                },
-            ),
-            Op::Exp(i) => scratch
-                .exp
-                .image(values[i], if scratch.quick { I::fast_exp } else { I::exp }),
+            Op::Ln(i) | Op::PowLog(i, _) => scratch.log.image(values[i], I::ln),
+            Op::Exp(i) => scratch.exp.image(values[i], I::exp),
             Op::Sin(i, _) => values[i].sin(),
             Op::Cos(i, _) => values[i].cos(),
             Op::Sqrt(i) => values[i].sqrt(),
@@ -414,7 +404,7 @@ fn corner(x: f64, r: f64, b: f64, c: f64, h: f64, quick: bool) -> Option<I> {
         let first = I::ONE + u * second;
         (I::ONE + u * first, first, second)
     } else {
-        let e = u.fast_exp();
+        let e = u.exp();
         let first = (e - I::ONE) / u;
         (e, first, (first - I::ONE) / u)
     };
@@ -461,7 +451,7 @@ fn rising(x: f64, r: f64, b: f64, c: f64, h: f64) -> Option<I> {
     let em1 = if trial <= 0.5 {
         u * (I::ONE + u * small_phi2(u))
     } else {
-        u.fast_exp() - I::ONE
+        u.exp() - I::ONE
     };
     let y = x + (x + ratio * c) * em1;
     let w = x + I::point(b) * I::point(h) + (ratio - I::ONE) * c * u;
@@ -492,10 +482,10 @@ fn washout(x: f64, b: f64, c: f64, h: f64) -> Option<I> {
         return None;
     }
     if s.upper() < -32. * c {
-        // Y>=0 implies u<=s/c. Clip that UPPER bound from below for
-        // the fast directed exponential, also covering division overflow.
+        // Y>=0 implies u<=s/c. Raising the cap preserves the upper
+        // bound and keeps the exponent finite if division overflows.
         let cap = (s.upper() / c).next_up().max(-700.);
-        let upper = I::point(x) * I::point(cap).fast_exp();
+        let upper = I::point(x) * I::point(cap).exp();
         return upper.is_valid().then(|| I::new(0., upper.upper()));
     }
     let target = s.midpoint();
@@ -516,7 +506,7 @@ fn washout(x: f64, b: f64, c: f64, h: f64) -> Option<I> {
         return None;
     }
     let u = I::point(u);
-    let y_exp = I::point(x) * u.fast_exp();
+    let y_exp = I::point(x) * u.exp();
     let y_line = s - I::point(c) * u;
     let out = intersect(I::new(s.lower().max(0.), x), y_exp.hull(y_line));
     // Reject a poor trial and fall back to the full clock inversion.

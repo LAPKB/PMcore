@@ -94,7 +94,7 @@ impl OdeTrace<'_> {
                     let x = m(i);
                     let (at, slope, second) = match op {
                         Exp(_) => {
-                            let a = x.fast_exp();
+                            let a = x.exp();
                             (a, a, v[k])
                         }
                         Ln(_) => (x.ln(), x.reciprocal(), -v[i].reciprocal().square()),

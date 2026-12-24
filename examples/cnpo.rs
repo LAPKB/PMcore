@@ -1,5 +1,5 @@
 //! Fit eight synthetic subjects through the standard PMcore API.
-//! cargo run --release --features cnpo --example cnpo
+//! cargo run --release --example cnpo
 
 use pmcore::prelude::*;
 

@@ -50,7 +50,7 @@ fn clock([a, b, c, x, h]: Row) -> Option<I> {
         let q = moment(u, 0);
         (I::ONE + u * q, q)
     } else {
-        let p = (u.fast_exp() - I::ONE) / u;
+        let p = (u.exp() - I::ONE) / u;
         (p, (p - I::ONE) / u)
     };
     let residual = h - seed * (c + x * p + a * seed * q);
@@ -91,7 +91,7 @@ fn moments(u: I) -> Option<[I; 7]> {
                 dd,
             ]
         } else {
-            let e = s.fast_exp();
+            let e = s.exp();
             let p = (e - I::ONE) / s;
             let q = (p - I::ONE) / s;
             let dp = (e - p) / s;
@@ -131,7 +131,7 @@ impl Flow {
         let [a, b, c, x, h] = w;
         let u = b * z;
         let (e, mom) = if washout {
-            (intersect(u.fast_exp(), I::new(0., 1.)), None)
+            (intersect(u.exp(), I::new(0., 1.)), None)
         } else {
             let m = moments(u)?;
             (m[0], Some(m))

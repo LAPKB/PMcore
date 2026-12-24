@@ -243,7 +243,7 @@ fn price_cap(patients: &[Patient], q: &[I]) -> Option<f64> {
     let mut scalar = I::ZERO;
     let mut joint = Line::constant(I::ZERO);
     for (row, s) in patients.iter().zip(q) {
-        let height = valid((p(row.peak) - p(s.lower()) - p(shift)).fast_exp())?;
+        let height = valid((p(row.peak) - p(s.lower()) - p(shift)).exp())?;
         weights.push(height);
         scalar = scalar + height;
         joint = joint.add(row.aff.mul(height));

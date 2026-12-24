@@ -16,7 +16,6 @@ use super::{
 mod comparison;
 mod jet;
 mod kernel;
-pub(super) mod logarithm;
 mod root;
 mod screen;
 use root::{phi, Coefficients};
