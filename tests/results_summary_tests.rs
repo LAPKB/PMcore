@@ -12,7 +12,7 @@ fn simple_equation() -> equation::ODE {
         |_p, _t, _cov| fa! {},
         |_p, _t, _cov, _x| {},
         |x, p, _t, _cov, y| {
-            fetch_params!(p, v);
+            fetch_params!(p, _ke, v);
             y[0] = x[0] / v;
         },
     )
