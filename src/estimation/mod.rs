@@ -1,7 +1,5 @@
-pub mod error_models;
 pub mod nonparametric;
 pub mod problem;
-pub mod progress;
 
 #[cfg(feature = "cnpo")]
 pub use crate::algorithms::nonparametric::CNPO;
@@ -12,6 +10,4 @@ pub use crate::algorithms::{
     nonparametric::{NcnpagConfig, NpagConfig, NpmapConfig, NpodConfig},
     parametric::SaemConfig,
 };
-pub use error_models::ErrorModels;
 pub use problem::{EstimationProblem, Framework, NonParametric, Parametric, ParametricBuilder};
-pub use progress::{FitProgress, NonparametricCycleProgress};

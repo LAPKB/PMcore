@@ -17,7 +17,7 @@ mod weights;
 pub use cycles::{CycleLog, NPCycle};
 pub(crate) use expansion::adaptative_grid;
 pub use ipm::burke;
-pub use posterior::{posterior, Posterior};
+pub use posterior::Posterior;
 pub use predictions::{NPPredictionRow, NPPredictions, PredictionGrid};
 pub(crate) use psi::calculate_psi;
 pub use psi::{Psi, ZeroProbabilityError};

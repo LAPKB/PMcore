@@ -79,7 +79,7 @@ pub(crate) fn error_models() -> AssayErrorModels {
         .expect("error models should build")
 }
 
-/// The fixture's model and data with `data` swapped in, from the default Sobol prior.
+/// The fixture's problem with `data` in place of its own, starting from the default Sobol prior.
 pub(crate) fn problem_with(data: Data) -> anyhow::Result<EstimationProblem<ODE, NonParametric>> {
     EstimationProblem::nonparametric(
         equation(),

@@ -31,7 +31,6 @@ impl NPCycle {
         error_models: impl Into<ObservationModels>,
         theta: Theta,
         weights: Weights,
-        nspp: usize,
         delta_objf: Option<f64>,
         status: Status,
     ) -> Self {
@@ -39,9 +38,9 @@ impl NPCycle {
             cycle,
             objf,
             error_models: error_models.into(),
+            nspp: theta.nspp(),
             theta,
             weights,
-            nspp,
             delta_objf,
             status,
         }
@@ -76,26 +75,13 @@ impl NPCycle {
     /// How much the objective function changed in this cycle, as the absolute difference
     /// between this cycle's [`objf`](Self::objf) and the previous cycle's (-2 × log-likelihood).
     ///
-    /// `None` in the first cycle, which has nothing to compare against. It is serialised as
+    /// `None` in the first cycle, which has nothing to compare against. It is serialized as
     /// `null`.
     pub fn delta_objf(&self) -> Option<f64> {
         self.delta_objf
     }
     pub fn status(&self) -> &Status {
         &self.status
-    }
-
-    pub fn placeholder() -> Self {
-        Self {
-            cycle: 0,
-            objf: 0.0,
-            error_models: ObservationModels::default(),
-            theta: Theta::new(),
-            weights: Weights::default(),
-            nspp: 0,
-            delta_objf: None,
-            status: Status::Continue,
-        }
     }
 }
 

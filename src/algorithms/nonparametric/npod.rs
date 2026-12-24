@@ -9,10 +9,10 @@ use pharmsol::Data;
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
-use super::error_optim::{ErrorModelOptimizer, ErrorOptimConfig};
+use super::error_optim::{ErrorModelOptimizer, ErrorModelOptimizerConfig};
 use super::fit::{Fit, FitState};
-use super::runner::{sealed::Start, CycleAlgorithm, NonParametricRunner};
-use super::solution::Solution;
+use super::runner::{sealed::Start, IntoRunner, NonParametricRunner};
+use super::solution::NPSolution;
 use crate::estimation::nonparametric::Theta;
 use crate::estimation::{EstimationProblem, NonParametric};
 
@@ -24,7 +24,7 @@ pub struct NPOD {
     pub max_cycles: usize,
     /// Converged once the log-likelihood changes by at most this much in a cycle.
     ///
-    /// The cycle log reports the change in −2 × log-likelihood
+    /// The cycle log reports the change in -2 × log-likelihood
     /// ([`delta_objf`](crate::estimation::nonparametric::NPCycle::delta_objf)), twice as large.
     pub log_likelihood_tolerance: f64,
     /// Minimum distance between a new candidate point and the existing support points.
@@ -34,7 +34,7 @@ pub struct NPOD {
     /// Tolerance of the rank-revealing QR decomposition that drops linearly dependent points.
     pub qr_tolerance: f64,
     /// Configuration for the error-model factor (gamma/lambda) optimization.
-    pub error_optim: ErrorOptimConfig,
+    pub error_optim: ErrorModelOptimizerConfig,
     /// Whether to print progress information during the first cycle.
     pub progress: bool,
 }
@@ -73,7 +73,7 @@ impl NPOD {
         self
     }
 
-    pub fn error_optim(mut self, config: ErrorOptimConfig) -> Self {
+    pub fn error_optim(mut self, config: ErrorModelOptimizerConfig) -> Self {
         self.error_optim = config;
         self
     }
@@ -92,7 +92,7 @@ impl Default for NPOD {
             min_distance: 1e-4,
             prune_threshold: 1e-3,
             qr_tolerance: 1e-8,
-            error_optim: ErrorOptimConfig::default(),
+            error_optim: ErrorModelOptimizerConfig::default(),
             progress: true,
         }
     }
@@ -114,7 +114,7 @@ impl NpodRunner {
     }
 }
 
-impl CycleAlgorithm for NPOD {}
+impl IntoRunner for NPOD {}
 
 impl Start for NPOD {
     fn start<E: Equation>(self, problem: EstimationProblem<E, NonParametric>) -> Result<Fit<E>> {
@@ -125,7 +125,7 @@ impl Start for NPOD {
 }
 
 impl NonParametricRunner for NpodRunner {
-    fn step<E: Equation>(&mut self, state: &mut FitState<E>) -> Result<Solution> {
+    fn step<E: Equation>(&mut self, state: &mut FitState<E>) -> Result<NPSolution> {
         let (theta, progress) = match state.solution() {
             None => (state.prior().clone(), self.config.progress),
             Some(previous) => (expand(state, previous, self.config.min_distance)?, false),
@@ -141,7 +141,7 @@ impl NonParametricRunner for NpodRunner {
     }
 
     /// NPOD has converged once the log-likelihood changes by at most `log_likelihood_tolerance`.
-    fn converged<E: Equation>(&mut self, state: &FitState<E>, solution: &Solution) -> bool {
+    fn converged<E: Equation>(&mut self, state: &FitState<E>, solution: &NPSolution) -> bool {
         state
             .log_likelihood_change(solution)
             .is_some_and(|change| change <= self.config.log_likelihood_tolerance)
@@ -157,7 +157,7 @@ impl NonParametricRunner for NpodRunner {
 /// candidates.
 fn expand<E: Equation>(
     state: &FitState<E>,
-    solution: &Solution,
+    solution: &NPSolution,
     min_distance: f64,
 ) -> Result<Theta> {
     // Keep the scaled logarithm for underflowed subject likelihoods.

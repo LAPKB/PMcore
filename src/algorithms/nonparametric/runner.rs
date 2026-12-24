@@ -6,7 +6,7 @@ use anyhow::Result;
 use pharmsol::prelude::simulator::Equation;
 
 use super::fit::{Fit, FitState};
-use super::solution::Solution;
+use super::solution::NPSolution;
 use crate::algorithms::{Algorithm, StopReason};
 use crate::estimation::nonparametric::NonParametricResult;
 use crate::estimation::{EstimationProblem, NonParametric};
@@ -29,13 +29,13 @@ use crate::estimation::{EstimationProblem, NonParametric};
 /// use pmcore::prelude::*;
 ///
 /// /// Each cycle, tries a point on either side of every support point in each parameter.
-/// struct Neighbours {
+/// struct Neighbors {
 ///     /// Distance to the new points, as a fraction of each parameter's range.
 ///     step: f64,
 /// }
 ///
-/// impl NonParametricRunner for Neighbours {
-///     fn step<E: Equation>(&mut self, state: &mut FitState<E>) -> Result<Solution> {
+/// impl NonParametricRunner for Neighbors {
+///     fn step<E: Equation>(&mut self, state: &mut FitState<E>) -> Result<NPSolution> {
 ///         let theta = match state.solution() {
 ///             // The first cycle evaluates the prior.
 ///             None => state.prior().clone(),
@@ -61,7 +61,7 @@ use crate::estimation::{EstimationProblem, NonParametric};
 ///         state.condense(estimate, 1e-3, 1e-8)
 ///     }
 ///
-///     fn converged<E: Equation>(&mut self, state: &FitState<E>, solution: &Solution) -> bool {
+///     fn converged<E: Equation>(&mut self, state: &FitState<E>, solution: &NPSolution) -> bool {
 ///         // Halve the step each time the fit stalls, until it's small enough.
 ///         let change = state.log_likelihood_change(solution);
 ///         if change.is_some_and(|change| change < 1e-2) {
@@ -72,7 +72,7 @@ use crate::estimation::{EstimationProblem, NonParametric};
 /// }
 ///
 /// # fn run(problem: EstimationProblem<pmcore::prelude::ODE, NonParametric>) -> Result<()> {
-/// let result = problem.fit_with(Neighbours { step: 0.1 })?;
+/// let result = problem.fit_with(Neighbors { step: 0.1 })?;
 /// # let _ = result; Ok(())
 /// # }
 /// ```
@@ -90,7 +90,7 @@ pub trait NonParametricRunner: Send + Sync + 'static {
     ///
     /// If this returns an error, the fit stays at the last completed cycle and can be stepped
     /// again. The error models are restored, but changes made to `self` are kept.
-    fn step<E: Equation>(&mut self, state: &mut FitState<E>) -> Result<Solution>;
+    fn step<E: Equation>(&mut self, state: &mut FitState<E>) -> Result<NPSolution>;
 
     /// Whether the fit has converged, judged on the `solution` that [`step`](Self::step) just
     /// returned. `state` still holds the previous cycle's solution, so
@@ -99,7 +99,7 @@ pub trait NonParametricRunner: Send + Sync + 'static {
     ///
     /// Called exactly once after each successful step, so it may also update `self` for the
     /// next cycle (NPAG refines its grid here).
-    fn converged<E: Equation>(&mut self, state: &FitState<E>, solution: &Solution) -> bool;
+    fn converged<E: Equation>(&mut self, state: &FitState<E>, solution: &NPSolution) -> bool;
 
     /// The number of cycles after which the fit stops with
     /// [`StopReason::MaxCycles`](crate::algorithms::StopReason::MaxCycles) if it hasn't
@@ -114,11 +114,11 @@ pub trait NonParametricRunner: Send + Sync + 'static {
 
 /// [`NonParametricRunner`] for one equation type, so that a fit can hold any runner in a box.
 pub(super) trait DynRunner<E: Equation>: Send + Sync {
-    fn step(&mut self, state: &mut FitState<E>) -> Result<Solution>;
+    fn step(&mut self, state: &mut FitState<E>) -> Result<NPSolution>;
     fn stop_reason(
         &mut self,
         state: &FitState<E>,
-        solution: &Solution,
+        solution: &NPSolution,
     ) -> Result<Option<StopReason>>;
     fn cycle_limit(&self) -> usize;
     // The engine builds the result. A runner can attach evidence from its search.
@@ -128,14 +128,14 @@ pub(super) trait DynRunner<E: Equation>: Send + Sync {
 }
 
 impl<E: Equation, R: NonParametricRunner> DynRunner<E> for R {
-    fn step(&mut self, state: &mut FitState<E>) -> Result<Solution> {
+    fn step(&mut self, state: &mut FitState<E>) -> Result<NPSolution> {
         NonParametricRunner::step(self, state)
     }
 
     fn stop_reason(
         &mut self,
         state: &FitState<E>,
-        solution: &Solution,
+        solution: &NPSolution,
     ) -> Result<Option<StopReason>> {
         Ok(self
             .converged(state, solution)
@@ -158,17 +158,18 @@ pub(super) mod sealed {
 }
 use sealed::Start;
 
-/// A non-parametric algorithm that can be run to the end with
-/// [`fit_with`](crate::estimation::EstimationProblem::fit_with) or cycle by cycle with
+/// Anything that can be turned into a [`NonParametricRunner`], and so be fitted with
+/// [`fit_with`](crate::estimation::EstimationProblem::fit_with) or
 /// [`fit_controller`](crate::estimation::EstimationProblem::fit_controller).
 ///
-/// These are the built-in algorithms, the
-/// [`NonParametricAlgorithm`](super::NonParametricAlgorithm) enum, and every type that
-/// implements [`NonParametricRunner`]. This trait can't be implemented directly: implement
-/// [`NonParametricRunner`] instead.
-pub trait CycleAlgorithm: Start {}
+/// The built-in algorithms, such as [`NPAG`](super::NPAG), hold settings and become a runner
+/// when the fit starts, and so does the
+/// [`NonParametricAlgorithm`](super::NonParametricAlgorithm) enum. Every
+/// [`NonParametricRunner`] is one already, as every [`Iterator`] is an [`IntoIterator`]. This
+/// trait can't be implemented directly: implement [`NonParametricRunner`] instead.
+pub trait IntoRunner: Start {}
 
-impl<R: NonParametricRunner> CycleAlgorithm for R {}
+impl<R: NonParametricRunner> IntoRunner for R {}
 
 impl<R: NonParametricRunner> Start for R {
     fn start<E: Equation>(self, problem: EstimationProblem<E, NonParametric>) -> Result<Fit<E>> {
@@ -177,7 +178,7 @@ impl<R: NonParametricRunner> Start for R {
 }
 
 /// Every algorithm that runs in cycles can be fitted.
-impl<E: Equation, A: CycleAlgorithm> Algorithm<E, NonParametric> for A {
+impl<E: Equation, A: IntoRunner> Algorithm<E, NonParametric> for A {
     type Output = NonParametricResult<E>;
 
     fn fit(self, problem: EstimationProblem<E, NonParametric>) -> Result<Self::Output> {

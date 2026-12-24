@@ -49,13 +49,12 @@ fn problem_with_error(lambda: f64) -> Result<EstimationProblem<ODE, NonParametri
 }
 
 /// Tries a point on either side of every support point, in each parameter.
-#[derive(Clone)]
-struct Neighbours {
+struct Neighbors {
     step: f64,
     max_cycles: usize,
 }
 
-impl Neighbours {
+impl Neighbors {
     fn new() -> Self {
         Self {
             step: 0.1,
@@ -64,8 +63,8 @@ impl Neighbours {
     }
 }
 
-impl NonParametricRunner for Neighbours {
-    fn step<E: Equation>(&mut self, state: &mut FitState<E>) -> Result<Solution> {
+impl NonParametricRunner for Neighbors {
+    fn step<E: Equation>(&mut self, state: &mut FitState<E>) -> Result<NPSolution> {
         let theta = match state.solution() {
             None => state.prior().clone(),
             Some(previous) => {
@@ -88,7 +87,7 @@ impl NonParametricRunner for Neighbours {
         state.condense(estimate, 1e-3, 1e-8)
     }
 
-    fn converged<E: Equation>(&mut self, state: &FitState<E>, solution: &Solution) -> bool {
+    fn converged<E: Equation>(&mut self, state: &FitState<E>, solution: &NPSolution) -> bool {
         if state
             .log_likelihood_change(solution)
             .is_some_and(|change| change < 1e-2)
@@ -105,7 +104,7 @@ impl NonParametricRunner for Neighbours {
 
 #[test]
 fn a_custom_runner_gets_the_whole_engine() -> Result<()> {
-    let result = problem()?.fit_with(Neighbours::new())?;
+    let result = problem()?.fit_with(Neighbors::new())?;
     assert_eq!(result.stop_reason(), Some(StopReason::Converged));
 
     // It's a sound algorithm, so it finds a fit about as good as NPAG's.
@@ -126,9 +125,9 @@ fn a_custom_runner_gets_the_whole_engine() -> Result<()> {
         9
     );
 
-    let capped = Neighbours {
+    let capped = Neighbors {
         max_cycles: 2,
-        ..Neighbours::new()
+        ..Neighbors::new()
     };
     let result = problem()?.fit_with(capped)?;
     assert_eq!(result.cycles(), 2);
@@ -138,7 +137,7 @@ fn a_custom_runner_gets_the_whole_engine() -> Result<()> {
 
 #[test]
 fn a_custom_runner_can_be_stepped_stopped_and_chained() -> Result<()> {
-    let mut fit = problem()?.fit_controller(Neighbours::new())?;
+    let mut fit = problem()?.fit_controller(Neighbors::new())?;
     let mut seen = 0;
     while let Some(cycle) = fit.step()? {
         seen = cycle.cycle();
@@ -151,7 +150,7 @@ fn a_custom_runner_can_be_stepped_stopped_and_chained() -> Result<()> {
 
     let first = fit.into_result()?;
     let objf = first.objf();
-    let second = first.chain(Neighbours::new())?;
+    let second = first.chain(Neighbors::new())?;
     assert!(second.objf() <= objf + 1e-6);
     Ok(())
 }
@@ -167,7 +166,7 @@ impl<E: Equation + EquationMetadataSource> Algorithm<E, NonParametric> for Combi
         assert_eq!(problem.prior().nspp(), 20);
         problem
             .fit_with(NPAG::new().progress(false).max_cycles(3))?
-            .chain(Neighbours::new())
+            .chain(Neighbors::new())
     }
 }
 
@@ -193,7 +192,7 @@ enum Fault {
 }
 
 impl NonParametricRunner for Faulty {
-    fn step<E: Equation>(&mut self, state: &mut FitState<E>) -> Result<Solution> {
+    fn step<E: Equation>(&mut self, state: &mut FitState<E>) -> Result<NPSolution> {
         self.calls += 1;
         let good = state.estimate(state.prior().clone(), false)?;
         if self.calls != self.fail_at {
@@ -210,9 +209,9 @@ impl NonParametricRunner for Faulty {
                 let none =
                     Theta::from_parts(faer::Mat::zeros(0, 2), good.theta().parameters().clone())?;
                 let psi = Psi::from(faer::Mat::<f64>::zeros(3, 0));
-                Solution::optimal(none, psi)
+                NPSolution::optimal(none, psi)
             }
-            Fault::WrongSubjects => Solution::optimal(
+            Fault::WrongSubjects => NPSolution::optimal(
                 good.theta().clone(),
                 Psi::from(faer::Mat::<f64>::from_fn(2, nspp, |_, _| 1.0)),
             ),
@@ -221,12 +220,12 @@ impl NonParametricRunner for Faulty {
                     .add("a", 0.0, 1.0)
                     .add("b", 0.0, 1.0);
                 let theta = Theta::from_parts(good.theta().matrix().clone(), other)?;
-                Solution::optimal(theta, good.psi().clone())
+                NPSolution::optimal(theta, good.psi().clone())
             }
         }
     }
 
-    fn converged<E: Equation>(&mut self, _state: &FitState<E>, _solution: &Solution) -> bool {
+    fn converged<E: Equation>(&mut self, _state: &FitState<E>, _solution: &NPSolution) -> bool {
         false
     }
 
@@ -239,10 +238,7 @@ impl NonParametricRunner for Faulty {
 fn a_faulty_step_is_reported_and_leaves_the_fit_as_it_was() -> Result<()> {
     for (fault, message) in [
         (Fault::Error, "on purpose"),
-        (
-            Fault::NoPoints,
-            "returned a solution without support points",
-        ),
+        (Fault::NoPoints, "solution has no support points"),
         (Fault::WrongSubjects, "2 subjects, but the data has 3"),
         (Fault::WrongParameters, "other parameters"),
     ] {
@@ -270,12 +266,12 @@ fn a_faulty_step_is_reported_and_leaves_the_fit_as_it_was() -> Result<()> {
 struct OptimizesErrors(ErrorModelOptimizer);
 
 impl NonParametricRunner for OptimizesErrors {
-    fn step<E: Equation>(&mut self, state: &mut FitState<E>) -> Result<Solution> {
+    fn step<E: Equation>(&mut self, state: &mut FitState<E>) -> Result<NPSolution> {
         let estimate = state.estimate(state.prior().clone(), false)?;
         self.0.optimize(state, estimate)
     }
 
-    fn converged<E: Equation>(&mut self, _state: &FitState<E>, _solution: &Solution) -> bool {
+    fn converged<E: Equation>(&mut self, _state: &FitState<E>, _solution: &NPSolution) -> bool {
         false
     }
 
@@ -286,7 +282,7 @@ impl NonParametricRunner for OptimizesErrors {
 
 #[test]
 fn a_custom_runner_can_optimize_the_error_models() -> Result<()> {
-    let optimizer = ErrorModelOptimizer::new(ErrorOptimConfig::new());
+    let optimizer = ErrorModelOptimizer::new(ErrorModelOptimizerConfig::new());
     let result = problem_with_error(1.0)?.fit_with(OptimizesErrors(optimizer))?;
 
     let factor = |cycle: &NPCycle| cycle.error_models().factor("cp");
@@ -301,13 +297,13 @@ fn a_custom_runner_can_optimize_the_error_models() -> Result<()> {
 struct Em;
 
 impl NonParametricRunner for Em {
-    fn step<E: Equation>(&mut self, state: &mut FitState<E>) -> Result<Solution> {
+    fn step<E: Equation>(&mut self, state: &mut FitState<E>) -> Result<NPSolution> {
         let Some(previous) = state.solution() else {
             assert_eq!(state.cycle(), 1);
             let theta = state.prior().clone();
             let psi = state.compute_psi(&theta, false)?;
             let weights = Weights::uniform(theta.nspp());
-            return Solution::with_weights(theta, psi, weights);
+            return NPSolution::with_weights(theta, psi, weights);
         };
         assert_eq!(
             Some(state.cycle()),
@@ -329,7 +325,7 @@ impl NonParametricRunner for Em {
         previous.select(&keep, Weights::from_vec(weights))
     }
 
-    fn converged<E: Equation>(&mut self, state: &FitState<E>, solution: &Solution) -> bool {
+    fn converged<E: Equation>(&mut self, state: &FitState<E>, solution: &NPSolution) -> bool {
         // Still the cycle that `step` just ran.
         assert_eq!(
             state.cycle(),

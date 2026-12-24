@@ -157,7 +157,3 @@ impl<'de> Deserialize<'de> for Posterior {
         deserializer.deserialize_seq(PosteriorVisitor)
     }
 }
-
-pub fn posterior(psi: &Psi, w: &Weights) -> Result<Posterior> {
-    Posterior::calculate(psi, w)
-}

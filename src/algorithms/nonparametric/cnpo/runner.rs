@@ -4,7 +4,7 @@
 use super::super::{
     fit::Fit,
     runner::{sealed::Start, DynRunner},
-    CycleAlgorithm, FitState, NonParametricAlgorithm, Solution,
+    IntoRunner, FitState, NonParametricAlgorithm, NPSolution,
 };
 use super::engine::{Completed, CurrentFit, Numerical, OdeCycle, OdeFitOptions};
 use super::Report;
@@ -688,7 +688,7 @@ impl Completed {
     }
 }
 
-impl CycleAlgorithm for CNPO {}
+impl IntoRunner for CNPO {}
 
 impl Start for CNPO {
     fn start<E: Equation>(self, problem: EstimationProblem<E, NonParametric>) -> Result<Fit<E>> {
@@ -748,7 +748,7 @@ impl<E: Equation> DynRunner<E> for Runner {
         self.options.exchanges + 1
     }
 
-    fn step(&mut self, fit: &mut FitState<E>) -> Result<Solution> {
+    fn step(&mut self, fit: &mut FitState<E>) -> Result<NPSolution> {
         let pass = fit.cycle() - 1;
         match &mut self.backend {
             Backend::Numerical(state) => {
@@ -793,10 +793,10 @@ impl<E: Equation> DynRunner<E> for Runner {
             }
         }
         let current = self.backend.current().context("missing CNPO cycle")?;
-        Ok(Solution::from_checkpoint(current))
+        Ok(NPSolution::from_checkpoint(current))
     }
 
-    fn stop_reason(&mut self, _: &FitState<E>, _: &Solution) -> Result<Option<StopReason>> {
+    fn stop_reason(&mut self, _: &FitState<E>, _: &NPSolution) -> Result<Option<StopReason>> {
         let reason = match &self.backend {
             Backend::Numerical(Some(state)) => state.stop(),
             Backend::Regional {

@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use super::fit::{Fit, FitState};
 use super::npag::{NpagRunner, NPAG};
 use super::runner::NonParametricRunner;
-use super::solution::Solution;
+use super::solution::NPSolution;
 use crate::estimation::nonparametric::{Theta, Weights};
 
 /// Non-collapsing NPAG (NCNPAG) algorithm.
@@ -21,8 +21,8 @@ use crate::estimation::nonparametric::{Theta, Weights};
 ///    the survivors.
 /// 2. **Per-point NPAG refinement.** When `cycles > 0`, seed a full NPAG run
 ///    from each surviving point and replace it with the resulting daughter
-///    point, preserving its filter weight. Points whose refinement fails or
-///    yields nothing are kept at their original location.
+///    point, preserving its filter weight. Points whose refinement fails
+///    are kept at their original location.
 ///
 /// The fit produces a standard
 /// [`NonParametricResult`](crate::estimation::nonparametric::NonParametricResult), so the
@@ -71,7 +71,7 @@ impl NCNPAG {
 
 /// Refine each support point with a full NPAG seeded from that single point,
 /// preserving the point's filter weight (NPAGFULL). Points whose refinement
-/// fails or produces no output are kept at their original location.
+/// fails are kept at their original location.
 fn refine_points<E: Equation>(
     state: &FitState<E>,
     theta: &Theta,
@@ -102,22 +102,9 @@ fn refine_points<E: Equation>(
             single_theta,
         );
         let mut fit = Fit::new(nested, npag);
-        let run = fit.run().map(|()| fit);
-
-        let refined = run.map(|fit| {
-            fit.state()
-                .solution()
-                .filter(|solution| solution.theta().nspp() > 0)
-                .map(|solution| solution.theta().matrix().row(0).iter().copied().collect())
-        });
-        match refined {
-            Ok(Some(refined)) => refined_points.push(refined),
-            Ok(None) => {
-                tracing::warn!(
-                    "NCNPAG: refinement produced no points for support point {} — keeping original",
-                    i + 1
-                );
-                refined_points.push(point);
+        match fit.run().and_then(|()| fit.into_result()) {
+            Ok(result) => {
+                refined_points.push(result.theta().matrix().row(0).iter().copied().collect())
             }
             Err(e) => {
                 tracing::warn!(
@@ -146,7 +133,7 @@ fn refine_points<E: Equation>(
 }
 
 impl NonParametricRunner for NCNPAG {
-    fn step<E: Equation>(&mut self, state: &mut FitState<E>) -> Result<Solution> {
+    fn step<E: Equation>(&mut self, state: &mut FitState<E>) -> Result<NPSolution> {
         // Likelihood of each fixed support point for the data.
         let mut theta = state.prior().clone();
         let psi = state.compute_psi(&theta, false)?;
@@ -219,11 +206,11 @@ impl NonParametricRunner for NCNPAG {
 
         // Recompute psi over the final support points so psi/weights stay aligned.
         let psi = state.compute_psi(&theta, false)?;
-        Solution::with_weights(theta, psi, weights)
+        NPSolution::with_weights(theta, psi, weights)
     }
 
     /// A single pass: done after one cycle.
-    fn converged<E: Equation>(&mut self, _state: &FitState<E>, _solution: &Solution) -> bool {
+    fn converged<E: Equation>(&mut self, _state: &FitState<E>, _solution: &NPSolution) -> bool {
         true
     }
 
@@ -234,7 +221,7 @@ impl NonParametricRunner for NCNPAG {
 
 #[cfg(test)]
 mod tests {
-    use super::super::solution::Solution;
+    use super::super::solution::NPSolution;
     use crate::algorithms::nonparametric::testing::problem;
     use crate::prelude::*;
 
@@ -245,7 +232,7 @@ mod tests {
         for cycles in [0, 2] {
             let result = problem()?.fit_with(NCNPAG::new().cycles(cycles).progress(false))?;
 
-            let log_likelihood = Solution::with_weights(
+            let log_likelihood = NPSolution::with_weights(
                 result.theta().clone(),
                 result.psi().clone(),
                 result.weights().clone(),
