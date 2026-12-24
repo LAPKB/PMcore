@@ -85,18 +85,18 @@ fn test_one_compartment_npag() -> Result<()> {
         "cp",
         AssayErrorModel::additive(ErrorPoly::new(0.0, 0.10, 0.0, 0.0), 2.0),
     )?;
-    let result = EstimationProblem::nonparametric(eq, data, prior, error_models)?
-        .fit_with(NonParametricAlgorithm::npag())?;
+    let result =
+        EstimationProblem::nonparametric(eq, data, prior, error_models)?.fit_with(NPAG::new())?;
 
     // Check the results
     assert_eq!(result.cycles(), 58);
     assert!((result.objf() - (-3.2352)).abs() < 0.01);
-    assert_recovers_support_points(result.get_theta(), result.weights(), &spps);
+    assert_recovers_support_points(result.theta(), result.weights(), &spps);
 
     // The prior is preserved on the result and is distinct from the optimized
     // solution (which is condensed to far fewer support points).
     assert_eq!(result.prior().nspp(), 100);
-    assert!(result.get_theta().nspp() < result.prior().nspp());
+    assert!(result.theta().nspp() < result.prior().nspp());
 
     Ok(())
 }
@@ -152,16 +152,16 @@ fn test_one_compartment_npod() -> Result<()> {
         "cp",
         AssayErrorModel::additive(ErrorPoly::new(0.0, 0.10, 0.0, 0.0), 2.0),
     )?;
-    let result = EstimationProblem::nonparametric(eq, data, prior, error_models)?
-        .fit_with(NonParametricAlgorithm::npod())?;
+    let result =
+        EstimationProblem::nonparametric(eq, data, prior, error_models)?.fit_with(NPOD::new())?;
 
     // Check the results
     assert_eq!(result.cycles(), 10);
     assert!((result.objf() - (-3.2345)).abs() < 0.01);
-    assert_recovers_support_points(result.get_theta(), result.weights(), &spps);
+    assert_recovers_support_points(result.theta(), result.weights(), &spps);
 
     // Support points stay inside the parameter box
-    let theta = result.get_theta().matrix();
+    let theta = result.theta().matrix();
     for (j, (lower, upper)) in parameters.finite_ranges().into_iter().enumerate() {
         for i in 0..theta.nrows() {
             assert!((lower..=upper).contains(&theta[(i, j)]));
@@ -226,13 +226,14 @@ fn test_one_compartment_postprob() -> Result<()> {
         AssayErrorModel::additive(ErrorPoly::new(0.0, 0.10, 0.0, 0.0), 2.0),
     )?;
     let result = EstimationProblem::nonparametric(eq, data, theta.clone(), error_models)?
-        .fit_with(NonParametricAlgorithm::npmap())?;
+        .fit_with(NPMAP::new())?;
 
-    // Check the results
-    assert_eq!(result.cycles(), 0);
+    // NPMAP is a single reweighting pass
+    assert_eq!(result.cycles(), 1);
+    assert_eq!(result.cycle_log().cycles().len(), 1);
 
     // Should be 100 points in theta (no change in points)
-    assert_eq!(result.get_theta().nspp(), theta.nspp());
+    assert_eq!(result.theta().nspp(), theta.nspp());
 
     Ok(())
 }

@@ -41,11 +41,11 @@ use crate::estimation::nonparametric;
 
 impl<E: Equation> FitResult for NonParametricResult<E> {
     fn objf(&self) -> f64 {
-        self.objf() // Assuming the struct has this native method
+        self.objf()
     }
 
     fn converged(&self) -> bool {
-        self.converged() // Assuming the struct has this native method
+        self.converged()
     }
 
     fn summary(&self) -> FitSummary {

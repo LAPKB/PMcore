@@ -46,13 +46,13 @@ fn main() -> Result<()> {
     )?;
 
     let result = EstimationProblem::nonparametric(eq, data, prior, error_models)?
-        .fit_with(NpagConfig::new().max_cycles(10))?
-        .chain(NpodConfig::new().max_cycles(5))?;
+        .fit_with(NPAG::new().max_cycles(10))?
+        .chain(NPOD::new().max_cycles(5))?;
 
     println!(
-        "Chained NPAG→NPOD: OBJF = {:.2}, {} support points, {} total cycles",
+        "Chained NPAG→NPOD: OBJF = {:.2}, {} support points, {} NPOD cycles",
         result.objf(),
-        result.get_theta().nspp(),
+        result.theta().nspp(),
         result.cycles(),
     );
 

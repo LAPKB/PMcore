@@ -26,10 +26,14 @@ This project aims to implement several algorithms for non-parametric population 
 - [x] Non Parametric Optimal Design (NPOD)
   - [Otalvaro et al (2023)](https://pubmed.ncbi.nlm.nih.gov/36478350/)
   - [Leary et al (2003)](https://www.page-meeting.org/default.asp?abstract=421)
+- [x] Maximum a posteriori reweighting (NPMAP)
+- [x] Non-collapsing NPAG (NCNPAG)
 - [ ] Non Parametric Simulated Annealing (NPSA)
   - [Chen et al (2023)](https://arxiv.org/abs/2301.12656)
 
 In the future we also aim to support parametric algorithms, such as the Iterative 2-Stage Bayesian (IT2B)
+
+You can also write your own algorithm in Rust and use it like the built-in ones. See [`examples/custom_algorithm.rs`](examples/custom_algorithm.rs).
 
 ## Examples
 

@@ -60,7 +60,7 @@ fn cp_error_model() -> AssayErrorModel {
 
 fn fit(data: Data, error_models: AssayErrorModels) -> Result<NonParametricResult<ODE>> {
     EstimationProblem::nonparametric(model(), data, prior()?, error_models)?
-        .fit_with(NpagConfig::new().max_cycles(20))
+        .fit_with(NPAG::new().max_cycles(20))
 }
 
 #[test]
@@ -90,7 +90,7 @@ fn outputs_marked_none_are_still_predicted_with_their_observations() -> Result<(
         .add("auc", AssayErrorModel::None)?;
     let result = fit(data(true), error_models)?;
 
-    let predictions = result.predictions(0.0, 0.0)?;
+    let predictions = result.predictions(PredictionGrid::new())?;
     let auc_rows: Vec<_> = predictions
         .predictions()
         .iter()

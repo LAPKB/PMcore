@@ -6,7 +6,7 @@ use pharmsol::{AssayErrorModel, AssayErrorModels};
 use serde::Serialize;
 
 use crate::{
-    algorithms::Status,
+    algorithms::{Status, StopReason},
     estimation::nonparametric::{median, theta::Theta, weights::Weights},
 };
 
@@ -18,7 +18,7 @@ pub struct NPCycle {
     theta: Theta,
     weights: Weights,
     nspp: usize,
-    delta_objf: f64,
+    delta_objf: Option<f64>,
     status: Status,
 }
 
@@ -29,25 +29,26 @@ impl NPCycle {
         error_models: AssayErrorModels,
         theta: Theta,
         weights: Weights,
-        nspp: usize,
-        delta_objf: f64,
+        delta_objf: Option<f64>,
         status: Status,
     ) -> Self {
         Self {
             cycle,
             objf,
             error_models,
+            nspp: theta.nspp(),
             theta,
             weights,
-            nspp,
             delta_objf,
             status,
         }
     }
 
+    /// The number of this cycle, starting at 1.
     pub fn cycle(&self) -> usize {
         self.cycle
     }
+    /// The objective function at the end of this cycle, -2 × log-likelihood.
     pub fn objf(&self) -> f64 {
         self.objf
     }
@@ -63,24 +64,16 @@ impl NPCycle {
     pub fn nspp(&self) -> usize {
         self.nspp
     }
-    pub fn delta_objf(&self) -> f64 {
+    /// How much the objective function changed in this cycle, as the absolute difference
+    /// between this cycle's [`objf`](Self::objf) and the previous cycle's (-2 × log-likelihood).
+    ///
+    /// `None` in the first cycle, which has nothing to compare against. It is serialized as
+    /// `null`.
+    pub fn delta_objf(&self) -> Option<f64> {
         self.delta_objf
     }
     pub fn status(&self) -> &Status {
         &self.status
-    }
-
-    pub fn placeholder() -> Self {
-        Self {
-            cycle: 0,
-            objf: 0.0,
-            error_models: AssayErrorModels::default(),
-            theta: Theta::new(),
-            weights: Weights::default(),
-            nspp: 0,
-            delta_objf: 0.0,
-            status: Status::Continue,
-        }
     }
 }
 
@@ -96,6 +89,12 @@ impl CycleLog {
 
     pub fn cycles(&self) -> &[NPCycle] {
         &self.cycles
+    }
+
+    pub(crate) fn mark_aborted(&mut self) {
+        if let Some(last) = self.cycles.last_mut() {
+            last.status = Status::Stop(StopReason::Aborted);
+        }
     }
 
     pub fn push(&mut self, cycle: NPCycle) {
