@@ -147,7 +147,7 @@ pub enum NonParametricAlgorithm {
     Npod(NPOD),
     /// Non-parametric maximum a posteriori (posterior probability reweighting).
     Npmap(NPMAP),
-    /// Non-collapsing NPAG (single-pass Bayesian reweighting of fixed support points).
+    /// Non-collapsing NPAG (Bayesian filtering of the prior points, then NPAG refinement of each).
     Ncnpag(NCNPAG),
 }
 

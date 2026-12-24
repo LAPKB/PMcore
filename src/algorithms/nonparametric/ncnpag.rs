@@ -21,8 +21,8 @@ use crate::estimation::nonparametric::{Theta, Weights};
 ///    the survivors.
 /// 2. **Per-point NPAG refinement.** When `cycles > 0`, seed a full NPAG run
 ///    from each surviving point and replace it with the resulting daughter
-///    point, preserving its filter weight. Points whose refinement fails or
-///    yields nothing are kept at their original location.
+///    point, preserving its filter weight. Points whose refinement fails
+///    are kept at their original location.
 ///
 /// The fit produces a standard
 /// [`NonParametricResult`](crate::estimation::nonparametric::NonParametricResult), so the
@@ -71,7 +71,7 @@ impl NCNPAG {
 
 /// Refine each support point with a full NPAG seeded from that single point,
 /// preserving the point's filter weight (NPAGFULL). Points whose refinement
-/// fails or produces no output are kept at their original location.
+/// fails are kept at their original location.
 fn refine_points<E: Equation>(
     state: &FitState<E>,
     theta: &Theta,
@@ -102,22 +102,9 @@ fn refine_points<E: Equation>(
             single_theta,
         );
         let mut fit = Fit::new(nested, npag);
-        let run = fit.run().map(|()| fit);
-
-        let refined = run.map(|fit| {
-            fit.state()
-                .solution()
-                .filter(|solution| solution.theta().nspp() > 0)
-                .map(|solution| solution.theta().matrix().row(0).iter().copied().collect())
-        });
-        match refined {
-            Ok(Some(refined)) => refined_points.push(refined),
-            Ok(None) => {
-                tracing::warn!(
-                    "NCNPAG: refinement produced no points for support point {} — keeping original",
-                    i + 1
-                );
-                refined_points.push(point);
+        match fit.run().and_then(|()| fit.into_result()) {
+            Ok(result) => {
+                refined_points.push(result.theta().matrix().row(0).iter().copied().collect())
             }
             Err(e) => {
                 tracing::warn!(

@@ -10,7 +10,8 @@ use crate::estimation::nonparametric::{
 
 use pharmsol::{AssayErrorModels, Data};
 
-/// Contains the results of a nonparametric estimation, including the final parameter
+/// The result of a non-parametric fit: the support points, their weights and likelihoods, the
+/// objective function and the cycle log.
 #[derive(Debug)]
 pub struct NonParametricResult<E: Equation> {
     equation: E,
@@ -441,66 +442,23 @@ struct NonParametricResultJson<'a> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::algorithms::nonparametric::{NPAG, NPOD};
-    use crate::estimation::EstimationProblem;
-    use crate::model::ParameterSpace;
-    use pharmsol::equation::metadata;
-    use pharmsol::prelude::data::{AssayErrorModel, AssayErrorModels};
-    use pharmsol::{ErrorPoly, SubjectBuilderExt};
+    use crate::algorithms::nonparametric::testing::{
+        data, equation, error_models, parameters, problem,
+    };
+    use crate::prelude::*;
 
-    fn minimal_ode() -> pharmsol::ODE {
-        pharmsol::equation::ODE::new(
-            |x, p, _t, dx, b, _rateiv, _cov| {
-                let ke = p[0];
-                dx[0] = -ke * x[0] + b[0];
-            },
-            |_p, _t, _cov| pharmsol::lag! {},
-            |_p, _t, _cov| pharmsol::fa! {},
-            |_p, _t, _cov, _x| {},
-            |x, p, _t, _cov, y| {
-                let v = p[1];
-                y[0] = x[0] / v;
-            },
-        )
-        .with_nstates(1)
-        .with_ndrugs(1)
-        .with_nout(1)
-        .with_metadata(
-            metadata::new("chain_test")
-                .parameters(["ke", "v"])
-                .states(["central"])
-                .outputs(["cp"])
-                .route(pharmsol::equation::Route::bolus("iv").to_state("central")),
-        )
-        .expect("metadata should validate")
-    }
-
-    fn minimal_data() -> pharmsol::Data {
-        let subject = pharmsol::Subject::builder("1")
-            .bolus(0.0, 100.0, "iv")
-            .observation(1.0, 10.0, "cp")
-            .observation(2.0, 8.0, "cp")
-            .build();
-        pharmsol::Data::new(vec![subject])
+    /// The fixture's model with `data`, starting from `points` Sobol points.
+    fn problem_from(
+        data: Data,
+        points: usize,
+    ) -> anyhow::Result<EstimationProblem<ODE, NonParametric>> {
+        let prior = Theta::sobol_with_seed(&parameters(), points, 42)?;
+        EstimationProblem::nonparametric(equation(), data, prior, error_models())
     }
 
     #[test]
     fn chain_npag_to_npod_preserves_support_points() {
-        let ode = minimal_ode();
-        let data = minimal_data();
-        let params = ParameterSpace::bounded()
-            .add("ke", 0.001, 3.0)
-            .add("v", 25.0, 250.0);
-        let prior = Theta::sobol_default(&params).unwrap();
-        let err = AssayErrorModels::new()
-            .add(
-                "cp",
-                AssayErrorModel::additive(ErrorPoly::new(0.0, 0.5, 0.0, 0.0), 0.0),
-            )
-            .unwrap();
-
-        let r1 = EstimationProblem::nonparametric(ode, data, prior, err)
+        let r1 = problem()
             .unwrap()
             .fit_with(NPAG::new().max_cycles(2))
             .unwrap();
@@ -518,20 +476,7 @@ mod tests {
 
     #[test]
     fn chain_npag_to_npag_maintains_or_improves_objf() {
-        let ode = minimal_ode();
-        let data = minimal_data();
-        let params = ParameterSpace::bounded()
-            .add("ke", 0.001, 3.0)
-            .add("v", 25.0, 250.0);
-        let prior = Theta::sobol_with_seed(&params, 5, 42).unwrap();
-        let err = AssayErrorModels::new()
-            .add(
-                "cp",
-                AssayErrorModel::additive(ErrorPoly::new(0.0, 0.5, 0.0, 0.0), 0.0),
-            )
-            .unwrap();
-
-        let r1 = EstimationProblem::nonparametric(ode, data, prior, err)
+        let r1 = problem_from(data(), 5)
             .unwrap()
             .fit_with(NPAG::new().max_cycles(5))
             .unwrap();
@@ -552,21 +497,8 @@ mod tests {
 
     #[test]
     fn chain_npag_to_npod_with_unconverged_result() {
-        let ode = minimal_ode();
-        let data = minimal_data();
-        let params = ParameterSpace::bounded()
-            .add("ke", 0.001, 3.0)
-            .add("v", 25.0, 250.0);
-        let prior = Theta::sobol_with_seed(&params, 5, 42).unwrap();
-        let err = AssayErrorModels::new()
-            .add(
-                "cp",
-                AssayErrorModel::additive(ErrorPoly::new(0.0, 0.5, 0.0, 0.0), 0.0),
-            )
-            .unwrap();
-
         // Run only 1 cycle — will be unconverged
-        let r1 = EstimationProblem::nonparametric(ode, data, prior, err)
+        let r1 = problem_from(data(), 5)
             .unwrap()
             .fit_with(NPAG::new().max_cycles(1))
             .unwrap();
@@ -583,9 +515,8 @@ mod tests {
     fn predictions_include_assay_variance_at_each_prediction() {
         use pharmsol::Censor;
 
-        let ode = minimal_ode();
         // The second observation carries its own error polynomial
-        let data = pharmsol::Data::new(vec![pharmsol::Subject::builder("1")
+        let data = Data::new(vec![Subject::builder("1")
             .bolus(0.0, 100.0, "iv")
             .observation(1.0, 10.0, "cp")
             .observation_with_error(
@@ -596,18 +527,8 @@ mod tests {
                 Censor::None,
             )
             .build()]);
-        let params = ParameterSpace::bounded()
-            .add("ke", 0.001, 3.0)
-            .add("v", 25.0, 250.0);
-        let prior = Theta::sobol_with_seed(&params, 20, 42).unwrap();
-        let err = AssayErrorModels::new()
-            .add(
-                "cp",
-                AssayErrorModel::additive(ErrorPoly::new(0.0, 0.5, 0.0, 0.0), 0.0),
-            )
-            .unwrap();
 
-        let result = EstimationProblem::nonparametric(ode, data, prior, err)
+        let result = problem_from(data, 20)
             .unwrap()
             .fit_with(NPAG::new().max_cycles(3))
             .unwrap();
@@ -670,12 +591,6 @@ mod tests {
              pop_mean_var,pop_median_var,post_mean_var,post_median_var"
         );
     }
-}
-
-#[cfg(test)]
-mod prediction_grid_tests {
-    use crate::algorithms::nonparametric::testing::problem;
-    use crate::prelude::*;
 
     #[test]
     fn prediction_grid_adds_times_at_an_interval_up_to_tad_after_the_last_dose(
@@ -735,6 +650,36 @@ mod prediction_grid_tests {
             !stale_predictions,
             "predictions of the earlier run are gone"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn write_json_contains_the_complete_result() -> anyhow::Result<()> {
+        let result = problem()?.fit_with(NPAG::new().progress(false).max_cycles(2))?;
+        let dir = std::env::temp_dir().join(format!("pmcore-json-{}", std::process::id()));
+        let path = dir.join("result.json");
+        result.write_json(&path, PredictionGrid::new())?;
+        let json = std::fs::read_to_string(&path)?;
+        std::fs::remove_dir_all(&dir)?;
+
+        let json: serde_json::Value = serde_json::from_str(&json)?;
+        assert_eq!(json["cycles"], 2);
+        let objf = json["objf"].as_f64().expect("objf is a number");
+        assert!((objf - result.objf()).abs() < 1e-9);
+        for key in [
+            "data",
+            "error_models",
+            "prior",
+            "theta",
+            "psi",
+            "weights",
+            "status",
+            "cyclelog",
+            "posterior",
+            "predictions",
+        ] {
+            assert!(!json[key].is_null(), "{key} is missing");
+        }
         Ok(())
     }
 }

@@ -88,9 +88,9 @@ impl NPSolution {
 
     /// Replace the weights, keeping this solution's Ψ and log-likelihood.
     ///
-    /// This breaks the invariant on purpose: the error-model optimization has always adopted a
-    /// better Ψ while keeping the weights from before it. Whether the weights should follow is
-    /// an open question (LAPKB/PMcore#334); dropping this call is all it takes to change that.
+    /// This breaks the invariant on purpose, so that results match earlier versions: the
+    /// error-model optimization adopts a better Ψ but keeps the weights from before it.
+    /// LAPKB/PMcore#341 changes that.
     pub(crate) fn with_stale_weights(self, weights: Weights) -> Self {
         Self { weights, ..self }
     }

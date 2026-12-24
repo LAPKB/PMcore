@@ -87,7 +87,7 @@ impl Theta {
 
     /// Modify the [Theta::matrix] to only include the rows specified by `indices`
     pub(crate) fn filter_indices(&mut self, indices: &[usize]) {
-        let matrix = self.matrix.to_owned();
+        let matrix = &self.matrix;
 
         let new = Mat::from_fn(indices.len(), matrix.ncols(), |r, c| {
             *matrix.get(indices[r], c)

@@ -49,13 +49,12 @@ fn problem_with_error(lambda: f64) -> Result<EstimationProblem<ODE, NonParametri
 }
 
 /// Tries a point on either side of every support point, in each parameter.
-#[derive(Clone)]
-struct Neighbours {
+struct Neighbors {
     step: f64,
     max_cycles: usize,
 }
 
-impl Neighbours {
+impl Neighbors {
     fn new() -> Self {
         Self {
             step: 0.1,
@@ -64,7 +63,7 @@ impl Neighbours {
     }
 }
 
-impl NonParametricRunner for Neighbours {
+impl NonParametricRunner for Neighbors {
     fn step<E: Equation>(&mut self, state: &mut FitState<E>) -> Result<NPSolution> {
         let theta = match state.solution() {
             None => state.prior().clone(),
@@ -105,7 +104,7 @@ impl NonParametricRunner for Neighbours {
 
 #[test]
 fn a_custom_runner_gets_the_whole_engine() -> Result<()> {
-    let result = problem()?.fit_with(Neighbours::new())?;
+    let result = problem()?.fit_with(Neighbors::new())?;
     assert_eq!(result.stop_reason(), Some(StopReason::Converged));
 
     // It's a sound algorithm, so it finds a fit about as good as NPAG's.
@@ -126,9 +125,9 @@ fn a_custom_runner_gets_the_whole_engine() -> Result<()> {
         9
     );
 
-    let capped = Neighbours {
+    let capped = Neighbors {
         max_cycles: 2,
-        ..Neighbours::new()
+        ..Neighbors::new()
     };
     let result = problem()?.fit_with(capped)?;
     assert_eq!(result.cycles(), 2);
@@ -138,7 +137,7 @@ fn a_custom_runner_gets_the_whole_engine() -> Result<()> {
 
 #[test]
 fn a_custom_runner_can_be_stepped_stopped_and_chained() -> Result<()> {
-    let mut fit = problem()?.fit_controller(Neighbours::new())?;
+    let mut fit = problem()?.fit_controller(Neighbors::new())?;
     let mut seen = 0;
     while let Some(cycle) = fit.step()? {
         seen = cycle.cycle();
@@ -151,7 +150,7 @@ fn a_custom_runner_can_be_stepped_stopped_and_chained() -> Result<()> {
 
     let first = fit.into_result()?;
     let objf = first.objf();
-    let second = first.chain(Neighbours::new())?;
+    let second = first.chain(Neighbors::new())?;
     assert!(second.objf() <= objf + 1e-6);
     Ok(())
 }
@@ -167,7 +166,7 @@ impl<E: Equation + EquationMetadataSource> Algorithm<E, NonParametric> for Combi
         assert_eq!(problem.prior().nspp(), 20);
         problem
             .fit_with(NPAG::new().progress(false).max_cycles(3))?
-            .chain(Neighbours::new())
+            .chain(Neighbors::new())
     }
 }
 
@@ -239,10 +238,7 @@ impl NonParametricRunner for Faulty {
 fn a_faulty_step_is_reported_and_leaves_the_fit_as_it_was() -> Result<()> {
     for (fault, message) in [
         (Fault::Error, "on purpose"),
-        (
-            Fault::NoPoints,
-            "returned a solution without support points",
-        ),
+        (Fault::NoPoints, "solution has no support points"),
         (Fault::WrongSubjects, "2 subjects, but the data has 3"),
         (Fault::WrongParameters, "other parameters"),
     ] {

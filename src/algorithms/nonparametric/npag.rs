@@ -25,7 +25,7 @@ pub struct NPAG {
     /// The fit has stalled, and the grid is refined, once the log-likelihood changes by at most
     /// this much in a cycle.
     ///
-    /// The cycle log reports the change in −2 × log-likelihood
+    /// The cycle log reports the change in -2 × log-likelihood
     /// ([`delta_objf`](crate::estimation::nonparametric::NPCycle::delta_objf)), twice as large.
     #[serde(alias = "objective_tolerance")]
     pub log_likelihood_tolerance: f64,

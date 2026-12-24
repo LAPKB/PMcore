@@ -29,12 +29,12 @@ use crate::estimation::{EstimationProblem, NonParametric};
 /// use pmcore::prelude::*;
 ///
 /// /// Each cycle, tries a point on either side of every support point in each parameter.
-/// struct Neighbours {
+/// struct Neighbors {
 ///     /// Distance to the new points, as a fraction of each parameter's range.
 ///     step: f64,
 /// }
 ///
-/// impl NonParametricRunner for Neighbours {
+/// impl NonParametricRunner for Neighbors {
 ///     fn step<E: Equation>(&mut self, state: &mut FitState<E>) -> Result<NPSolution> {
 ///         let theta = match state.solution() {
 ///             // The first cycle evaluates the prior.
@@ -72,7 +72,7 @@ use crate::estimation::{EstimationProblem, NonParametric};
 /// }
 ///
 /// # fn run(problem: EstimationProblem<pmcore::prelude::ODE, NonParametric>) -> Result<()> {
-/// let result = problem.fit_with(Neighbours { step: 0.1 })?;
+/// let result = problem.fit_with(Neighbors { step: 0.1 })?;
 /// # let _ = result; Ok(())
 /// # }
 /// ```

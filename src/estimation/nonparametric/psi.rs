@@ -86,7 +86,7 @@ impl Psi {
     }
 
     pub(crate) fn filter_column_indices(&mut self, indices: &[usize]) {
-        let matrix = self.matrix.to_owned();
+        let matrix = &self.matrix;
 
         let new = Mat::from_fn(matrix.nrows(), indices.len(), |r, c| {
             *matrix.get(r, indices[c])

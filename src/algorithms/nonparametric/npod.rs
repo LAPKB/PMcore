@@ -20,7 +20,7 @@ pub struct NPOD {
     pub max_cycles: usize,
     /// Converged once the log-likelihood changes by at most this much in a cycle.
     ///
-    /// The cycle log reports the change in −2 × log-likelihood
+    /// The cycle log reports the change in -2 × log-likelihood
     /// ([`delta_objf`](crate::estimation::nonparametric::NPCycle::delta_objf)), twice as large.
     pub log_likelihood_tolerance: f64,
     /// Minimum distance between a new candidate point and the existing support points.

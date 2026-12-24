@@ -265,7 +265,6 @@ impl<E: Equation> FitState<E> {
             self.error_models.clone(),
             theta.clone(),
             solution.weights().clone(),
-            theta.nspp(),
             delta_objf,
             self.status.clone(),
         ));
@@ -296,29 +295,26 @@ impl<E: Equation> FitState<E> {
         )
     }
 
-    /// Fail if a runner returned a solution that doesn't fit this problem.
+    /// Fail if `solution` doesn't fit this problem.
     fn check(&self, solution: NPSolution) -> Result<NPSolution> {
         let (theta, prior) = (solution.theta(), &self.prior);
-        ensure!(
-            theta.nspp() > 0,
-            "The algorithm returned a solution without support points"
-        );
+        ensure!(theta.nspp() > 0, "The solution has no support points");
         ensure!(
             theta.matrix().ncols() == theta.parameters().len(),
-            "The algorithm returned support points with {} values for {} parameters",
+            "The support points have {} values for {} parameters",
             theta.matrix().ncols(),
             theta.parameters().len()
         );
         ensure!(
             theta.parameters() == prior.parameters(),
-            "The algorithm returned a solution for other parameters ({:?}) than the prior's ({:?})",
+            "The solution is for other parameters ({:?}) than the prior's ({:?})",
             theta.param_names(),
             prior.param_names()
         );
         let (nsub, expected) = (solution.psi().nsub(), self.data.subjects().len());
         ensure!(
             nsub == expected,
-            "The algorithm returned a solution for {nsub} subjects, but the data has {expected}"
+            "The solution is for {nsub} subjects, but the data has {expected}"
         );
         Ok(solution)
     }
@@ -421,7 +417,7 @@ impl<E: Equation> FitState<E> {
         tracing::debug!("Top {} most likely support points:", TAKE);
         for (i, support_point, preds, ll) in results.iter().take(TAKE) {
             tracing::debug!("\tSupport point #{}: {:?}", i, support_point);
-            tracing::debug!("\t\tLog-likelihood: {:?}", ll);
+            tracing::debug!("\t\tLikelihood: {:?}", ll);
             tracing::debug!(
                 "\t\tTimes: {:?}",
                 preds.iter().map(|x| x.time()).collect::<Vec<f64>>()
@@ -493,21 +489,16 @@ impl<E: Equation> Fit<E> {
     pub(crate) fn start(state: FitState<E>, runner: impl NonParametricRunner) -> Result<Self> {
         let fit = Self::new(state, runner);
         if fit.max_cycles > 1 {
-            fit.watch_stop_file()
+            fit.watch_stop_file_at(STOP_FILE)
         } else {
             Ok(fit)
         }
     }
 
-    /// Also stop after any cycle at which a [`STOP_FILE`] exists in the working directory.
+    /// Also stop after any cycle at which a file exists at `path`.
     ///
-    /// A stop file left over from an earlier run is removed now, so it can't end this one
-    /// before it starts.
-    pub(crate) fn watch_stop_file(self) -> Result<Self> {
-        self.watch_stop_file_at(STOP_FILE)
-    }
-
-    /// Like [`watch_stop_file`](Self::watch_stop_file), but for a stop file at `path`.
+    /// A file left over from an earlier run is removed now, so it can't end this one before it
+    /// starts.
     fn watch_stop_file_at(mut self, path: impl Into<PathBuf>) -> Result<Self> {
         let path = path.into();
         if path.exists() {
@@ -568,7 +559,7 @@ impl<E: Equation> Fit<E> {
             return Some(StopReason::MaxCycles);
         }
         if self.stop_file.as_deref().is_some_and(Path::exists) {
-            tracing::warn!("Stopfile detected - breaking");
+            tracing::warn!("Stop file detected, stopping after this cycle");
             return Some(StopReason::StopFile);
         }
         None
