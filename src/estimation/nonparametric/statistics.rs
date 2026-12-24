@@ -128,7 +128,6 @@ pub fn posterior_mean_median(
         psi_norm.push_row(row_norm.view())?;
     }
     if psi_norm.iter().any(|&x| x.is_nan()) {
-        dbg!(&psi);
         bail!("NaN values found in psi_norm");
     };
 

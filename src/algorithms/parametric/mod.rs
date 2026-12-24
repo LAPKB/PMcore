@@ -5,17 +5,19 @@
 //!
 //! # Algorithm Selection
 //!
-//! Use the [`ParametricAlgorithm`] enum to select and configure an algorithm. Each variant
-//! wraps its algorithm-specific configuration struct (e.g. [`SaemConfig`]).
+//! Each algorithm is a struct that holds its settings: [`SAEM`]. The [`ParametricAlgorithm`]
+//! enum is for choosing one at runtime.
 //!
 //! Note: the parametric fitting machinery is not yet implemented. Constructing a problem and
-//! calling [`fit_with`](crate::estimation::EstimationProblem::fit_with) with a
-//! [`ParametricAlgorithm`] type-checks today, but running it will panic until the SAEM solver
+//! calling [`fit_with`](crate::estimation::EstimationProblem::fit_with) with an
+//! algorithm type-checks today, but running it will panic until the SAEM solver
 //! is implemented.
 
-pub mod saem_config;
+pub mod saem;
 
-pub use saem_config::SaemConfig;
+#[allow(deprecated)]
+pub use saem::SaemConfig;
+pub use saem::SAEM;
 
 use crate::algorithms::Algorithm;
 use crate::estimation::{EstimationProblem, Parametric};
@@ -25,76 +27,52 @@ use pharmsol::prelude::simulator::Equation;
 
 /// The parametric algorithms supported by PMcore.
 ///
-/// Use the constructors to select an algorithm with its default configuration:
-///
-/// ```no_run
-/// use pmcore::prelude::*;
-///
-/// // Default SAEM configuration.
-/// let algorithm = ParametricAlgorithm::saem();
-/// ```
-///
-/// To customize an algorithm, build its configuration struct (which exposes only the
-/// setters valid for that algorithm) and pass it directly to
+/// To run an algorithm, pass its struct straight to
 /// [`fit_with`](crate::estimation::EstimationProblem::fit_with):
 ///
 /// ```no_run
 /// use pmcore::prelude::*;
 ///
 /// // SAEM with a custom iteration schedule and seed.
-/// let config = SaemConfig::new()
+/// let algorithm = SAEM::new()
 ///     .k1_iterations(500)
 ///     .k2_iterations(200)
 ///     .seed(42);
-/// // `problem.fit_with(config)` accepts the config directly.
+/// // `problem.fit_with(algorithm)` accepts it directly.
 /// ```
 ///
-/// [`SaemConfig`] implements [`Algorithm`] by delegating to the matching enum variant, so
-/// configs can be passed to `fit_with` without converting them first.
+/// Use this enum when the algorithm is only known at runtime. Every algorithm converts into it.
 #[derive(Debug, Clone)]
 pub enum ParametricAlgorithm {
     /// Stochastic Approximation Expectation-Maximization.
-    Saem(SaemConfig),
+    Saem(SAEM),
 }
 
 impl Default for ParametricAlgorithm {
     fn default() -> Self {
-        Self::saem()
+        SAEM::default().into()
     }
 }
 
-impl From<SaemConfig> for ParametricAlgorithm {
-    fn from(config: SaemConfig) -> Self {
-        Self::Saem(config)
+impl From<SAEM> for ParametricAlgorithm {
+    fn from(algorithm: SAEM) -> Self {
+        Self::Saem(algorithm)
     }
 }
 
-impl ParametricAlgorithm {
-    /// The Stochastic Approximation Expectation-Maximization (SAEM) algorithm with its
-    /// default configuration.
-    pub fn saem() -> Self {
-        Self::Saem(SaemConfig::default())
-    }
-}
-
-impl<E: Equation + Send + 'static> Algorithm<E, Parametric> for ParametricAlgorithm {
+/// Every parametric algorithm can be fitted directly.
+impl<E, A> Algorithm<E, Parametric> for A
+where
+    E: Equation,
+    A: Into<ParametricAlgorithm>,
+{
     type Output = ParametricResult<E>;
 
     fn fit(self, _problem: EstimationProblem<E, Parametric>) -> Result<Self::Output> {
-        match self {
-            Self::Saem(_config) => {
+        match self.into() {
+            ParametricAlgorithm::Saem(_) => {
                 unimplemented!("SAEM fitting is not yet implemented")
             }
         }
-    }
-}
-
-// `SaemConfig` delegates to the matching `ParametricAlgorithm` variant so it can be passed
-// directly to `fit_with`, keeping its setters compile-time checked.
-impl<E: Equation + Send + 'static> Algorithm<E, Parametric> for SaemConfig {
-    type Output = ParametricResult<E>;
-
-    fn fit(self, problem: EstimationProblem<E, Parametric>) -> Result<Self::Output> {
-        ParametricAlgorithm::from(self).fit(problem)
     }
 }

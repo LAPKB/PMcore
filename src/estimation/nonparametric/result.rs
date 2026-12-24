@@ -3,12 +3,15 @@ use std::path::Path;
 use pharmsol::Equation;
 use serde::Serialize;
 
-use crate::algorithms::Status;
-use crate::estimation::nonparametric::{CycleLog, NPPredictions, Posterior, Psi, Theta, Weights};
+use crate::algorithms::{Status, StopReason};
+use crate::estimation::nonparametric::{
+    CycleLog, NPPredictions, Posterior, PredictionGrid, Psi, Theta, Weights,
+};
 
 use pharmsol::{AssayErrorModels, Data};
 
-/// Contains the results of a nonparametric estimation, including the final parameter
+/// The result of a non-parametric fit: the support points, their weights and likelihoods, the
+/// objective function and the cycle log.
 #[derive(Debug)]
 pub struct NonParametricResult<E: Equation> {
     equation: E,
@@ -58,6 +61,7 @@ impl<E: Equation> NonParametricResult<E> {
         self.cycles
     }
 
+    /// The objective function, -2 × log-likelihood (`neg2ll` in `cycles.csv`).
     pub fn objf(&self) -> f64 {
         self.objf
     }
@@ -66,14 +70,21 @@ impl<E: Equation> NonParametricResult<E> {
         self.status.converged()
     }
 
-    pub fn get_theta(&self) -> &Theta {
+    /// Why the fit stopped, or `None` if the result was taken from a fit that was still running
+    /// (see [`FitController::into_result`](crate::algorithms::nonparametric::FitController::into_result)).
+    pub fn stop_reason(&self) -> Option<StopReason> {
+        self.status.stop_reason()
+    }
+
+    /// The optimized support points.
+    pub fn theta(&self) -> &Theta {
         &self.theta
     }
 
     /// The prior distribution ([`Theta`]) that seeded the algorithm.
     ///
     /// This is the initial set of support points, as opposed to the optimized
-    /// solution returned by [`get_theta`](Self::get_theta).
+    /// solution returned by [`theta`](Self::theta).
     pub fn prior(&self) -> &Theta {
         &self.prior
     }
@@ -95,12 +106,15 @@ impl<E: Equation> NonParametricResult<E> {
     /// Uses the optimized theta as the prior for the new run. Keeps the same
     /// equation, data, and error models. Consumes `self`.
     ///
+    /// The number of cycles, cycle log, stop reason and prior of the new result describe only
+    /// the new fit.
+    ///
     /// # Example
     ///
     /// ```ignore
     /// let result = problem
-    ///     .fit_with(NpagConfig::new().max_cycles(100))?
-    ///     .chain(NpodConfig::new().max_cycles(50))?;
+    ///     .fit_with(NPAG::new().max_cycles(100))?
+    ///     .chain(NPOD::new().max_cycles(50))?;
     /// ```
     pub fn chain<A>(self, algorithm: A) -> anyhow::Result<NonParametricResult<E>>
     where
@@ -142,9 +156,9 @@ impl<E: Equation> NonParametricResult<E> {
     /// Compute predictions on demand. Nothing is cached on the result; callers
     /// that need the predictions repeatedly should hold on to the returned
     /// value themselves.
-    pub fn predictions(&self, idelta: f64, tad: f64) -> anyhow::Result<NPPredictions> {
+    pub fn predictions(&self, grid: PredictionGrid) -> anyhow::Result<NPPredictions> {
         let posterior = self.posterior()?;
-        self.predictions_with(&posterior, idelta, tad)
+        self.predictions_with(&posterior, grid)
     }
 
     /// Like [`predictions`](Self::predictions), but reuses an already-computed
@@ -152,8 +166,7 @@ impl<E: Equation> NonParametricResult<E> {
     fn predictions_with(
         &self,
         posterior: &Posterior,
-        idelta: f64,
-        tad: f64,
+        grid: PredictionGrid,
     ) -> anyhow::Result<NPPredictions> {
         NPPredictions::calculate(
             &self.equation,
@@ -162,8 +175,7 @@ impl<E: Equation> NonParametricResult<E> {
             &self.weights,
             posterior,
             &self.error_models,
-            idelta,
-            tad,
+            grid,
         )
     }
 
@@ -317,10 +329,9 @@ impl<E: Equation> NonParametricResult<E> {
     /// Compute and write the population and posterior predictions to a CSV file
     /// readable by Pmetrics.
     ///
-    /// `idelta` is the interval used to densify the prediction grid and `tad` is
-    /// the additional time after the last event to simulate.
-    pub fn write_predictions(&self, path: &Path, idelta: f64, tad: f64) -> anyhow::Result<()> {
-        let predictions = self.predictions(idelta, tad)?;
+    /// `grid` sets the prediction times; see [`PredictionGrid`].
+    pub fn write_predictions(&self, path: &Path, grid: PredictionGrid) -> anyhow::Result<()> {
+        let predictions = self.predictions(grid)?;
         predictions.write(path)
     }
 
@@ -328,11 +339,11 @@ impl<E: Equation> NonParametricResult<E> {
     ///
     /// This includes the data, error models, prior, optimized support points,
     /// likelihoods, weights, objective function, status, cycle log, posterior
-    /// probabilities, and predictions. `idelta` and `tad` control the density of
-    /// the embedded predictions (see [`predictions`](Self::predictions)).
-    pub fn write_json(&self, path: &Path, idelta: f64, tad: f64) -> anyhow::Result<()> {
+    /// probabilities, and predictions. `grid` sets the prediction times; see
+    /// [`PredictionGrid`].
+    pub fn write_json(&self, path: &Path, grid: PredictionGrid) -> anyhow::Result<()> {
         let posterior = self.posterior()?;
-        let predictions = self.predictions_with(&posterior, idelta, tad)?;
+        let predictions = self.predictions_with(&posterior, grid)?;
         self.write_json_with(path, &posterior, &predictions)
     }
 
@@ -377,26 +388,33 @@ impl<E: Equation> NonParametricResult<E> {
     /// - `cycles.csv` — cycle log
     ///
     /// Use [`write_json`](Self::write_json) to explicitly write the complete result.
-    /// `idelta` and `tad` control the density of the predictions (see
-    /// [`predictions`](Self::predictions)).
+    /// `grid` sets the prediction times; see [`PredictionGrid`].
+    ///
+    /// The predictions are written last. If they fail, for example because `grid` is invalid,
+    /// this returns the error, but the other files are written and there is no `pred.csv`.
     pub fn write_outputs(
         &self,
         directory: impl AsRef<Path>,
-        idelta: f64,
-        tad: f64,
+        grid: PredictionGrid,
     ) -> anyhow::Result<()> {
         let dir = directory.as_ref();
         std::fs::create_dir_all(dir)?;
 
-        // Compute the expensive artifacts a single time and reuse them.
-        let posterior = self.posterior()?;
-        let predictions = self.predictions_with(&posterior, idelta, tad)?;
+        // If the predictions fail, don't leave those of an earlier run next to the new files.
+        let pred_path = dir.join("pred.csv");
+        if pred_path.exists() {
+            std::fs::remove_file(&pred_path)?;
+        }
 
+        let posterior = self.posterior()?;
         self.write_theta(&dir.join("theta.csv"))?;
         self.write_posterior_with(&dir.join("posterior.csv"), &posterior)?;
-        predictions.write(&dir.join("pred.csv"))?;
         self.write_covariates(&dir.join("covs.csv"))?;
         self.write_cycles(&dir.join("cycles.csv"))?;
+
+        // Last, so that an invalid `grid` or a failed simulation doesn't cost the other files.
+        let predictions = self.predictions_with(&posterior, grid)?;
+        predictions.write(&pred_path)?;
 
         tracing::info!("Results written to {}", dir.display());
         Ok(())
@@ -424,105 +442,49 @@ struct NonParametricResultJson<'a> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::algorithms::nonparametric::{NpagConfig, NpodConfig};
-    use crate::estimation::EstimationProblem;
-    use crate::model::ParameterSpace;
-    use pharmsol::equation::metadata;
-    use pharmsol::prelude::data::{AssayErrorModel, AssayErrorModels};
-    use pharmsol::{ErrorPoly, SubjectBuilderExt};
+    use crate::algorithms::nonparametric::testing::{
+        data, equation, error_models, parameters, problem,
+    };
+    use crate::prelude::*;
 
-    fn minimal_ode() -> pharmsol::ODE {
-        pharmsol::equation::ODE::new(
-            |x, p, _t, dx, b, _rateiv, _cov| {
-                let ke = p[0];
-                dx[0] = -ke * x[0] + b[0];
-            },
-            |_p, _t, _cov| pharmsol::lag! {},
-            |_p, _t, _cov| pharmsol::fa! {},
-            |_p, _t, _cov, _x| {},
-            |x, p, _t, _cov, y| {
-                let v = p[1];
-                y[0] = x[0] / v;
-            },
-        )
-        .with_nstates(1)
-        .with_ndrugs(1)
-        .with_nout(1)
-        .with_metadata(
-            metadata::new("chain_test")
-                .parameters(["ke", "v"])
-                .states(["central"])
-                .outputs(["cp"])
-                .route(pharmsol::equation::Route::bolus("iv").to_state("central")),
-        )
-        .expect("metadata should validate")
-    }
-
-    fn minimal_data() -> pharmsol::Data {
-        let subject = pharmsol::Subject::builder("1")
-            .bolus(0.0, 100.0, "iv")
-            .observation(1.0, 10.0, "cp")
-            .observation(2.0, 8.0, "cp")
-            .build();
-        pharmsol::Data::new(vec![subject])
+    /// The fixture's model with `data`, starting from `points` Sobol points.
+    fn problem_from(
+        data: Data,
+        points: usize,
+    ) -> anyhow::Result<EstimationProblem<ODE, NonParametric>> {
+        let prior = Theta::sobol_with_seed(&parameters(), points, 42)?;
+        EstimationProblem::nonparametric(equation(), data, prior, error_models())
     }
 
     #[test]
     fn chain_npag_to_npod_preserves_support_points() {
-        let ode = minimal_ode();
-        let data = minimal_data();
-        let params = ParameterSpace::bounded()
-            .add("ke", 0.001, 3.0)
-            .add("v", 25.0, 250.0);
-        let prior = Theta::sobol_default(&params).unwrap();
-        let err = AssayErrorModels::new()
-            .add(
-                "cp",
-                AssayErrorModel::additive(ErrorPoly::new(0.0, 0.5, 0.0, 0.0), 0.0),
-            )
-            .unwrap();
-
-        let r1 = EstimationProblem::nonparametric(ode, data, prior, err)
+        let r1 = problem()
             .unwrap()
-            .fit_with(NpagConfig::new().max_cycles(2))
+            .fit_with(NPAG::new().max_cycles(2))
             .unwrap();
 
-        let n_spp = r1.get_theta().nspp();
+        let n_spp = r1.theta().nspp();
         assert!(n_spp > 0, "NPAG should produce support points");
 
         // Chain into NPOD — should complete without error
-        let r2 = r1.chain(NpodConfig::new().max_cycles(1)).unwrap();
+        let r2 = r1.chain(NPOD::new().max_cycles(1)).unwrap();
 
-        assert!(r2.get_theta().nspp() > 0);
+        assert!(r2.theta().nspp() > 0);
         assert_eq!(r2.data().subjects().len(), 1);
         assert_eq!(r2.cycles(), 1);
     }
 
     #[test]
     fn chain_npag_to_npag_maintains_or_improves_objf() {
-        let ode = minimal_ode();
-        let data = minimal_data();
-        let params = ParameterSpace::bounded()
-            .add("ke", 0.001, 3.0)
-            .add("v", 25.0, 250.0);
-        let prior = Theta::sobol_with_seed(&params, 5, 42).unwrap();
-        let err = AssayErrorModels::new()
-            .add(
-                "cp",
-                AssayErrorModel::additive(ErrorPoly::new(0.0, 0.5, 0.0, 0.0), 0.0),
-            )
-            .unwrap();
-
-        let r1 = EstimationProblem::nonparametric(ode, data, prior, err)
+        let r1 = problem_from(data(), 5)
             .unwrap()
-            .fit_with(NpagConfig::new().max_cycles(5))
+            .fit_with(NPAG::new().max_cycles(5))
             .unwrap();
 
         let objf1 = r1.objf();
 
         // Chain into another NPAG run
-        let r2 = r1.chain(NpagConfig::new().max_cycles(3)).unwrap();
+        let r2 = r1.chain(NPAG::new().max_cycles(3)).unwrap();
 
         // Second run should not regress significantly
         assert!(
@@ -535,27 +497,14 @@ mod tests {
 
     #[test]
     fn chain_npag_to_npod_with_unconverged_result() {
-        let ode = minimal_ode();
-        let data = minimal_data();
-        let params = ParameterSpace::bounded()
-            .add("ke", 0.001, 3.0)
-            .add("v", 25.0, 250.0);
-        let prior = Theta::sobol_with_seed(&params, 5, 42).unwrap();
-        let err = AssayErrorModels::new()
-            .add(
-                "cp",
-                AssayErrorModel::additive(ErrorPoly::new(0.0, 0.5, 0.0, 0.0), 0.0),
-            )
-            .unwrap();
-
         // Run only 1 cycle — will be unconverged
-        let r1 = EstimationProblem::nonparametric(ode, data, prior, err)
+        let r1 = problem_from(data(), 5)
             .unwrap()
-            .fit_with(NpagConfig::new().max_cycles(1))
+            .fit_with(NPAG::new().max_cycles(1))
             .unwrap();
 
         // Chaining from unconverged should still work
-        let r2 = r1.chain(NpodConfig::new().max_cycles(1));
+        let r2 = r1.chain(NPOD::new().max_cycles(1));
         assert!(
             r2.is_ok(),
             "Chaining from unconverged result should succeed"
@@ -566,9 +515,8 @@ mod tests {
     fn predictions_include_assay_variance_at_each_prediction() {
         use pharmsol::Censor;
 
-        let ode = minimal_ode();
         // The second observation carries its own error polynomial
-        let data = pharmsol::Data::new(vec![pharmsol::Subject::builder("1")
+        let data = Data::new(vec![Subject::builder("1")
             .bolus(0.0, 100.0, "iv")
             .observation(1.0, 10.0, "cp")
             .observation_with_error(
@@ -579,23 +527,13 @@ mod tests {
                 Censor::None,
             )
             .build()]);
-        let params = ParameterSpace::bounded()
-            .add("ke", 0.001, 3.0)
-            .add("v", 25.0, 250.0);
-        let prior = Theta::sobol_with_seed(&params, 20, 42).unwrap();
-        let err = AssayErrorModels::new()
-            .add(
-                "cp",
-                AssayErrorModel::additive(ErrorPoly::new(0.0, 0.5, 0.0, 0.0), 0.0),
-            )
-            .unwrap();
 
-        let result = EstimationProblem::nonparametric(ode, data, prior, err)
+        let result = problem_from(data, 20)
             .unwrap()
-            .fit_with(NpagConfig::new().max_cycles(3))
+            .fit_with(NPAG::new().max_cycles(3))
             .unwrap();
 
-        let predictions = result.predictions(0.0, 0.0).unwrap();
+        let predictions = result.predictions(PredictionGrid::new()).unwrap();
         let rows = predictions.predictions();
         assert_eq!(rows.len(), 2);
 
@@ -652,5 +590,96 @@ mod tests {
             "id,time,outeq,block,obs,cens,pop_mean,pop_median,post_mean,post_median,\
              pop_mean_var,pop_median_var,post_mean_var,post_median_var"
         );
+    }
+
+    #[test]
+    fn prediction_grid_adds_times_at_an_interval_up_to_tad_after_the_last_dose(
+    ) -> anyhow::Result<()> {
+        let result = problem()?.fit_with(NPAG::new().progress(false).max_cycles(3))?;
+        let times = |grid: PredictionGrid| -> anyhow::Result<Vec<f64>> {
+            Ok(result
+                .predictions(grid)?
+                .predictions()
+                .iter()
+                .map(|row| row.time())
+                .collect())
+        };
+
+        // The fixture's subject has a dose at 0 and observations at 1 and 2.
+        assert_eq!(times(PredictionGrid::new())?, [1.0, 2.0]);
+        // Without `tad`, the grid ends at the last dose.
+        assert_eq!(times(PredictionGrid::every(0.5))?, [0.0, 1.0, 2.0]);
+        let grid = times(PredictionGrid::every(0.5).tad(12.0))?;
+        let expected: Vec<f64> = (0..=24).map(|i| i as f64 * 0.5).collect();
+        assert_eq!(grid, expected);
+        // `tad` only adds times: the observation at 2 stays although it is past the grid.
+        assert_eq!(
+            times(PredictionGrid::every(0.5).tad(0.5))?,
+            [0.0, 0.5, 1.0, 2.0]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn an_invalid_prediction_grid_is_an_error_and_costs_no_other_output() -> anyhow::Result<()> {
+        let result = problem()?.fit_with(NPAG::new().progress(false).max_cycles(1))?;
+        for grid in [
+            PredictionGrid::new().tad(12.0),
+            PredictionGrid::every(0.0),
+            PredictionGrid::every(-0.5),
+            PredictionGrid::every(1e-9),
+            PredictionGrid::every(f64::NAN),
+            PredictionGrid::every(f64::INFINITY),
+            PredictionGrid::every(0.5).tad(-1.0),
+            PredictionGrid::every(0.5).tad(f64::NAN),
+        ] {
+            assert!(result.predictions(grid).is_err(), "{grid:?}");
+        }
+
+        let dir = std::env::temp_dir().join(format!("pmcore-bad-grid-{}", std::process::id()));
+        result.write_outputs(&dir, PredictionGrid::new())?;
+        assert!(dir.join("pred.csv").exists());
+        let written = result.write_outputs(&dir, PredictionGrid::new().tad(12.0));
+        let stale_predictions = dir.join("pred.csv").exists();
+        let theta_exists = dir.join("theta.csv").exists();
+        let cycles_exist = dir.join("cycles.csv").exists();
+        std::fs::remove_dir_all(&dir)?;
+        assert!(written.is_err());
+        assert!(theta_exists && cycles_exist);
+        assert!(
+            !stale_predictions,
+            "predictions of the earlier run are gone"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn write_json_contains_the_complete_result() -> anyhow::Result<()> {
+        let result = problem()?.fit_with(NPAG::new().progress(false).max_cycles(2))?;
+        let dir = std::env::temp_dir().join(format!("pmcore-json-{}", std::process::id()));
+        let path = dir.join("result.json");
+        result.write_json(&path, PredictionGrid::new())?;
+        let json = std::fs::read_to_string(&path)?;
+        std::fs::remove_dir_all(&dir)?;
+
+        let json: serde_json::Value = serde_json::from_str(&json)?;
+        assert_eq!(json["cycles"], 2);
+        let objf = json["objf"].as_f64().expect("objf is a number");
+        assert!((objf - result.objf()).abs() < 1e-9);
+        for key in [
+            "data",
+            "error_models",
+            "prior",
+            "theta",
+            "psi",
+            "weights",
+            "status",
+            "cyclelog",
+            "posterior",
+            "predictions",
+        ] {
+            assert!(!json[key].is_null(), "{key} is missing");
+        }
+        Ok(())
     }
 }

@@ -7,6 +7,9 @@
 //! - NPAG (Non-Parametric Adaptive Grid)
 //! - NPOD (Non-Parametric Optimal Design)
 //! - NPMAP (Maximum a posteriori reweighting)
+//! - NCNPAG (Non-collapsing NPAG)
+//!
+//! You can also write your own: see [algorithms::nonparametric].
 //!
 //! ## Parametric Algorithms (planned)
 //! Represent the population distribution with a parametric form (e.g. a normal distribution) and
@@ -58,23 +61,30 @@ pub mod prelude {
     pub use super::HashMap;
     pub use super::Result;
     pub use crate::algorithms;
-    pub use crate::algorithms::Algorithm;
+    pub use crate::algorithms::{Algorithm, StopReason};
 
     pub use crate::estimation::NonParametric;
     pub use crate::estimation::Parametric;
     pub use crate::estimation::{
-        ErrorModels, EstimationProblem, FitProgress, NcnpagConfig, NonParametricAlgorithm,
-        NonparametricCycleProgress, NpagConfig, NpmapConfig, NpodConfig, ParametricAlgorithm,
-        SaemConfig,
+        EstimationProblem, NonParametricAlgorithm, ParametricAlgorithm, NCNPAG, NPAG, NPMAP, NPOD,
+        SAEM,
     };
+
+    // The former names of the algorithms
+    #[allow(deprecated)]
+    pub use crate::estimation::{NcnpagConfig, NpagConfig, NpmapConfig, NpodConfig, SaemConfig};
 
     pub use crate::model::parameter_space::{
         BoundedParameter, Parameter, ParameterScale, ParameterSpace, UnboundedParameter,
     };
 
-    pub use crate::algorithms::nonparametric::{CycleFlow, FitController, FitObserver};
+    pub use crate::algorithms::nonparametric::{
+        ErrorModelOptimizer, ErrorModelOptimizerConfig, FitController, FitState, IntoRunner,
+        NPSolution, NonParametricRunner,
+    };
     pub use crate::estimation::nonparametric::{
-        CycleLog, NPCycle, NPPredictions, NonParametricResult, Posterior, Psi, Theta, Weights,
+        CycleLog, NPCycle, NPPredictions, NonParametricResult, Posterior, PredictionGrid, Psi,
+        Theta, Weights, ZeroProbabilityError,
     };
     pub use crate::iov::{DiffusionConfig, DiffusionOptimize, DiffusionResult};
     pub use crate::model::{EquationMetadataSource, ModelMetadata};
