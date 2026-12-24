@@ -1,4 +1,3 @@
-pub mod error_models;
 pub mod nonparametric;
 pub mod problem;
 
@@ -9,5 +8,4 @@ pub use crate::algorithms::{
     nonparametric::{NcnpagConfig, NpagConfig, NpmapConfig, NpodConfig},
     parametric::SaemConfig,
 };
-pub use error_models::ErrorModels;
 pub use problem::{EstimationProblem, Framework, NonParametric, Parametric, ParametricBuilder};

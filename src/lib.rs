@@ -66,8 +66,8 @@ pub mod prelude {
     pub use crate::estimation::NonParametric;
     pub use crate::estimation::Parametric;
     pub use crate::estimation::{
-        ErrorModels, EstimationProblem, NonParametricAlgorithm, ParametricAlgorithm, NCNPAG, NPAG,
-        NPMAP, NPOD, SAEM,
+        EstimationProblem, NonParametricAlgorithm, ParametricAlgorithm, NCNPAG, NPAG, NPMAP, NPOD,
+        SAEM,
     };
 
     // The former names of the algorithms
