@@ -1,6 +1,6 @@
 //! A small one-compartment problem shared by the unit tests of the non-parametric algorithms.
 
-use pharmsol::equation::ODE;
+use pharmsol::equation::{ModelMetadata, ODE};
 use pharmsol::{fa, fetch_params, lag, Subject, SubjectBuilderExt};
 
 use crate::prelude::*;
@@ -25,14 +25,17 @@ pub(crate) fn equation() -> ODE {
     .with_nstates(1)
     .with_ndrugs(1)
     .with_nout(1)
-    .with_metadata(
-        pharmsol::equation::metadata::new("nonparametric_test")
-            .parameters(["ke", "v"])
-            .states(["central"])
-            .outputs(["cp"])
-            .route(pharmsol::equation::Route::bolus("iv").to_state("central")),
-    )
+    .with_metadata(metadata())
     .expect("metadata attachment should validate")
+}
+
+/// The names of the parameters, state, output and route of [`equation`].
+pub(crate) fn metadata() -> ModelMetadata {
+    pharmsol::equation::metadata::new("nonparametric_test")
+        .parameters(["ke", "v"])
+        .states(["central"])
+        .outputs(["cp"])
+        .route(pharmsol::equation::Route::bolus("iv").to_state("central"))
 }
 
 /// A single subject with a 100-unit bolus and two `cp` observations.
