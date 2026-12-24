@@ -9,9 +9,7 @@ use crate::estimation::nonparametric::{ipm::burke, Psi, Theta, Weights};
 /// The four parts always describe the same fit. An `NPSolution` is built either by
 /// solving for the optimal weights ([`optimal`](Self::optimal)) or by computing the
 /// log-likelihood of given weights ([`with_weights`](Self::with_weights)), and the fit only ever
-/// replaces it as a whole. The one exception is a solution returned by
-/// [`ErrorModelOptimizer::optimize`](super::ErrorModelOptimizer::optimize), which keeps the
-/// weights from before the error models changed.
+/// replaces it as a whole.
 ///
 /// A [`NonParametricRunner`](super::NonParametricRunner) usually gets its solutions from
 /// [`FitState::estimate`](super::FitState::estimate) and
@@ -85,15 +83,6 @@ impl NPSolution {
         theta.filter_indices(points);
         psi.filter_column_indices(points);
         Self::with_weights(theta, psi, weights)
-    }
-
-    /// Replace the weights, keeping this solution's Ψ and log-likelihood.
-    ///
-    /// This breaks the invariant on purpose, so that results match earlier versions: the
-    /// error-model optimization adopts a better Ψ but keeps the weights from before it.
-    /// LAPKB/PMcore#341 changes that.
-    pub(crate) fn with_stale_weights(self, weights: Weights) -> Self {
-        Self { weights, ..self }
     }
 
     /// The support points.
