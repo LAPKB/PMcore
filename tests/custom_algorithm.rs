@@ -147,6 +147,10 @@ fn a_custom_runner_can_be_stepped_stopped_and_chained() -> Result<()> {
     }
     assert_eq!(seen, 3);
     assert_eq!(fit.stop_reason(), Some(StopReason::Aborted));
+    assert_eq!(
+        fit.last_cycle().unwrap().status().stop_reason(),
+        fit.stop_reason()
+    );
 
     let first = fit.into_result()?;
     let objf = first.objf();
@@ -186,6 +190,7 @@ struct Faulty {
 
 enum Fault {
     Error,
+    NoFittedOutputs,
     NoPoints,
     WrongSubjects,
     WrongParameters,
@@ -205,6 +210,10 @@ impl NonParametricRunner for Faulty {
         let nspp = good.theta().nspp();
         match self.fault {
             Fault::Error => anyhow::bail!("on purpose"),
+            Fault::NoFittedOutputs => {
+                state.set_error_models(AssayErrorModels::new().add("cp", AssayErrorModel::None)?);
+                state.estimate(state.prior().clone(), false)
+            }
             Fault::NoPoints => {
                 let none =
                     Theta::from_parts(faer::Mat::zeros(0, 2), good.theta().parameters().clone())?;
@@ -238,6 +247,7 @@ impl NonParametricRunner for Faulty {
 fn a_faulty_step_is_reported_and_leaves_the_fit_as_it_was() -> Result<()> {
     for (fault, message) in [
         (Fault::Error, "on purpose"),
+        (Fault::NoFittedOutputs, "fitted outputs"),
         (Fault::NoPoints, "solution has no support points"),
         (Fault::WrongSubjects, "2 subjects, but the data has 3"),
         (Fault::WrongParameters, "other parameters"),

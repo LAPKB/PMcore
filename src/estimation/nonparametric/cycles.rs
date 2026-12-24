@@ -7,7 +7,7 @@ use csv::WriterBuilder;
 use serde::Serialize;
 
 use crate::{
-    algorithms::Status,
+    algorithms::{Status, StopReason},
     estimation::nonparametric::{median, theta::Theta, weights::Weights},
 };
 
@@ -101,7 +101,7 @@ impl CycleLog {
 
     pub(crate) fn mark_aborted(&mut self) {
         if let Some(last) = self.cycles.last_mut() {
-            last.status = Status::Stop(crate::algorithms::StopReason::Aborted);
+            last.status = Status::Stop(StopReason::Aborted);
         }
     }
 

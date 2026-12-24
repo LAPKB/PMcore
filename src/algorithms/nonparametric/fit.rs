@@ -16,10 +16,10 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::observation::{AssayErrorModels, ObservationModels};
+use crate::observation::{AssayErrorModels, ObservationModel, ObservationModels};
 use anyhow::{bail, ensure, Context, Result};
 use pharmsol::prelude::{data::Data, simulator::Equation};
-use pharmsol::{Predictions, Subject};
+use pharmsol::{OutputLabel, Predictions, Subject};
 use rayon::prelude::*;
 
 use super::runner::DynRunner;
@@ -105,6 +105,7 @@ impl<E: Equation> FitState<E> {
     }
 
     /// Switch to new error models. Solutions computed from now on use them.
+    /// The step must preserve the output labels and which outputs are fitted.
     ///
     /// The solution returned from the step must be computed under the error models set last, as
     /// the cycle log and the result record the two together. If the step fails, the fit goes
@@ -299,7 +300,6 @@ impl<E: Equation> FitState<E> {
     /// Fail if `solution` doesn't fit this problem.
     fn check(&self, solution: NPSolution) -> Result<NPSolution> {
         let (theta, prior) = (solution.theta(), &self.prior);
-        ensure!(theta.nspp() > 0, "The solution has no support points");
         ensure!(
             theta.matrix().ncols() == theta.parameters().len(),
             "The support points have {} values for {} parameters",
@@ -528,6 +528,10 @@ impl<E: Equation> Fit<E> {
         let error_models = self.state.error_models.clone();
         let step = self.runner.step(&mut self.state);
         let (solution, reason) = match step.and_then(|solution| {
+            ensure!(
+                outputs(&error_models).eq(outputs(&self.state.error_models)),
+                "A step cannot change the output labels or the fitted outputs"
+            );
             let solution = self.state.check(solution)?;
             let reason = self.runner.stop_reason(&self.state, &solution)?;
             Ok((solution, reason))
@@ -587,6 +591,13 @@ impl<E: Equation> Fit<E> {
     pub(crate) fn into_result(self) -> Result<NonParametricResult<E>> {
         self.runner.finish(self.state.into_result()?)
     }
+}
+
+// Keep the observations being scored and the cycle log columns consistent across steps.
+fn outputs(models: &ObservationModels) -> impl Iterator<Item = (&OutputLabel, bool)> {
+    models
+        .iter()
+        .map(|(label, model)| (label, *model != ObservationModel::PredictOnly))
 }
 
 #[cfg(test)]
