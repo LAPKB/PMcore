@@ -1,502 +1,568 @@
-use anyhow::{Ok, Result};
-use faer::Mat;
-use pharmsol::{Equation, ErrorModel, Predictions, Subject};
-use rayon::iter::{IntoParallelRefIterator, ParallelIterator};
+//! # MMopt: optimal sampling times
+//!
+//! MMopt finds the times at which to sample a patient so that the samples say as much as possible
+//! about which support point describes that patient.
+//!
+//! The distribution over the model parameters is supplied by the caller as support points
+//! ([`Theta`](crate::estimation::nonparametric::Theta)) and probability
+//! [`Weights`](crate::estimation::nonparametric::Weights). It typically comes from a population
+//! fit, optionally updated with the patient's earlier samples by NPMAP or NCNPAG.
+//!
+//! # Flow
+//!
+//! ```rust,no_run
+//! use pmcore::mmopt::MmoptProblem;
+//! use pmcore::prelude::*;
+//!
+//! # fn example(fit: NonParametricResult<ODE>) -> Result<()> {
+//! // 1. Take the model, distribution and error models from a fit.
+//! let problem = MmoptProblem::new(
+//!     fit.equation().clone(),
+//!     fit.theta().clone(),
+//!     fit.weights().clone(),
+//!     fit.error_models().clone(),
+//! )?;
+//!
+//! // 2. Describe the dosing, and the times at which samples could be taken.
+//! let mut candidates = Subject::builder("candidates").infusion(0.0, 500.0, "iv", 0.5);
+//! for hour in 1..=24 {
+//!     candidates = candidates.missing_observation(hour as f64, "cp");
+//! }
+//!
+//! // 3. Find the best two of them.
+//! let result = problem.optimize(&candidates.build(), 2)?;
+//! println!("Sample at {:?}", result.times());
+//!
+//! // 4. Estimate how often such samples would point to the wrong support point.
+//! let risk = problem.bayes_risk(result.subject(), 100_000, 1)?;
+//! # Ok(())
+//! # }
+//! ```
+//!
+//! # What is minimized
+//!
+//! Suppose the patient is classified as the support point that is most probable given the samples.
+//! The *Bayes risk* is the probability that this is the wrong one. It has no closed form, so MMopt
+//! minimizes an upper bound on it instead:
+//!
+//! ```text
+//! bound  = Σᵢ Σⱼ﹥ᵢ √(pᵢ pⱼ) exp(−κᵢⱼ)
+//! κᵢⱼ    = Σₖ ¼ (μᵢₖ − μⱼₖ)² / (σ²ᵢₖ + σ²ⱼₖ) + ½ ln((σ²ᵢₖ + σ²ⱼₖ) / (2 σᵢₖ σⱼₖ))
+//! ```
+//!
+//! where pᵢ is the weight of support point i, μᵢₖ its prediction for observation k, and σᵢₖ the
+//! assay error at that prediction. The bound assumes independent, normally distributed errors. It
+//! ranks designs well but can be far above the risk itself, and even above 1. Use
+//! [`MmoptProblem::bayes_risk`](crate::mmopt::MmoptProblem::bayes_risk) to estimate the risk of a
+//! design.
+//!
+//! # Reference
+//!
+//! Bayard DS, Neely M. Experiment design for nonparametric models based on minimizing Bayes risk:
+//! application to voriconazole. J Pharmacokinet Pharmacodyn 2017;44(2):95-111.
+//! <https://doi.org/10.1007/s10928-016-9498-5>
 
-use crate::structs::theta::Theta;
-use crate::structs::weights::Weights;
+use std::cmp::Ordering;
 
-/// The results of a multiple-model optimization
+use anyhow::{bail, ensure, Context, Result};
+use pharmsol::{AssayErrorModels, Equation, Event, Predictions, Subject};
+use rand::rngs::StdRng;
+use rand::{RngExt, SeedableRng};
+use rayon::prelude::*;
+
+use crate::estimation::nonparametric::{Theta, Weights};
+
+/// The largest number of designs [`MmoptProblem::optimize`] will compare.
+const MAX_DESIGNS: u128 = 100_000_000;
+
+/// The number of simulated patients that share a random number generator.
+const SIMULATIONS_PER_CHUNK: usize = 1_000;
+
+/// A search for optimal sampling times over a parameter distribution.
 ///
-/// Contains the optimal sample times and the associated Bayes risk.
+/// Pairs a model and its assay error with a distribution over the model parameters. Call
+/// [`optimize`](Self::optimize) to find the best sampling times, or [`bound`](Self::bound) and
+/// [`bayes_risk`](Self::bayes_risk) to judge a design of your own.
+///
+/// In all of them, a [`Subject`] describes the dosing and the observations to make. The values of
+/// its observations are not used, so
+/// [`missing_observation`](pharmsol::data::builder::SubjectBuilder::missing_observation) is the natural way to
+/// add them. The subject must have a single occasion.
 #[derive(Debug, Clone)]
-pub struct MmoptResult {
-    /// Optimal sample times
-    pub times: Vec<f64>,
-    /// Bayes risk at the optimal sample times
-    pub risk: f64,
+pub struct MmoptProblem<E: Equation> {
+    equation: E,
+    theta: Theta,
+    weights: Weights,
+    error_models: AssayErrorModels,
+    allow_repeats: bool,
 }
 
-impl std::fmt::Display for MmoptResult {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "Optimal times: {:?}, Bayes risk: {:.6}",
-            self.times, self.risk
-        )
-    }
-}
-
-/// Compute the Bayes risk overbound for the observation times in the given subject.
-///
-/// This evaluates the Bhattacharyya upper bound on the Bayes risk of misclassification
-/// between support points, using all observation times defined in the subject. Unlike
-/// [`mmopt`], this does not search over combinations — it simply scores the design
-/// represented by the subject's current observations.
-///
-/// # Arguments
-/// * `theta` - Support points (population parameter distribution)
-/// * `subject` - Subject whose observation times define the sampling design
-/// * `equation` - The pharmacometric model equation
-/// * `errormodel` - Error model for computing observation variance
-/// * `outeq` - Output equation index to evaluate
-/// * `weights` - Probability weights for each support point (must sum to ~1.0)
-pub fn bayes_risk(
-    theta: &Theta,
-    subject: &Subject,
-    equation: impl Equation,
-    errormodel: ErrorModel,
-    outeq: usize,
-    weights: &Weights,
-) -> Result<f64> {
-    let (pred_matrix, weights_vec, _) =
-        build_prediction_matrix(theta, subject, equation, outeq, weights)?;
-
-    let all_indices: Vec<usize> = (0..pred_matrix.nrows()).collect();
-    Ok(calculate_risk(
-        &all_indices,
-        &pred_matrix,
-        &errormodel,
-        &weights_vec,
-    ))
-}
-
-/// Perform multiple-model optimization to determine optimal sample times.
-///
-/// This function evaluates all possible combinations of `nsamp` sample times
-/// from the candidate times defined as [pharmsol::data::Observation]s in the [Subject], and returns
-/// the combination that minimizes the Bayes risk of misclassification between
-/// support points.
-///
-/// # Arguments
-/// * `theta` - Support points (population parameter distribution)
-/// * `subject` - Subject with candidate observation times (must have exactly one occasion)
-/// * `equation` - The pharmacometric model equation
-/// * `errormodel` - Error model for computing observation variance
-/// * `outeq` - Output equation index to optimize for
-/// * `nsamp` - Number of samples to select
-/// * `weights` - Probability weights for each support point (must sum to ~1.0)
-///
-/// # Errors
-/// Returns an error if:
-/// - The subject has more than one occasion
-/// - The number of support points is less than 2
-/// - The weights length doesn't match the number of support points
-/// - `nsamp` is 0 or exceeds the number of candidate times
-pub fn mmopt(
-    theta: &Theta,
-    subject: &Subject,
-    equation: impl Equation,
-    errormodel: ErrorModel,
-    outeq: usize,
-    nsamp: usize,
-    weights: &Weights,
-) -> Result<MmoptResult> {
-    if nsamp == 0 {
-        return Err(anyhow::anyhow!("Number of samples must be at least 1"));
-    }
-
-    let (pred_matrix, weights_vec, times) =
-        build_prediction_matrix(theta, subject, equation, outeq, weights)?;
-
-    if nsamp > times.len() {
-        return Err(anyhow::anyhow!(
-            "Number of samples ({}) exceeds number of candidate times ({})",
-            nsamp,
-            times.len()
-        ));
-    }
-
-    // Guard against combinatorial explosion
-    let n_combinations = n_choose_k(times.len(), nsamp);
-    const MAX_COMBINATIONS: u128 = 1_000_000;
-    if n_combinations > MAX_COMBINATIONS {
-        return Err(anyhow::anyhow!(
-            "C({}, {}) = {} exceeds the maximum allowed combinations ({}). \
-             Reduce the number of candidate times or increase nsamp.",
-            times.len(),
-            nsamp,
-            n_combinations,
-            MAX_COMBINATIONS
-        ));
-    }
-
-    // Generate all C(m, n) sample candidate index combinations
-    let candidate_indices = generate_combinations(times.len(), nsamp);
-
-    // Evaluate risk in parallel for all combinations and select minimum
-    let (best_combo, min_risk) = candidate_indices
-        .par_iter()
-        .map(|combo| {
-            let risk = calculate_risk(combo, &pred_matrix, &errormodel, &weights_vec);
-            (combo.clone(), risk)
-        })
-        .min_by(|(_, a), (_, b)| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Greater))
-        .ok_or_else(|| anyhow::anyhow!("No candidate combinations to evaluate"))?;
-
-    let optimal_times = best_combo.iter().map(|&i| times[i]).collect();
-    Ok(MmoptResult {
-        times: optimal_times,
-        risk: min_risk,
-    })
-}
-
-/// Shared helper: validate inputs, generate predictions, and build the prediction matrix.
-///
-/// Returns `(pred_matrix, weights_vec, times)` where:
-/// - `pred_matrix` has rows = time points, cols = support points
-/// - `weights_vec` is the weight vector extracted from `Weights`
-/// - `times` is the vector of prediction times
-fn build_prediction_matrix(
-    theta: &Theta,
-    subject: &Subject,
-    equation: impl Equation,
-    outeq: usize,
-    weights: &Weights,
-) -> Result<(Mat<f64>, Vec<f64>, Vec<f64>)> {
-    if subject.occasions().len() != 1 {
-        return Err(anyhow::anyhow!("Subject must contain exactly one Occasion"));
-    }
-
-    if theta.nspp() < 2 {
-        return Err(anyhow::anyhow!(
-            "At least 2 support points are required, got {}",
-            theta.nspp()
-        ));
-    }
-
-    if weights.len() != theta.nspp() {
-        return Err(anyhow::anyhow!(
-            "Weights length ({}) must match number of support points ({})",
+impl<E: Equation> MmoptProblem<E> {
+    /// Create a problem from a model, a distribution over its parameters, and its error models.
+    ///
+    /// Fails unless there is one weight for each support point, the weights are probabilities that
+    /// sum to 1, and at least two of them are positive.
+    pub fn new(
+        equation: E,
+        theta: Theta,
+        mut weights: Weights,
+        error_models: AssayErrorModels,
+    ) -> Result<Self> {
+        ensure!(
+            weights.len() == theta.nspp(),
+            "There are {} weights for {} support points",
             weights.len(),
             theta.nspp()
-        ));
+        );
+        let sum: f64 = weights.iter().sum();
+        ensure!(
+            weights.iter().all(|weight| weight >= 0.0) && (sum - 1.0).abs() <= 1e-5,
+            "The weights must be probabilities that sum to 1, but they sum to {sum}"
+        );
+        ensure!(
+            weights.iter().filter(|&weight| weight > 0.0).count() >= 2,
+            "At least two support points must have a positive weight, as samples can't tell a \
+             single one from anything"
+        );
+        weights.normalize();
+        Ok(Self {
+            equation,
+            theta,
+            weights,
+            error_models,
+            allow_repeats: false,
+        })
     }
 
-    let weights_vec = weights.to_vec();
+    /// Whether [`optimize`](Self::optimize) may choose the same time more than once (default:
+    /// `false`).
+    ///
+    /// A repeated time stands for several samples taken together, each with its own assay error.
+    pub fn allow_repeats(mut self, allow_repeats: bool) -> Self {
+        self.allow_repeats = allow_repeats;
+        self
+    }
 
-    // Generate predictions for each support point
-    let predictions = theta
-        .matrix()
-        .row_iter()
-        .enumerate()
-        .map(|(idx, theta_row)| {
-            let support_point: Vec<f64> = theta_row.iter().cloned().collect();
-            let all_preds = equation
-                .estimate_predictions(subject, &support_point)
-                .map_err(|e| {
-                    anyhow::anyhow!(
-                        "Failed to generate predictions for support point {}: {}",
-                        idx,
-                        e
+    /// Find the `samples` sampling times with the lowest [`bound`](Self::bound) on the Bayes risk.
+    ///
+    /// The candidate times are those of the observations in `candidates`. A sample measures every
+    /// output that `candidates` observes at its time. Every combination of times is compared, so
+    /// the result is the best there is among the candidates. If several are equally good, the
+    /// earliest times are returned.
+    ///
+    /// Fails if there are more than 100 million combinations, or if the assay error of a candidate
+    /// observation isn't positive for some support point. The latter can happen with an error that
+    /// depends on the prediction, at times when that is zero.
+    pub fn optimize(&self, candidates: &Subject, samples: usize) -> Result<MmoptResult> {
+        ensure!(samples > 0, "The number of samples must be at least 1");
+        let observations = self.observations(candidates)?;
+
+        // One set of factors for each time, over all the outputs observed then.
+        let priors = self.pair_priors();
+        let mut times: Vec<f64> = Vec::new();
+        let mut factors: Vec<Vec<f64>> = Vec::new();
+        for observation in &observations {
+            let new = self.pair_factors(observation);
+            match times.last() {
+                Some(&time) if time == observation.time => {
+                    let factors = factors.last_mut().expect("one for each time");
+                    factors.iter_mut().zip(new).for_each(|(f, new)| *f *= new);
+                }
+                _ => {
+                    times.push(observation.time);
+                    factors.push(new);
+                }
+            }
+        }
+
+        ensure!(
+            self.allow_repeats || samples <= times.len(),
+            "Can't choose {samples} different sampling times from {} candidates",
+            times.len()
+        );
+        let designs = if self.allow_repeats {
+            binomial(times.len() + samples - 1, samples)
+        } else {
+            binomial(times.len(), samples)
+        };
+        if designs.is_none_or(|designs| designs > MAX_DESIGNS) {
+            bail!(
+                "There are more than {MAX_DESIGNS} ways to choose {samples} of {} sampling times. \
+                 Use fewer candidate times or fewer samples.",
+                times.len()
+            );
+        }
+
+        let search = Search {
+            factors: &factors,
+            samples,
+            allow_repeats: self.allow_repeats,
+        };
+        let best = (0..times.len())
+            .into_par_iter()
+            .filter_map(|first| search.best_starting_with(first, &priors))
+            .min_by(Design::cmp)
+            .context("There are no designs to compare")?;
+
+        let times: Vec<f64> = best.picks.iter().map(|&pick| times[pick]).collect();
+        Ok(MmoptResult {
+            subject: with_observations_at(candidates, &times),
+            times,
+            bound: best.bound,
+        })
+    }
+
+    /// The upper bound on the Bayes risk of a design: see the [module documentation](self).
+    ///
+    /// The design consists of all the observations in `design`.
+    pub fn bound(&self, design: &Subject) -> Result<f64> {
+        let mut terms = self.pair_priors();
+        for observation in self.observations(design)? {
+            let factors = self.pair_factors(&observation);
+            terms.iter_mut().zip(factors).for_each(|(t, f)| *t *= f);
+        }
+        Ok(terms.iter().sum())
+    }
+
+    /// Estimate the Bayes risk of a design: the probability that the support point that is most
+    /// probable given the samples isn't the one they came from.
+    ///
+    /// The design consists of all the observations in `design`. The estimate is the mean over
+    /// `simulations` simulated patients, and its standard error is at most `0.5 / √simulations`.
+    /// The same `seed` gives the same estimate.
+    pub fn bayes_risk(&self, design: &Subject, simulations: usize, seed: u64) -> Result<f64> {
+        ensure!(
+            simulations > 0,
+            "The number of simulations must be positive"
+        );
+        let observations = self.observations(design)?;
+        let weights = self.weights.to_vec();
+
+        let chunks = simulations.div_ceil(SIMULATIONS_PER_CHUNK);
+        let totals: Vec<f64> = (0..chunks)
+            .into_par_iter()
+            .map(|chunk| {
+                let mut rng = StdRng::seed_from_u64(seed.wrapping_add(chunk as u64));
+                let done = chunk * SIMULATIONS_PER_CHUNK;
+                let simulations = SIMULATIONS_PER_CHUNK.min(simulations - done);
+                (0..simulations)
+                    .map(|_| simulate_misclassification(&observations, &weights, &mut rng))
+                    .sum()
+            })
+            .collect();
+        // Summed in order, so that the estimate doesn't depend on the number of threads.
+        Ok(totals.iter().sum::<f64>() / simulations as f64)
+    }
+
+    /// The support points of the distribution.
+    pub fn theta(&self) -> &Theta {
+        &self.theta
+    }
+
+    /// The probability weights of the distribution.
+    pub fn weights(&self) -> &Weights {
+        &self.weights
+    }
+
+    /// What each support point predicts for the observations in `subject`, ordered by time.
+    fn observations(&self, subject: &Subject) -> Result<Vec<PredictedObservation>> {
+        ensure!(
+            subject.occasions().len() == 1,
+            "The subject must have a single occasion, but it has {}",
+            subject.occasions().len()
+        );
+
+        let mut observations: Vec<PredictedObservation> = Vec::new();
+        for (i, point) in self.theta.matrix().row_iter().enumerate() {
+            let point: Vec<f64> = point.iter().copied().collect();
+            let (predictions, _) = self
+                .equation
+                .simulate(subject, &point, None)
+                .with_context(|| format!("Failed to simulate support point {i} ({point:?})"))?;
+
+            for (k, prediction) in predictions.get_predictions().iter().enumerate() {
+                let (time, outeq) = (prediction.time(), prediction.outeq());
+                let mean = prediction.prediction();
+                let context = || {
+                    format!(
+                        "Can't use the observation of {outeq} at time {time}, where support point \
+                         {i} predicts {mean}"
                     )
-                })?
-                .get_predictions();
-            Ok(all_preds
-                .into_iter()
-                .filter(|p| p.outeq() == outeq)
-                .collect::<Vec<_>>())
-        })
-        .collect::<Result<Vec<_>>>()?;
-
-    if predictions[0].is_empty() {
-        return Err(anyhow::anyhow!(
-            "No predictions found for output equation {}",
-            outeq
-        ));
+                };
+                ensure!(mean.is_finite(), context());
+                let sd = self
+                    .error_models
+                    .sigma_from_value(outeq, mean)
+                    .with_context(context)?;
+                if i == 0 {
+                    observations.push(PredictedObservation::new(time));
+                }
+                observations[k].means.push(mean);
+                observations[k].sds.push(sd);
+            }
+        }
+        ensure!(!observations.is_empty(), "The subject has no observations");
+        observations.sort_by(|a, b| a.time.total_cmp(&b.time));
+        Ok(observations)
     }
 
-    let times: Vec<f64> = predictions[0].iter().map(|p| p.time()).collect();
+    /// √(pᵢ pⱼ) for every pair of support points.
+    fn pair_priors(&self) -> Vec<f64> {
+        let p = self.weights.to_vec();
+        pairs(p.len()).map(|(i, j)| (p[i] * p[j]).sqrt()).collect()
+    }
 
-    let pred_matrix = Mat::from_fn(predictions[0].len(), theta.nspp(), |i, j| {
-        predictions[j][i].prediction()
-    });
-
-    Ok((pred_matrix, weights_vec, times))
+    /// exp(−κᵢⱼ) of a single observation for every pair of support points. It is 1 if the
+    /// observation can't tell the two apart, and 0 if it always can.
+    fn pair_factors(&self, observation: &PredictedObservation) -> Vec<f64> {
+        let (means, sds) = (&observation.means, &observation.sds);
+        pairs(means.len())
+            .map(|(i, j)| {
+                let variances = sds[i].powi(2) + sds[j].powi(2);
+                let distance = 0.25 * (means[i] - means[j]).powi(2) / variances
+                    + 0.5 * (variances / (2.0 * sds[i] * sds[j])).ln();
+                (-distance).exp()
+            })
+            .collect()
+    }
 }
 
-/// Calculate the Bayes risk for a specific combination of sample time indices.
+/// The best design found by [`MmoptProblem::optimize`].
+#[derive(Debug, Clone)]
+pub struct MmoptResult {
+    subject: Subject,
+    times: Vec<f64>,
+    bound: f64,
+}
+
+impl MmoptResult {
+    /// The optimal sampling times, in increasing order.
+    pub fn times(&self) -> &[f64] {
+        &self.times
+    }
+
+    /// The upper bound on the Bayes risk at these times: see the [module documentation](self).
+    ///
+    /// This is not the risk itself, which [`MmoptProblem::bayes_risk`] estimates.
+    pub fn bound(&self) -> f64 {
+        self.bound
+    }
+
+    /// The candidate subject with only the observations at the optimal times.
+    pub fn subject(&self) -> &Subject {
+        &self.subject
+    }
+}
+
+/// An observation, and what each support point predicts for it.
+struct PredictedObservation {
+    time: f64,
+    /// The prediction of each support point.
+    means: Vec<f64>,
+    /// The standard deviation of the assay error at each prediction.
+    sds: Vec<f64>,
+}
+
+impl PredictedObservation {
+    fn new(time: f64) -> Self {
+        Self {
+            time,
+            means: Vec::new(),
+            sds: Vec::new(),
+        }
+    }
+}
+
+/// Every pair of `n` support points once.
+fn pairs(n: usize) -> impl Iterator<Item = (usize, usize)> {
+    (0..n).flat_map(move |i| (i + 1..n).map(move |j| (i, j)))
+}
+
+/// `subject` with only the observations at `times`, as many of each as the time is repeated.
+fn with_observations_at(subject: &Subject, times: &[f64]) -> Subject {
+    let mut subject = subject.clone();
+    for occasion in subject.iter_mut() {
+        let events = occasion.events_mut();
+        *events = std::mem::take(events)
+            .into_iter()
+            .flat_map(|event| {
+                let copies = match &event {
+                    Event::Observation(observation) => {
+                        times.iter().filter(|&&t| t == observation.time()).count()
+                    }
+                    _ => 1,
+                };
+                vec![event; copies]
+            })
+            .collect();
+    }
+    subject
+}
+
+/// Simulate a patient, and return the probability that the support point that is most probable
+/// given the patient's samples is the wrong one.
 ///
-/// The risk quantifies the expected misclassification probability between support
-/// points, weighted by their probabilities. Lower risk means the selected sample
-/// times provide better discrimination between support points.
-fn calculate_risk(
-    combo: &[usize],
-    pred_matrix: &Mat<f64>,
-    errormodel: &ErrorModel,
+/// The mean of this probability is the Bayes risk. It varies less than counting the patients
+/// that are misclassified.
+fn simulate_misclassification(
+    observations: &[PredictedObservation],
     weights: &[f64],
+    rng: &mut StdRng,
 ) -> f64 {
-    let nspp = pred_matrix.ncols();
-
-    (0..nspp)
-        .flat_map(|i| ((i + 1)..nspp).map(move |j| (i, j)))
-        .map(|(i, j)| {
-            // Extract predictions for the selected time points
-            let i_obs: Vec<f64> = combo.iter().map(|&k| pred_matrix[(k, i)]).collect();
-            let j_obs: Vec<f64> = combo.iter().map(|&k| pred_matrix[(k, j)]).collect();
-
-            // Calculate the sum of log-likelihood discrimination terms
-            let sum_k_ijn: f64 = i_obs
-                .iter()
-                .zip(j_obs.iter())
-                .map(|(&y_i, &y_j)| {
-                    let i_var = errormodel.variance_from_value(y_i).unwrap_or(f64::EPSILON);
-                    let j_var = errormodel.variance_from_value(y_j).unwrap_or(f64::EPSILON);
-                    let denominator = i_var + j_var;
-
-                    let term1 = (y_i - y_j).powi(2) / (4.0 * denominator);
-                    let term2 = 0.5 * (denominator / 2.0).ln();
-                    let term3 = -0.25 * (i_var * j_var).ln();
-
-                    term1 + term2 + term3
-                })
-                .sum();
-
-            weights[i] * weights[j] * (-sum_k_ijn).exp()
+    let mut remaining: f64 = rng.random();
+    let truth = weights
+        .iter()
+        .position(|weight| {
+            remaining -= weight;
+            remaining < 0.0
         })
-        .sum()
-}
+        // The weights can sum to slightly less than 1.
+        .or_else(|| weights.iter().rposition(|&weight| weight > 0.0))
+        .expect("some weights are positive");
 
-/// Compute C(m, n) without overflow risk by using u128 arithmetic.
-fn n_choose_k(m: usize, n: usize) -> u128 {
-    if n > m {
-        return 0;
+    let mut log_posterior: Vec<f64> = weights.iter().map(|weight| weight.ln()).collect();
+    for observation in observations {
+        let (means, sds) = (&observation.means, &observation.sds);
+        let sample = means[truth] + sds[truth] * standard_normal(rng);
+        for ((posterior, mean), sd) in log_posterior.iter_mut().zip(means).zip(sds) {
+            *posterior -= 0.5 * ((sample - mean) / sd).powi(2) + sd.ln();
+        }
     }
-    // Use the smaller of n and m-n for efficiency
-    let k = n.min(m - n) as u128;
-    let m = m as u128;
-    (0..k).fold(1u128, |acc, i| acc * (m - i) / (i + 1))
+    let max = log_posterior.iter().copied().fold(f64::MIN, f64::max);
+    let sum: f64 = log_posterior.iter().map(|p| (p - max).exp()).sum();
+    1.0 - 1.0 / sum
 }
 
-fn generate_combinations(m: usize, n: usize) -> Vec<Vec<usize>> {
-    fn backtrack(
-        m: usize,
-        n: usize,
-        start: usize,
-        current: &mut Vec<usize>,
-        results: &mut Vec<Vec<usize>>,
+/// A draw from the standard normal distribution, by the Box-Muller transform.
+fn standard_normal(rng: &mut StdRng) -> f64 {
+    // `random` can return 0 but not 1.
+    let radius = (-2.0 * (1.0 - rng.random::<f64>()).ln()).sqrt();
+    radius * (std::f64::consts::TAU * rng.random::<f64>()).cos()
+}
+
+/// A choice of candidate times, by index, and its bound.
+#[derive(Debug, Clone)]
+struct Design {
+    picks: Vec<usize>,
+    bound: f64,
+}
+
+impl Design {
+    /// Order by the bound, and then by the earliest times.
+    fn cmp(&self, other: &Self) -> Ordering {
+        let bounds = self.bound.total_cmp(&other.bound);
+        bounds.then_with(|| self.picks.cmp(&other.picks))
+    }
+}
+
+/// An exhaustive search over the ways to choose `samples` candidates.
+struct Search<'a> {
+    /// For each candidate, the factor it multiplies the term of each pair with.
+    factors: &'a [Vec<f64>],
+    samples: usize,
+    allow_repeats: bool,
+}
+
+impl Search<'_> {
+    /// The best design whose first pick is `first`, or `None` if there are too few candidates
+    /// after it.
+    fn best_starting_with(&self, first: usize, priors: &[f64]) -> Option<Design> {
+        // The terms of the pairs after each pick but the last, so that designs that start with the
+        // same picks share the work.
+        let mut terms = vec![vec![0.0; priors.len()]; self.samples];
+        let mut picks = Vec::with_capacity(self.samples);
+        let mut best = None;
+        terms[0].copy_from_slice(priors);
+        self.extend(first..first + 1, &mut picks, &mut terms, &mut best);
+        best
+    }
+
+    /// Try every candidate in `next` as the next pick. `terms[0]` holds the terms of `picks`.
+    fn extend(
+        &self,
+        next: std::ops::Range<usize>,
+        picks: &mut Vec<usize>,
+        terms: &mut [Vec<f64>],
+        best: &mut Option<Design>,
     ) {
-        if current.len() == n {
-            results.push(current.clone());
-            return;
-        }
-
-        for i in start..m {
-            current.push(i);
-            backtrack(m, n, i + 1, current, results);
-            current.pop();
+        let (current, rest) = terms.split_first_mut().expect("one for each pick left");
+        for pick in next {
+            let pairs = current.iter().zip(&self.factors[pick]);
+            picks.push(pick);
+            if picks.len() == self.samples {
+                let bound = pairs.map(|(term, factor)| term * factor).sum();
+                // Designs come in order, so the earliest of equally good ones is kept.
+                if best.as_ref().is_none_or(|best| bound < best.bound) {
+                    *best = Some(Design {
+                        picks: picks.clone(),
+                        bound,
+                    });
+                }
+            } else {
+                for (new, (term, factor)) in rest[0].iter_mut().zip(pairs) {
+                    *new = term * factor;
+                }
+                let start = if self.allow_repeats { pick } else { pick + 1 };
+                self.extend(start..self.factors.len(), picks, rest, best);
+            }
+            picks.pop();
         }
     }
+}
 
-    let mut results = Vec::new();
-    let mut current = Vec::new();
-    backtrack(m, n, 0, &mut current, &mut results);
-    results
+/// The number of ways to choose `k` of `n`, or `None` if it is too large to represent.
+fn binomial(n: usize, k: usize) -> Option<u128> {
+    if k > n {
+        return Some(0);
+    }
+    let k = k.min(n - k) as u128;
+    (0..k).try_fold(1u128, |product, i| {
+        Some(product.checked_mul(n as u128 - i)? / (i + 1))
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use faer::Mat;
-    use pharmsol::ErrorPoly;
 
     #[test]
-    fn test_combinations() {
-        let m = 5;
-        let n = 3;
-        let combinations = generate_combinations(m, n);
-        assert_eq!(combinations.len(), 10);
-        assert_eq!(combinations[0], vec![0, 1, 2]);
-        assert_eq!(combinations[1], vec![0, 1, 3]);
-        assert_eq!(combinations[2], vec![0, 1, 4]);
-        assert_eq!(combinations[3], vec![0, 2, 3]);
-        assert_eq!(combinations[4], vec![0, 2, 4]);
-        assert_eq!(combinations[5], vec![0, 3, 4]);
-        assert_eq!(combinations[6], vec![1, 2, 3]);
-        assert_eq!(combinations[7], vec![1, 2, 4]);
-        assert_eq!(combinations[8], vec![1, 3, 4]);
-        assert_eq!(combinations[9], vec![2, 3, 4]);
+    fn binomial_counts_combinations() {
+        assert_eq!(binomial(5, 3), Some(10));
+        assert_eq!(binomial(4, 4), Some(1));
+        assert_eq!(binomial(96, 3), Some(142_880));
+        assert_eq!(binomial(2, 3), Some(0));
+        assert_eq!(binomial(1_000, 500), None);
     }
 
     #[test]
-    fn test_combinations_edge_cases() {
-        // Select all elements
-        let combinations = generate_combinations(3, 3);
-        assert_eq!(combinations.len(), 1);
-        assert_eq!(combinations[0], vec![0, 1, 2]);
-
-        // Select 1 element
-        let combinations = generate_combinations(4, 1);
-        assert_eq!(combinations.len(), 4);
-        assert_eq!(combinations[0], vec![0]);
-        assert_eq!(combinations[3], vec![3]);
-
-        // C(6, 2) = 15
-        let combinations = generate_combinations(6, 2);
-        assert_eq!(combinations.len(), 15);
-    }
-
-    fn make_error_model() -> ErrorModel {
-        ErrorModel::additive(ErrorPoly::new(0.0, 0.10, 0.0, 0.0), 0.0)
-    }
-
-    #[test]
-    fn test_calculate_risk_identical_predictions() {
-        // When two support points have identical predictions, misclassification risk is maximal
-        let errormodel = make_error_model();
-        let weights = vec![0.5, 0.5];
-
-        // pred_matrix: 3 time points, 2 support points with identical predictions
-        let pred_matrix = Mat::from_fn(3, 2, |i, _j| match i {
-            0 => 10.0,
-            1 => 5.0,
-            2 => 2.0,
-            _ => 0.0,
-        });
-
-        let combo = vec![0, 1, 2];
-        let risk_identical = calculate_risk(&combo, &pred_matrix, &errormodel, &weights);
-
-        // Now different predictions
-        let pred_matrix_diff = Mat::from_fn(3, 2, |i, j| match (i, j) {
-            (0, 0) => 10.0,
-            (0, 1) => 50.0,
-            (1, 0) => 5.0,
-            (1, 1) => 25.0,
-            (2, 0) => 2.0,
-            (2, 1) => 12.0,
-            _ => 0.0,
-        });
-
-        let risk_different = calculate_risk(&combo, &pred_matrix_diff, &errormodel, &weights);
-
-        // Identical predictions should have higher risk (harder to discriminate)
-        assert!(
-            risk_identical > risk_different,
-            "Identical predictions should have higher risk: {} vs {}",
-            risk_identical,
-            risk_different
-        );
+    fn the_search_finds_the_earliest_of_the_best_designs() {
+        // Each candidate multiplies its own pair by 0, so the best designs are those with the most
+        // different candidates, and the bound counts the pairs that are left.
+        let factors: Vec<Vec<f64>> = (0..4)
+            .map(|i| (0..4).map(|j| if i == j { 0.0 } else { 1.0 }).collect())
+            .collect();
+        for (samples, allow_repeats) in [(1, false), (2, false), (4, false), (2, true), (4, true)] {
+            let search = Search {
+                factors: &factors,
+                samples,
+                allow_repeats,
+            };
+            let best = (0..4)
+                .filter_map(|first| search.best_starting_with(first, &[1.0; 4]))
+                .min_by(Design::cmp)
+                .unwrap();
+            assert_eq!(best.picks, (0..samples).collect::<Vec<_>>());
+            assert_eq!(best.bound, 4.0 - samples as f64);
+        }
     }
 
     #[test]
-    fn test_calculate_risk_symmetric_weights() {
-        // Risk should be symmetric when weights are equal
-        let errormodel = make_error_model();
-        let weights = vec![0.5, 0.5];
-
-        let pred_matrix = Mat::from_fn(3, 2, |i, j| match (i, j) {
-            (0, 0) => 10.0,
-            (0, 1) => 20.0,
-            (1, 0) => 5.0,
-            (1, 1) => 10.0,
-            (2, 0) => 2.0,
-            (2, 1) => 4.0,
-            _ => 0.0,
-        });
-
-        let combo = vec![0, 1, 2];
-        let risk = calculate_risk(&combo, &pred_matrix, &errormodel, &weights);
-        assert!(risk > 0.0, "Risk should be positive");
-        assert!(risk.is_finite(), "Risk should be finite");
-    }
-
-    #[test]
-    fn test_calculate_risk_more_samples_lower_risk() {
-        // Using more sample times should generally not increase (and usually decrease) risk
-        let errormodel = make_error_model();
-        let weights = vec![0.5, 0.5];
-
-        // 4 time points with very different predictions
-        let pred_matrix = Mat::from_fn(4, 2, |i, j| match (i, j) {
-            (0, 0) => 10.0,
-            (0, 1) => 20.0,
-            (1, 0) => 5.0,
-            (1, 1) => 15.0,
-            (2, 0) => 2.0,
-            (2, 1) => 8.0,
-            (3, 0) => 1.0,
-            (3, 1) => 6.0,
-            _ => 0.0,
-        });
-
-        // Best 2-sample combo risk
-        let combos_2 = generate_combinations(4, 2);
-        let min_risk_2 = combos_2
-            .iter()
-            .map(|combo| calculate_risk(combo, &pred_matrix, &errormodel, &weights))
-            .fold(f64::INFINITY, f64::min);
-
-        // Best 3-sample combo risk
-        let combos_3 = generate_combinations(4, 3);
-        let min_risk_3 = combos_3
-            .iter()
-            .map(|combo| calculate_risk(combo, &pred_matrix, &errormodel, &weights))
-            .fold(f64::INFINITY, f64::min);
-
-        assert!(
-            min_risk_3 <= min_risk_2,
-            "More samples should yield equal or lower risk: {} vs {}",
-            min_risk_3,
-            min_risk_2
-        );
-    }
-
-    #[test]
-    fn test_calculate_risk_zero_weight() {
-        // Setting a weight to zero should eliminate that support point's contribution
-        let errormodel = make_error_model();
-
-        let pred_matrix = Mat::from_fn(2, 3, |i, j| match (i, j) {
-            (0, 0) => 10.0,
-            (0, 1) => 20.0,
-            (0, 2) => 30.0,
-            (1, 0) => 5.0,
-            (1, 1) => 10.0,
-            (1, 2) => 15.0,
-            _ => 0.0,
-        });
-
-        let combo = vec![0, 1];
-
-        // With all weights
-        let weights_all = vec![1.0 / 3.0, 1.0 / 3.0, 1.0 / 3.0];
-        let risk_all = calculate_risk(&combo, &pred_matrix, &errormodel, &weights_all);
-
-        // Zero out one weight
-        let weights_zero = vec![0.5, 0.5, 0.0];
-        let risk_zero = calculate_risk(&combo, &pred_matrix, &errormodel, &weights_zero);
-
-        // Risks should differ when a weight is zeroed
-        assert!(
-            (risk_all - risk_zero).abs() > 1e-10,
-            "Zeroing a weight should change the risk"
-        );
-    }
-
-    #[test]
-    fn test_risk_positive_and_finite() {
-        let errormodel = make_error_model();
-        let weights = vec![0.25, 0.25, 0.25, 0.25];
-
-        let pred_matrix = Mat::from_fn(5, 4, |i, j| (i as f64 + 1.0) * (j as f64 + 1.0) * 2.0);
-
-        let combo = vec![0, 2, 4];
-        let risk = calculate_risk(&combo, &pred_matrix, &errormodel, &weights);
-        assert!(risk >= 0.0, "Risk must be non-negative");
-        assert!(risk.is_finite(), "Risk must be finite");
-    }
-
-    #[test]
-    fn test_mmopt_result_display() {
-        let result = MmoptResult {
-            times: vec![1.0, 4.0, 8.0],
-            risk: 0.123456,
-        };
-        let display = format!("{}", result);
-        assert!(display.contains("1.0"));
-        assert!(display.contains("4.0"));
-        assert!(display.contains("8.0"));
-        assert!(display.contains("0.123456"));
+    fn standard_normal_has_mean_0_and_variance_1() {
+        let mut rng = StdRng::seed_from_u64(1);
+        let draws: Vec<f64> = (0..100_000).map(|_| standard_normal(&mut rng)).collect();
+        let mean = draws.iter().sum::<f64>() / draws.len() as f64;
+        let variance = draws.iter().map(|x| (x - mean).powi(2)).sum::<f64>() / draws.len() as f64;
+        assert!(mean.abs() < 0.02, "{mean}");
+        assert!((variance - 1.0).abs() < 0.03, "{variance}");
     }
 }
