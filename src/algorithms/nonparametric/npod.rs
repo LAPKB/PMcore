@@ -1,4 +1,6 @@
 use anyhow::Result;
+use argmin::core::{CostFunction, Executor};
+use argmin::solver::neldermead::NelderMead;
 use ndarray::Array1;
 use pharmsol::prelude::simulator::Equation;
 use pharmsol::ParameterOptimizer;
@@ -165,7 +167,7 @@ fn expand<E: Equation>(
         .map(|(pyl, row_log_scale)| pyl * row_log_scale.exp())
         .collect();
 
-    let candidates: Vec<Array1<f64>> = solution
+    let candidates: Vec<Vec<f64>> = solution
         .theta()
         .matrix()
         .row_iter()
@@ -173,23 +175,76 @@ fn expand<E: Equation>(
         .collect::<Vec<_>>()
         .into_par_iter()
         .map(|point| {
-            ParameterOptimizer::new(state.equation(), state.data(), state.error_models(), &pyl)
-                .optimize_point(point)
+            Direction(ParameterOptimizer::new(
+                state.equation(),
+                state.data(),
+                state.error_models(),
+                &pyl,
+            ))
+            .refine(point)
         })
-        .collect::<Result<_, _>>()?;
+        .collect::<Result<_>>()?;
 
     let mut theta = solution.theta().clone();
     for candidate in candidates {
-        theta.suggest_point(&candidate.to_vec(), min_distance)?;
+        theta.suggest_point(&candidate, min_distance)?;
     }
     Ok(theta)
+}
+
+/// The negative directional derivative of the likelihood, which is infinite at points where the
+/// model can't be simulated.
+///
+/// The search isn't confined to the parameter bounds, so it can try points where the ODE solver
+/// fails. [`NelderMead`] panics if the cost of a starting point is an error, and gives up if a
+/// later one is. With an infinite cost it moves away from the point instead.
+struct Direction<'a, E: Equation>(ParameterOptimizer<'a, E>);
+
+impl<E: Equation> CostFunction for Direction<'_, E> {
+    type Param = Vec<f64>;
+    type Output = f64;
+
+    fn cost(&self, point: &Self::Param) -> Result<f64> {
+        Ok(self.0.cost(point).unwrap_or_else(|err| {
+            tracing::warn!("NPOD skipped a trial point that could not be simulated: {err:#}");
+            f64::INFINITY
+        }))
+    }
+}
+
+impl<E: Equation> Direction<'_, E> {
+    /// Search for a lower cost in a few steps from `point`, and return the best point found.
+    ///
+    /// This is the search of [`ParameterOptimizer::optimize_point`], with the same settings.
+    fn refine(self, point: Vec<f64>) -> Result<Vec<f64>> {
+        let mut simplex = vec![point.clone()];
+        for (i, &value) in point.iter().enumerate() {
+            let mut vertex = point.clone();
+            vertex[i] += if value == 0.0 { 0.00025 } else { 0.008 * value };
+            simplex.push(vertex);
+        }
+
+        let solver = NelderMead::new(simplex).with_sd_tolerance(1e-2)?;
+        let result = Executor::new(self, solver)
+            .configure(|state| state.max_iters(5))
+            .run()?;
+        // There is no best point if no cost was a number. Stay at the starting point then.
+        Ok(result.state.best_param.unwrap_or(point))
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::algorithms::nonparametric::testing::{population, problem, problem_with};
+    use crate::algorithms::nonparametric::testing::{
+        data, error_models, metadata, parameters, population, problem, problem_with,
+    };
     use crate::algorithms::StopReason;
+    use faer::Mat;
+    use ndarray::Array2;
+    use pharmsol::equation::ODE;
+    use pharmsol::prelude::simulator::log_likelihood_matrix;
+    use pharmsol::{fa, fetch_params, lag};
 
     #[test]
     fn log_likelihood_tolerance_decides_convergence() -> anyhow::Result<()> {
@@ -202,6 +257,53 @@ mod tests {
 
         assert_eq!(result.cycles(), 2);
         assert_eq!(result.stop_reason(), Some(StopReason::Converged));
+        Ok(())
+    }
+
+    /// The fixture's model, but simulation fails when `ke` is above its upper bound of 3.
+    fn equation_failing_above_ke_bound() -> ODE {
+        ODE::new(
+            |x, p, _t, dx, b, _rateiv, _cov| {
+                fetch_params!(p, ke);
+                let ke = if ke > 3.0 { f64::NAN } else { ke };
+                dx[0] = -ke * x[0] + b[0];
+            },
+            |_p, _t, _cov| lag! {},
+            |_p, _t, _cov| fa! {},
+            |_p, _t, _cov, _x| {},
+            |x, p, _t, _cov, y| {
+                fetch_params!(p, _ke, v);
+                y[0] = x[0] / v;
+            },
+        )
+        .with_nstates(1)
+        .with_ndrugs(1)
+        .with_nout(1)
+        .with_metadata(metadata())
+        .expect("metadata attachment should validate")
+    }
+
+    #[test]
+    fn trial_points_that_cannot_be_simulated_are_skipped() -> anyhow::Result<()> {
+        // The search starts by trying `ke` slightly above that of each support point, which is
+        // outside the bounds for a point on the upper bound.
+        let equation = equation_failing_above_ke_bound();
+        let error_models = error_models();
+        let prior = Theta::from_parts(Mat::from_fn(1, 2, |_, j| [3.0, 60.0][j]), parameters())?;
+        let outside = Array2::from_shape_vec((1, 2), vec![3.0 * 1.008, 60.0])?;
+        assert!(
+            log_likelihood_matrix(&equation, &data(), &outside, &error_models, false).is_err(),
+            "the model should fail outside the bounds"
+        );
+
+        let config = NPOD::new().progress(false);
+        let result = EstimationProblem::nonparametric(equation, data(), prior, error_models)?
+            .fit_with(config)?;
+
+        // The search still found better points, all within the bounds.
+        assert!(result.cycles() > 1);
+        let moved = result.theta().matrix().row_iter().all(|row| row[0] < 3.0);
+        assert!(moved, "{:?}", result.theta().matrix());
         Ok(())
     }
 
