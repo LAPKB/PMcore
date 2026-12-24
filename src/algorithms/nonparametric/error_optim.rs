@@ -90,18 +90,15 @@ impl ErrorModelOptimizer {
     ///
     /// Each factor is perturbed up and down, and the current support points are re-solved
     /// under both. The direction with the highest log-likelihood is adopted if it improves on
-    /// the current one. The step grows on improvement and shrinks every pass, resetting to
-    /// `config.step` once it falls to `config.min_step`. The step is relative, so a factor of 0
-    /// stays 0.
+    /// the current one, together with its Ψ and the optimal weights for that Ψ. The step grows
+    /// on improvement and shrinks every pass, resetting to `config.step` once it falls to
+    /// `config.min_step`. The step is relative, so a factor of 0 stays 0.
     ///
     /// An IPM failure in one direction is logged and that direction is skipped; if both fail
     /// the factor is left unchanged for this pass.
     ///
     /// Each adopted factor is used when trying the next one, and the error models are written
     /// to `state` once the pass has finished.
-    ///
-    /// The returned solution keeps the weights of the one passed in, even if better error
-    /// models changed its Ψ and log-likelihood. The next cycle solves for the weights again.
     pub fn optimize<E: Equation>(
         &mut self,
         state: &mut FitState<E>,
@@ -146,9 +143,8 @@ impl ErrorModelOptimizer {
                 });
 
             if let Some(best) = best {
-                let weights = solution.weights().clone();
                 error_models = best.error_models;
-                solution = best.solution.with_stale_weights(weights);
+                solution = best.solution;
                 *step *= self.config.growth;
             }
             *step *= self.config.shrink;
@@ -196,5 +192,106 @@ fn evaluate_factor<E: Equation>(
             );
             Ok(None)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::algorithms::nonparametric::testing::{equation, parameters, population};
+    use crate::algorithms::nonparametric::{NPAG, NPOD};
+    use crate::estimation::nonparametric::NonParametricResult;
+    use crate::estimation::EstimationProblem;
+    use crate::observation::{AssayErrorModel, AssayErrorModels};
+    use approx::assert_relative_eq;
+    use pharmsol::equation::ODE;
+    use pharmsol::ErrorPoly;
+
+    /// An additive error model with λ = 2, which the optimizer should lower.
+    fn error_models() -> Result<AssayErrorModels> {
+        Ok(AssayErrorModels::new().add(
+            "cp",
+            AssayErrorModel::additive(ErrorPoly::new(0.0, 0.5, 0.0, 0.0), 2.0),
+        )?)
+    }
+
+    /// Two support points between the subjects of the shared test population, so that the
+    /// optimal weights split between them and the split depends on λ. (With the default prior,
+    /// a single point is left after the first cycle, and its weight is 1 whatever λ is.)
+    fn two_points() -> Result<Theta> {
+        let points = [[0.35, 50.0], [0.6, 120.0]];
+        Theta::from_parts(faer::Mat::from_fn(2, 2, |i, j| points[i][j]), parameters())
+    }
+
+    /// Check that `weights` are the optimal ones for `theta` under `error_models`, and that
+    /// they give `log_likelihood`.
+    fn assert_optimal(
+        state: &FitState<ODE>,
+        weights: &[f64],
+        log_likelihood: f64,
+        theta: &Theta,
+    ) -> Result<()> {
+        let psi = state.compute_psi(theta, false)?;
+        let expected = NPSolution::optimal(theta.clone(), psi)?;
+        assert_eq!(weights.len(), expected.weights().len());
+        for (actual, expected) in weights.iter().zip(expected.weights().iter()) {
+            assert_relative_eq!(*actual, expected, epsilon = 1e-8);
+        }
+        assert_relative_eq!(log_likelihood, expected.log_likelihood(), epsilon = 1e-8);
+        Ok(())
+    }
+
+    #[test]
+    fn adopted_error_model_comes_with_matching_weights() -> Result<()> {
+        let mut state =
+            FitState::from_parts(equation(), population(), error_models()?, two_points()?);
+        let before = state.estimate(two_points()?, false)?;
+        let old_weights = before.weights().to_vec();
+
+        let mut optimizer = ErrorModelOptimizer::new(ErrorModelOptimizerConfig::new());
+        let after = optimizer.optimize(&mut state, before)?;
+
+        let lambda = state.error_models().factor("cp")?;
+        assert!(lambda < 2.0, "should adopt a smaller λ, got {lambda}");
+        // The weights must move, or the check below would also accept the old ones.
+        assert!((old_weights[0] - after.weights()[0]).abs() > 1e-2);
+        assert_optimal(
+            &state,
+            &after.weights().to_vec(),
+            after.log_likelihood(),
+            after.theta(),
+        )
+    }
+
+    /// A fit can end in a cycle that adopts a better error model. No later cycle solves for the
+    /// weights again, so the result has to hold the right ones already.
+    #[test]
+    fn a_fit_that_ends_on_a_better_error_model_reports_matching_weights() -> Result<()> {
+        fn check(result: NonParametricResult<ODE>) -> Result<()> {
+            let lambda = result.error_models().factor("cp")?;
+            assert!(lambda < 2.0, "should adopt a smaller λ, got {lambda}");
+            let state = FitState::from_parts(
+                equation(),
+                population(),
+                result.error_models().clone(),
+                two_points()?,
+            );
+            assert_optimal(
+                &state,
+                &result.weights().to_vec(),
+                -0.5 * result.objf(),
+                result.theta(),
+            )
+        }
+        let problem = || {
+            EstimationProblem::nonparametric(
+                equation(),
+                population(),
+                two_points()?,
+                error_models()?,
+            )
+        };
+        check(problem()?.fit_with(NPAG::new().progress(false).max_cycles(1))?)?;
+        check(problem()?.fit_with(NPOD::new().progress(false).max_cycles(1))?)
     }
 }
