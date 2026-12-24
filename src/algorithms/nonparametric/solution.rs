@@ -6,7 +6,7 @@ use crate::estimation::nonparametric::{ipm::burke, Psi, Theta, Weights};
 
 /// Support points with their likelihoods, weights, and the log-likelihood those give.
 ///
-/// The four parts always describe the same fit. A `Solution` is built either by
+/// The four parts always describe the same fit. An `NPSolution` is built either by
 /// solving for the optimal weights ([`optimal`](Self::optimal)) or by computing the
 /// log-likelihood of given weights ([`with_weights`](Self::with_weights)), and the fit only ever
 /// replaces it as a whole. The one exception is a solution returned by
@@ -17,7 +17,7 @@ use crate::estimation::nonparametric::{ipm::burke, Psi, Theta, Weights};
 /// [`FitState::estimate`](super::FitState::estimate) and
 /// [`FitState::condense`](super::FitState::condense).
 #[derive(Debug, Clone)]
-pub struct Solution {
+pub struct NPSolution {
     theta: Theta,
     /// Likelihood of each subject (row) at each support point (column) of `theta`.
     psi: Psi,
@@ -27,7 +27,7 @@ pub struct Solution {
     log_likelihood: f64,
 }
 
-impl Solution {
+impl NPSolution {
     /// Solve for the weights that maximize the likelihood, using Burke's interior point method.
     ///
     /// Fails if `psi` doesn't have one column for each support point.
@@ -182,7 +182,7 @@ mod tests {
         let psi = Psi::from_log_likelihoods(log_likelihoods)?;
 
         let theta = Theta::sobol(&ParameterSpace::bounded().add("ke", 0.1, 1.0), 2)?;
-        assert!(Solution::optimal(Theta::new(), psi.clone()).is_err());
+        assert!(NPSolution::optimal(Theta::new(), psi.clone()).is_err());
         for bad in [
             vec![1.0],
             vec![1.0, 1.0],
@@ -191,11 +191,11 @@ mod tests {
             vec![f64::NAN, 1.0],
         ] {
             let weights = Weights::from_vec(bad.clone());
-            let solution = Solution::with_weights(theta.clone(), psi.clone(), weights);
+            let solution = NPSolution::with_weights(theta.clone(), psi.clone(), weights);
             assert!(solution.is_err(), "{bad:?}");
         }
 
-        let solution = Solution::optimal(theta, psi)?;
+        let solution = NPSolution::optimal(theta, psi)?;
         let recomputed = marginal_log_likelihood(solution.psi(), solution.weights())?;
 
         assert_relative_eq!(solution.log_likelihood(), recomputed, epsilon = 1e-8);
@@ -208,7 +208,7 @@ mod tests {
             Array2::from_shape_vec((2, 3), vec![-1000.0, -1001.0, -1003.0, -2.0, -4.0, -3.0])?;
         let psi = Psi::from_log_likelihoods(log_likelihoods)?;
         let theta = Theta::sobol(&ParameterSpace::bounded().add("ke", 0.1, 1.0), 3)?;
-        let all = Solution::optimal(theta, psi)?;
+        let all = NPSolution::optimal(theta, psi)?;
 
         let one = all.select(&[1], Weights::from_vec(vec![1.0]))?;
         assert_eq!(one.theta().nspp(), 1);

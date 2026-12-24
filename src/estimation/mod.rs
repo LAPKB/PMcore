@@ -1,7 +1,6 @@
 pub mod error_models;
 pub mod nonparametric;
 pub mod problem;
-pub mod progress;
 
 pub use crate::algorithms::nonparametric::{NonParametricAlgorithm, NCNPAG, NPAG, NPMAP, NPOD};
 pub use crate::algorithms::parametric::{ParametricAlgorithm, SAEM};
@@ -12,4 +11,3 @@ pub use crate::algorithms::{
 };
 pub use error_models::ErrorModels;
 pub use problem::{EstimationProblem, Framework, NonParametric, Parametric, ParametricBuilder};
-pub use progress::{FitProgress, NonparametricCycleProgress};

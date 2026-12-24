@@ -6,12 +6,12 @@ use pharmsol::OutputLabel;
 use serde::{Deserialize, Serialize};
 
 use super::fit::FitState;
-use super::solution::Solution;
+use super::solution::NPSolution;
 use crate::estimation::nonparametric::{calculate_psi, Theta};
 
-/// Configuration for the error-model factor (gamma/lambda) optimization.
+/// The settings of an [`ErrorModelOptimizer`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct ErrorOptimConfig {
+pub struct ErrorModelOptimizerConfig {
     /// Initial and reset perturbation step applied to each error-model factor.
     pub step: f64,
     /// Minimum perturbation step; once the adaptive step reaches this value it is reset to `step`.
@@ -22,7 +22,11 @@ pub struct ErrorOptimConfig {
     pub shrink: f64,
 }
 
-impl Default for ErrorOptimConfig {
+/// The former name of [`ErrorModelOptimizerConfig`].
+#[deprecated(since = "0.31.0", note = "renamed to `ErrorModelOptimizerConfig`")]
+pub type ErrorOptimConfig = ErrorModelOptimizerConfig;
+
+impl Default for ErrorModelOptimizerConfig {
     fn default() -> Self {
         Self {
             step: 0.1,
@@ -33,7 +37,7 @@ impl Default for ErrorOptimConfig {
     }
 }
 
-impl ErrorOptimConfig {
+impl ErrorModelOptimizerConfig {
     pub fn new() -> Self {
         Self::default()
     }
@@ -67,13 +71,13 @@ impl ErrorOptimConfig {
 /// optimization are left alone.
 #[derive(Debug, Clone)]
 pub struct ErrorModelOptimizer {
-    config: ErrorOptimConfig,
+    config: ErrorModelOptimizerConfig,
     /// Current relative perturbation step for each error model, in iteration order.
     steps: Vec<f64>,
 }
 
 impl ErrorModelOptimizer {
-    pub fn new(config: ErrorOptimConfig) -> Self {
+    pub fn new(config: ErrorModelOptimizerConfig) -> Self {
         Self {
             config,
             steps: Vec::new(),
@@ -100,8 +104,8 @@ impl ErrorModelOptimizer {
     pub fn optimize<E: Equation>(
         &mut self,
         state: &mut FitState<E>,
-        mut solution: Solution,
-    ) -> Result<Solution> {
+        mut solution: NPSolution,
+    ) -> Result<NPSolution> {
         let mut error_models = state.error_models().clone();
         // Error models seen for the first time start from the initial step.
         self.steps.resize(error_models.len(), self.config.step);
@@ -154,7 +158,7 @@ impl ErrorModelOptimizer {
 /// The error models with one factor set to a trial value, and the solution they give.
 struct Candidate {
     error_models: AssayErrorModels,
-    solution: Solution,
+    solution: NPSolution,
 }
 
 /// Re-solve the support points `theta` under `error_models` with the factor of `outeq` set to
@@ -173,7 +177,7 @@ fn evaluate_factor<E: Equation>(
     error_models.set_factor(outeq, factor)?;
     let psi = calculate_psi(state.equation(), state.data(), theta, &error_models, false)?;
 
-    match Solution::optimal(theta.clone(), psi) {
+    match NPSolution::optimal(theta.clone(), psi) {
         Ok(solution) => Ok(Some(Candidate {
             error_models,
             solution,

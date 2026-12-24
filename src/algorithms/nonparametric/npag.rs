@@ -2,10 +2,10 @@ use anyhow::Result;
 use pharmsol::prelude::simulator::Equation;
 use serde::{Deserialize, Serialize};
 
-use super::error_optim::{ErrorModelOptimizer, ErrorOptimConfig};
+use super::error_optim::{ErrorModelOptimizer, ErrorModelOptimizerConfig};
 use super::fit::{Fit, FitState};
-use super::runner::{sealed::Start, CycleAlgorithm, NonParametricRunner};
-use super::solution::Solution;
+use super::runner::{sealed::Start, IntoRunner, NonParametricRunner};
+use super::solution::NPSolution;
 use crate::estimation::nonparametric::{adaptative_grid, Psi, Theta, Weights};
 use crate::estimation::{EstimationProblem, NonParametric};
 
@@ -33,7 +33,7 @@ pub struct NPAG {
     pub prune_threshold: f64,
     pub qr_tolerance: f64,
     pub grid_tolerance: f64,
-    pub error_optim: ErrorOptimConfig,
+    pub error_optim: ErrorModelOptimizerConfig,
     pub max_cycles: usize,
     pub progress: bool,
 }
@@ -52,7 +52,7 @@ impl Default for NPAG {
             prune_threshold: 1e-3,
             qr_tolerance: 1e-8,
             grid_tolerance: 1e-4,
-            error_optim: ErrorOptimConfig::default(),
+            error_optim: ErrorModelOptimizerConfig::default(),
             max_cycles: 1000,
             progress: true,
         }
@@ -99,7 +99,7 @@ impl NPAG {
         self
     }
 
-    pub fn error_optim(mut self, config: ErrorOptimConfig) -> Self {
+    pub fn error_optim(mut self, config: ErrorModelOptimizerConfig) -> Self {
         self.error_optim = config;
         self
     }
@@ -142,7 +142,7 @@ impl NpagRunner {
     }
 }
 
-impl CycleAlgorithm for NPAG {}
+impl IntoRunner for NPAG {}
 
 impl Start for NPAG {
     fn start<E: Equation>(self, problem: EstimationProblem<E, NonParametric>) -> Result<Fit<E>> {
@@ -153,7 +153,7 @@ impl Start for NPAG {
 }
 
 impl NonParametricRunner for NpagRunner {
-    fn step<E: Equation>(&mut self, state: &mut FitState<E>) -> Result<Solution> {
+    fn step<E: Equation>(&mut self, state: &mut FitState<E>) -> Result<NPSolution> {
         let (theta, progress) = match state.solution() {
             None => (state.prior().clone(), self.config.progress),
             Some(previous) => {
@@ -183,7 +183,7 @@ impl NonParametricRunner for NpagRunner {
     /// reaches `min_eps`, the fit has converged if `Σ ln(Ψ·w)` ([`pyl_objective`]) matches its
     /// value at the previous such point; otherwise `eps` is reset to start another round of
     /// refinement.
-    fn converged<E: Equation>(&mut self, state: &FitState<E>, solution: &Solution) -> bool {
+    fn converged<E: Equation>(&mut self, state: &FitState<E>, solution: &NPSolution) -> bool {
         tracing::debug!("EPS = {:.4}", self.eps);
 
         let stalled = state
@@ -275,8 +275,11 @@ mod tests {
     #[test]
     #[allow(deprecated)]
     fn the_former_names_still_work() -> anyhow::Result<()> {
+        use crate::algorithms::nonparametric::ErrorOptimConfig;
+
         let config = NpagConfig {
             max_cycles: 2,
+            error_optim: ErrorOptimConfig::new(),
             ..NpagConfig::new().progress(false)
         };
         let result = problem()?.fit_with(config)?;

@@ -15,8 +15,8 @@ use crate::estimation::nonparametric::{NPCycle, NonParametricResult, Psi};
 use crate::estimation::{EstimationProblem, NonParametric};
 
 use super::fit::Fit;
-use super::runner::CycleAlgorithm;
-use super::solution::Solution;
+use super::runner::IntoRunner;
+use super::solution::NPSolution;
 
 /// A running fit that you advance one cycle at a time.
 ///
@@ -36,7 +36,7 @@ pub struct FitController<E: Equation> {
 impl<E: Equation> FitController<E> {
     /// Build a controller and initialize it, ready for the first [`step`](Self::step).
     pub(crate) fn new(
-        algorithm: impl CycleAlgorithm,
+        algorithm: impl IntoRunner,
         problem: EstimationProblem<E, NonParametric>,
     ) -> Result<Self> {
         Ok(Self {
@@ -88,7 +88,7 @@ impl<E: Equation> FitController<E> {
     /// [`run_until`](Self::run_until) doesn't pass it on. In a loop over [`step`](Self::step),
     /// call this after the last use of the returned cycle, which borrows the controller.
     pub fn psi(&self) -> Option<&Psi> {
-        self.fit.state().solution().map(Solution::psi)
+        self.fit.state().solution().map(NPSolution::psi)
     }
 
     /// The current error models (updated when the algorithm optimizes them).
@@ -150,7 +150,7 @@ impl<E: Equation> EstimationProblem<E, NonParametric> {
     /// [`NPMAP`](super::NPMAP), [`NCNPAG`](super::NCNPAG)), a
     /// [`NonParametricAlgorithm`](super::NonParametricAlgorithm), or your own
     /// [`NonParametricRunner`](super::NonParametricRunner).
-    pub fn fit_controller(self, algorithm: impl CycleAlgorithm) -> Result<FitController<E>> {
+    pub fn fit_controller(self, algorithm: impl IntoRunner) -> Result<FitController<E>> {
         FitController::new(algorithm, self)
     }
 }

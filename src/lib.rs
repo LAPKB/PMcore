@@ -66,8 +66,8 @@ pub mod prelude {
     pub use crate::estimation::NonParametric;
     pub use crate::estimation::Parametric;
     pub use crate::estimation::{
-        ErrorModels, EstimationProblem, FitProgress, NonParametricAlgorithm,
-        NonparametricCycleProgress, ParametricAlgorithm, NCNPAG, NPAG, NPMAP, NPOD, SAEM,
+        ErrorModels, EstimationProblem, NonParametricAlgorithm, ParametricAlgorithm, NCNPAG, NPAG,
+        NPMAP, NPOD, SAEM,
     };
 
     // The former names of the algorithms
@@ -79,8 +79,8 @@ pub mod prelude {
     };
 
     pub use crate::algorithms::nonparametric::{
-        CycleAlgorithm, ErrorModelOptimizer, ErrorOptimConfig, FitController, FitState,
-        NonParametricRunner, Solution,
+        ErrorModelOptimizer, ErrorModelOptimizerConfig, FitController, FitState, IntoRunner,
+        NPSolution, NonParametricRunner,
     };
     pub use crate::estimation::nonparametric::{
         CycleLog, NPCycle, NPPredictions, NonParametricResult, Posterior, PredictionGrid, Psi,

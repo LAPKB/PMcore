@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use super::fit::FitState;
 use super::runner::NonParametricRunner;
-use super::solution::Solution;
+use super::solution::NPSolution;
 
 /// Non-parametric maximum a posteriori (NPMAP) algorithm.
 ///
@@ -24,12 +24,12 @@ impl NPMAP {
 }
 
 impl NonParametricRunner for NPMAP {
-    fn step<E: Equation>(&mut self, state: &mut FitState<E>) -> Result<Solution> {
+    fn step<E: Equation>(&mut self, state: &mut FitState<E>) -> Result<NPSolution> {
         state.estimate(state.prior().clone(), false)
     }
 
     /// A single pass: done after one cycle.
-    fn converged<E: Equation>(&mut self, _state: &FitState<E>, _solution: &Solution) -> bool {
+    fn converged<E: Equation>(&mut self, _state: &FitState<E>, _solution: &NPSolution) -> bool {
         true
     }
 

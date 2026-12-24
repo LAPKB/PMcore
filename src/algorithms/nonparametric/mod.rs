@@ -22,8 +22,8 @@
 //! [`fit_with`](crate::estimation::EstimationProblem::fit_with) or
 //! [`fit_controller`](crate::estimation::EstimationProblem::fit_controller) like a built-in
 //! one. You write what a single cycle does. The engine, which also runs the built-in
-//! algorithms, takes care of the rest. In each cycle you work with a [`FitState`] and return a
-//! [`Solution`].
+//! algorithms, takes care of the rest. In each cycle you work with a [`FitState`] and return an
+//! [`NPSolution`].
 //!
 //! The [`NonParametricAlgorithm`] enum holds only the built-in algorithms. To choose between
 //! those and your own at runtime, start each with
@@ -82,21 +82,22 @@ pub mod npod;
 pub mod controller;
 
 // Re-export the algorithms
-pub use error_optim::ErrorOptimConfig;
 pub use ncnpag::NCNPAG;
 pub use npag::NPAG;
 pub use npmap::NPMAP;
 pub use npod::NPOD;
 
-// The former names of the algorithms
+// Former names
+#[allow(deprecated)]
+pub use error_optim::ErrorOptimConfig;
 #[allow(deprecated)]
 pub use {ncnpag::NcnpagConfig, npag::NpagConfig, npmap::NpmapConfig, npod::NpodConfig};
 
 // Re-export what you need to write your own
-pub use error_optim::ErrorModelOptimizer;
+pub use error_optim::{ErrorModelOptimizer, ErrorModelOptimizerConfig};
 pub use fit::FitState;
-pub use runner::{CycleAlgorithm, NonParametricRunner};
-pub use solution::Solution;
+pub use runner::{IntoRunner, NonParametricRunner};
+pub use solution::NPSolution;
 
 // Re-export the incremental fitting API
 pub use controller::FitController;
@@ -180,7 +181,7 @@ impl From<NCNPAG> for NonParametricAlgorithm {
     }
 }
 
-impl CycleAlgorithm for NonParametricAlgorithm {}
+impl IntoRunner for NonParametricAlgorithm {}
 
 impl Start for NonParametricAlgorithm {
     fn start<E: Equation>(self, problem: EstimationProblem<E, NonParametric>) -> Result<Fit<E>> {

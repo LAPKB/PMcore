@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use super::fit::{Fit, FitState};
 use super::npag::{NpagRunner, NPAG};
 use super::runner::NonParametricRunner;
-use super::solution::Solution;
+use super::solution::NPSolution;
 use crate::estimation::nonparametric::{Theta, Weights};
 
 /// Non-collapsing NPAG (NCNPAG) algorithm.
@@ -146,7 +146,7 @@ fn refine_points<E: Equation>(
 }
 
 impl NonParametricRunner for NCNPAG {
-    fn step<E: Equation>(&mut self, state: &mut FitState<E>) -> Result<Solution> {
+    fn step<E: Equation>(&mut self, state: &mut FitState<E>) -> Result<NPSolution> {
         // Likelihood of each fixed support point for the data.
         let mut theta = state.prior().clone();
         let psi = state.compute_psi(&theta, false)?;
@@ -219,11 +219,11 @@ impl NonParametricRunner for NCNPAG {
 
         // Recompute psi over the final support points so psi/weights stay aligned.
         let psi = state.compute_psi(&theta, false)?;
-        Solution::with_weights(theta, psi, weights)
+        NPSolution::with_weights(theta, psi, weights)
     }
 
     /// A single pass: done after one cycle.
-    fn converged<E: Equation>(&mut self, _state: &FitState<E>, _solution: &Solution) -> bool {
+    fn converged<E: Equation>(&mut self, _state: &FitState<E>, _solution: &NPSolution) -> bool {
         true
     }
 
@@ -234,7 +234,7 @@ impl NonParametricRunner for NCNPAG {
 
 #[cfg(test)]
 mod tests {
-    use super::super::solution::Solution;
+    use super::super::solution::NPSolution;
     use crate::algorithms::nonparametric::testing::problem;
     use crate::prelude::*;
 
@@ -245,7 +245,7 @@ mod tests {
         for cycles in [0, 2] {
             let result = problem()?.fit_with(NCNPAG::new().cycles(cycles).progress(false))?;
 
-            let log_likelihood = Solution::with_weights(
+            let log_likelihood = NPSolution::with_weights(
                 result.theta().clone(),
                 result.psi().clone(),
                 result.weights().clone(),

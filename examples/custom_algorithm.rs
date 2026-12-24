@@ -23,12 +23,12 @@ impl RandomSearch {
             tries: 5,
             spread: 0.2,
             rng: StdRng::seed_from_u64(seed),
-            error_optimizer: ErrorModelOptimizer::new(ErrorOptimConfig::new()),
+            error_optimizer: ErrorModelOptimizer::new(ErrorModelOptimizerConfig::new()),
         }
     }
 
     /// The support points of `solution`, and random points near them.
-    fn explore(&mut self, solution: &Solution) -> Result<Theta> {
+    fn explore(&mut self, solution: &NPSolution) -> Result<Theta> {
         let mut theta = solution.theta().clone();
         let ranges = theta.parameters().finite_ranges();
         for point in solution.theta().matrix().row_iter() {
@@ -49,7 +49,7 @@ impl RandomSearch {
 }
 
 impl NonParametricRunner for RandomSearch {
-    fn step<E: Equation>(&mut self, state: &mut FitState<E>) -> Result<Solution> {
+    fn step<E: Equation>(&mut self, state: &mut FitState<E>) -> Result<NPSolution> {
         let theta = match state.solution() {
             None => state.prior().clone(),
             Some(previous) => self.explore(previous)?,
@@ -59,7 +59,7 @@ impl NonParametricRunner for RandomSearch {
         self.error_optimizer.optimize(state, solution)
     }
 
-    fn converged<E: Equation>(&mut self, state: &FitState<E>, solution: &Solution) -> bool {
+    fn converged<E: Equation>(&mut self, state: &FitState<E>, solution: &NPSolution) -> bool {
         // Look closer by when a cycle brings little.
         if state
             .log_likelihood_change(solution)
