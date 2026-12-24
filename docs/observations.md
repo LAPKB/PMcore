@@ -55,4 +55,4 @@ Import `AssayErrorModel`, `AssayErrorModels`, `ResidualErrorModel`, `ResidualErr
 - Record-specific Pmetrics C0–C3 coefficients override the output polynomial. pharmsol preserves them as `ErrorPoly` together with the censoring flag. PMcore evaluates the polynomial at the recorded concentration or quantification limit.
 - Residual models use the predicted value. `ResidualErrorModel::exponential` assumes the measurements and predictions are already log transformed. Use `ObservationModel::LogNormal` for untransformed concentrations.
 - A missing measurement contributes zero to the log likelihood. Mark an output `ObservationModel::PredictOnly` to retain its predictions while excluding its measurements. An observed output with no declaration is an error.
-- NPAG and NPOD can estimate assay factors. Nonparametric residual coefficients must be fixed. The regional CNPO calculation requires fixed assays.
+- NPAG and NPOD can estimate assay factors. Nonparametric residual coefficients must be fixed. Post-fit likelihood bounds require fixed assay errors.

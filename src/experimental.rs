@@ -1,5 +1,4 @@
-//! Extension points for experimental estimators. Applications normally import
-//! their estimator from the separate pmcore-algorithms crate.
+//! Integration hooks for external estimators that use PMcore's fit controller.
 use crate::algorithms::nonparametric::FitState;
 pub use crate::algorithms::nonparametric::{
     fit::Fit,
@@ -41,7 +40,6 @@ impl<E: Equation> NonParametricResult<E> {
 }
 
 /// Population corrections and regional computations shared with estimation.
-/// This interface is versioned together with pmcore-algorithms.
 pub mod support {
     pub use crate::certification::support::*;
     pub use crate::regions::trial::{

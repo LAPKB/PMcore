@@ -48,7 +48,6 @@ paper/
 docs/
 !/docs/
 /docs/*
-!/docs/cnpo.md
 !/docs/observations.md
 !/docs/regions.md
 examples/**/outputs/
