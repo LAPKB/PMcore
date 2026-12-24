@@ -9,7 +9,7 @@ cargo test --features cnpo,dsl --test cnpo
 
 ## Fit a population
 
-Use [`cnpo::ode_with_source!`](../examples/cnpo.rs) or a supported deterministic ODE or analytical DSL model. Enable `dsl` to compile text at runtime. Supply fixed assay factors and a bounded starting grid with the equation’s parameter names in declaration order. The grid bounds define the search domain.
+Declare the model once with [`ode!`](../examples/cnpo.rs), `analytical!` or the pharmsol DSL. The `cnpo` feature enables [regional bounds](regions.md) for supported declarations. Enable `dsl` to compile text at runtime. Supply fixed assay factors and a bounded starting grid with the equation’s parameter names in declaration order. The grid bounds define the search domain.
 
 ```rust
 use pmcore::prelude::*;
@@ -34,11 +34,17 @@ The default search refines support points, refits population weights and checks 
 
 Choose one fitting call per problem. `fit.cnpo_work()` gives simulation and search counters for either evaluator. `fit.cnpo()` gives the regional fit and its evidence when available.
 
+Branching is off by default. To set a smaller search budget, use `let mut config = CNPO::new().branching(true);` and set `config.verification.max_boxes` and `config.verification.max_patches` before calling `fit_with(config)`. These limits apply during fitting. The optional `fit.certify()` uses its own limits.
+
 ### Adaptive exploration
 
 When ordinary exchanges stall, each occupied point identifies a group of patients it helps explain. The solver tries other starting locations for that group. It evaluates a candidate on the whole cohort and refits the population weights before accepting a change.
 
-This option uses fast ODE sensitivities. It skips moving event calendars, fewer than two occupied points and models outside 4–64 parameters. Analytical, directed-only and numerical fits reject this option. Adaptive exploration and branching are independent and both default to off.
+The adaptive step uses derivatives calculated from the ODE. Different subjects can have different, irregular schedules. Dose and observation times must stay fixed as the parameters change. A constant lag is allowed. A fitted lag can move a dose, so CNPO skips the adaptive step in that case.
+
+The current implementation attempts this step only for 4–64 fitted parameters, at least two occupied points and enough remaining cycles, local steps and trial locations. Otherwise the ordinary fit can finish without an adaptive trial. With seeded restarts off, `fit.cnpo_work().unwrap().restart_calls` counts the extra single-patient evaluations.
+
+Analytical models, native callbacks fitted with `.numerical(true)` and directed-only fits reject `.adaptive(true)`. Both adaptive exploration and branching are off by default.
 
 ### Reuse completed fits
 

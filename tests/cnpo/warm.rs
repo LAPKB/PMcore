@@ -1,5 +1,6 @@
 use super::support::{assay, location, unit_grid};
 use pmcore::prelude::*;
+use pmcore::regions;
 
 fn data() -> Data {
     Data::new(vec![
@@ -51,7 +52,7 @@ fn overcomplete_native_starts_keep_the_better_reduced_population() -> Result<()>
         let d = Data::new(vec![Subject::builder("p")
             .observation(0., observed, "cp")
             .build()]);
-        let p = EstimationProblem::nonparametric(location().0, d, unit_grid(&sites)?, assay(1.)?)?;
+        let p = EstimationProblem::nonparametric(location(), d, unit_grid(&sites)?, assay(1.)?)?;
         let mut runner = p.fit_controller(
             fixed_grid()
                 .numerical(true)
@@ -74,7 +75,7 @@ fn overcomplete_native_starts_keep_the_better_reduced_population() -> Result<()>
 #[test]
 fn weighted_numerical_checkpoints_are_returnable_after_each_pass() -> Result<()> {
     let t = unit_grid(&[0., 0., 0.])?;
-    let p = EstimationProblem::nonparametric(location().0, data(), t, assay(0.1)?)?;
+    let p = EstimationProblem::nonparametric(location(), data(), t, assay(0.1)?)?;
     let cfg = CNPO::new()
         .numerical(true)
         .local_steps(0)
@@ -96,11 +97,11 @@ fn weighted_numerical_checkpoints_are_returnable_after_each_pass() -> Result<()>
 
 #[test]
 fn supplied_masses_define_the_baseline_before_offering_new_sites() -> Result<()> {
-    let (eq, src) = location();
+    let eq = location();
     let prior = unit_grid(&[-0., 0., 1.])?;
     let problem = EstimationProblem::nonparametric(eq.clone(), data(), prior.clone(), assay(0.1)?)?;
     let cfg = fixed_grid();
-    let model = cnpo::RegionalModel::new(src, &data(), &assay(0.1)?, cfg.integration)?;
+    let model = regions::RegionalModel::from_equation(&eq, &data(), &assay(0.1)?, cfg.integration)?;
     for mass in [1., f64::MAX, f64::from_bits(1)] {
         let w = Weights::from_vec(vec![mass, mass, 0.]);
         let before = cnpo::certify_ode(&model, &prior, &w, cfg.verification)?;
@@ -130,7 +131,7 @@ fn supplied_masses_define_the_baseline_before_offering_new_sites() -> Result<()>
 #[test]
 fn invalid_mass_is_rejected() -> Result<()> {
     let p =
-        EstimationProblem::nonparametric(location().0, data(), unit_grid(&[0., 1.])?, assay(0.1)?)?;
+        EstimationProblem::nonparametric(location(), data(), unit_grid(&[0., 1.])?, assay(0.1)?)?;
     let cfg = fixed_grid();
     for w in [
         vec![1.],
@@ -151,7 +152,7 @@ fn invalid_mass_is_rejected() -> Result<()> {
 
 #[test]
 fn only_unoccupied_sites_may_fail() -> Result<()> {
-    let (eq, _) = cnpo::ode_with_source! {
+    let eq = ode! {
         name: "singular",
         params: [u],
         states: [central],
@@ -218,7 +219,7 @@ fn numerical_warm_start_protects_the_native_score_even_after_pruning() -> Result
 
 #[test]
 fn high_dimensional_warm_restart_skips_patient_and_block_starts() -> Result<()> {
-    let (eq, _) = cnpo::ode_with_source! {
+    let eq = ode! {
         name: "joint",
         params: [a, b, c, d],
         states: [central],

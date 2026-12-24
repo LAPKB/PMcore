@@ -21,7 +21,7 @@ fn data(records: &[Record], group: &str) -> Data {
 }
 
 fn main() -> Result<()> {
-    let (equation, _) = cnpo::ode_with_source! {
+    let equation = ode! {
         name: "example",
         params: [clearance, volume],
         states: [central],

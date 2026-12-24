@@ -1,9 +1,10 @@
 use super::support::{assay, location, unit_grid};
 use pmcore::prelude::*;
+use pmcore::regions;
 
 #[test]
 fn pool_only_changes_weights_and_replays_the_complete_union() -> Result<()> {
-    let (eq, src) = location();
+    let eq = location();
     let data = Data::new(vec![
         Subject::builder("A").observation(0., 0., "cp").build(),
         Subject::builder("B").observation(0., 1., "cp").build(),
@@ -16,7 +17,7 @@ fn pool_only_changes_weights_and_replays_the_complete_union() -> Result<()> {
     let a = solve(0.)?;
     let b = solve(1.)?;
     let domain = a.theta().parameters();
-    let model = cnpo::RegionalModel::new(src, &data, &assay(0.1)?, cfg.integration)?;
+    let model = regions::RegionalModel::from_equation(&eq, &data, &assay(0.1)?, cfg.integration)?;
     let starts = [a.cnpo().unwrap().snapshot()?, b.cnpo().unwrap().snapshot()?];
     let pool = cnpo::SavedOdeFit::pool(&model, domain, &starts)?;
     assert!(pool.reweighted && pool.distinct_sites == 2);
@@ -38,7 +39,7 @@ fn pool_only_changes_weights_and_replays_the_complete_union() -> Result<()> {
             .fit_with(cfg)?;
     assert!(a.pool(&[&mismatch]).is_err());
     let native =
-        EstimationProblem::nonparametric(eq, data.clone(), unit_grid(&[1.])?, assay(0.1)?)?
+        EstimationProblem::nonparametric(eq.clone(), data.clone(), unit_grid(&[1.])?, assay(0.1)?)?
             .fit_with(cfg.numerical(true))?;
     assert!(a.pool(&[&native]).is_err());
     let proof = pool
@@ -50,7 +51,7 @@ fn pool_only_changes_weights_and_replays_the_complete_union() -> Result<()> {
     assert!((0.0..1e-7).contains(&(pool.finite_upper - l)));
     let same = cnpo::SavedOdeFit::pool(&model, domain, &[starts[0].clone(), starts[0].clone()])?;
     assert!(!same.reweighted && same.distinct_sites == 1);
-    let changed = cnpo::RegionalModel::new(src, &data, &assay(0.2)?, cfg.integration)?;
+    let changed = regions::RegionalModel::from_equation(&eq, &data, &assay(0.2)?, cfg.integration)?;
     assert!(cnpo::SavedOdeFit::pool(&changed, domain, &starts).is_err());
     assert!(cnpo::SavedOdeFit::pool(&model, domain, &[]).is_err());
     Ok(())
@@ -58,7 +59,7 @@ fn pool_only_changes_weights_and_replays_the_complete_union() -> Result<()> {
 
 #[test]
 fn refined_pool_keeps_a_replayable_native_interval() -> Result<()> {
-    let (eq, src) = cnpo::ode_with_source! {
+    let eq = ode! {
         name: "decay",
         params: [u],
         states: [amount],
@@ -76,7 +77,7 @@ fn refined_pool_keeps_a_replayable_native_interval() -> Result<()> {
     let cfg = CNPO::new()
         .max_cycles(1)
         .max_new_sites(0)
-        .integration(cnpo::Integration {
+        .integration(regions::Integration {
             order: 6,
             remainder_target: 1e-4,
             ..Default::default()
@@ -91,7 +92,7 @@ fn refined_pool_keeps_a_replayable_native_interval() -> Result<()> {
         .fit_with(cfg)?;
         fit.cnpo().unwrap().snapshot()
     };
-    let model = cnpo::RegionalModel::new(src, &data, &assay(0.1)?, cfg.integration)?;
+    let model = regions::RegionalModel::from_equation(&eq, &data, &assay(0.1)?, cfg.integration)?;
     let grid = unit_grid(&[0.25, 1.])?;
     let domain = grid.parameters();
     let pool = cnpo::SavedOdeFit::pool(&model, domain, &[solve(0.25)?, solve(1.)?])?;

@@ -1,6 +1,7 @@
-//! Local validation for the proposal-only patch. Never copied into the review diff.
+//! Adaptive ODE exploration through the public fitting API.
 use super::support;
 use pmcore::prelude::*;
+use pmcore::regions;
 
 // Single occupied column exactly. A one-subject fit can still have multiple
 // working sites before terminal compression.
@@ -133,12 +134,11 @@ fn interrupt_keeps_population_and_controller_objective() -> Result<()> {
 }
 #[test]
 fn same_full_law_as_ode_macro() -> Result<()> {
-    let eq = cnpo::ode_with_source! {
+    let eq = ode! {
         name:"cross", params:[a,b,c,z],states:[x],outputs:[cp],
         diffeq:|_x,_t,dx|{dx[x]=0.0;},
         out:|_x,_t,y|{y[cp]=a+0.001*(b+c+z);},
-    }
-    .0;
+    };
     let domain = ["a", "b", "c", "z"]
         .iter()
         .fold(ParameterSpace::bounded(), |s, &p| s.add(p, 0., 1.));
@@ -206,7 +206,7 @@ out(cq) = {}
     ]);
     let errors = support::fixed(&["cp", "cq"], 0.04)?;
     let cfg = CNPO::new();
-    let model = cnpo::RegionalModel::new(&src, &data, &errors, cfg.integration)?;
+    let model = regions::RegionalModel::new(&src, &data, &errors, cfg.integration)?;
     let problem = || {
         EstimationProblem::nonparametric(
             support::ode(&src)?,

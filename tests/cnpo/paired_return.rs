@@ -2,6 +2,7 @@
 use super::support;
 use super::support::unit_grid as grid;
 use pmcore::prelude::*;
+use pmcore::regions;
 
 // Omit the same patient-specific constant for each law. Subtracting
 // absolute log likelihoods near -5e15 would erase the gain being tested.
@@ -17,7 +18,7 @@ fn log_mix(fit: &cnpo::OdeFit, kernel: impl Fn(f64) -> f64) -> f64 {
 
 #[test]
 fn paired_gain_survives_checkpoint_and_terminal_selection() -> Result<()> {
-    let (eq, src) = support::location();
+    let eq = support::location();
     let data = Data::new(vec![
         Subject::builder("A").observation(0., -1e8, "cp").build(),
         Subject::builder("B").observation(0., 1.5, "cp").build(),
@@ -28,9 +29,8 @@ fn paired_gain_survives_checkpoint_and_terminal_selection() -> Result<()> {
         .local_steps(0)
         .max_cycles(2)
         .max_new_sites(2)
-        .prune_at_end(false)
-        .replay_only();
-    let model = cnpo::RegionalModel::new(src, &data, &assay, cfg.integration)?;
+        .prune_at_end(false);
+    let model = regions::RegionalModel::from_equation(&eq, &data, &assay, cfg.integration)?;
     let old = grid(&[0.])?;
     let old_w = Weights::uniform(1);
     // Ratios of the endpoint kernels are exp(-1e8 - 0.5) and e.
@@ -68,7 +68,7 @@ fn paired_gain_survives_checkpoint_and_terminal_selection() -> Result<()> {
 
 #[test]
 fn a_fixed_shift_recovers_a_terminal_gain_with_or_without_shared_sites() -> Result<()> {
-    let (eq, _) = cnpo::ode_with_source! {
+    let eq = ode! {
         name: "disjoint",
         params: [u],
         states: [central],
@@ -136,7 +136,7 @@ fn a_fixed_shift_recovers_a_terminal_gain_with_or_without_shared_sites() -> Resu
 
 #[test]
 fn adjacent_proofs_retain_the_gain_from_the_final_exchange() -> Result<()> {
-    let (eq, src) = cnpo::ode_with_source! {
+    let eq = ode! {
         name: "location",
         params: [u],
         states: [central],
@@ -167,8 +167,8 @@ fn adjacent_proofs_retain_the_gain_from_the_final_exchange() -> Result<()> {
     }
     let data = Data::new(pts);
     let assay = support::fixed(&["extreme", "old", "new", "fixed"], 1.)?;
-    let cfg = CNPO::new().max_new_sites(1).replay_only().directed(true);
-    let model = cnpo::RegionalModel::new(src, &data, &assay, cfg.integration)?;
+    let cfg = CNPO::new().max_new_sites(1).directed(true);
+    let model = regions::RegionalModel::from_equation(&eq, &data, &assay, cfg.integration)?;
     let problem = EstimationProblem::nonparametric(eq, data, grid(&[0., 0.75])?, assay)?;
     let initial = problem.clone().fit_with(cfg.max_new_sites(0))?;
     let short = problem.clone().fit_with(cfg.max_cycles(1))?;

@@ -3,6 +3,7 @@ use super::support;
 use pharmsol::Censor;
 use pmcore::algorithms::StopReason;
 use pmcore::prelude::*;
+use pmcore::regions;
 use std::f64::consts::TAU;
 
 fn location(x: f64) -> f64 {
@@ -105,7 +106,7 @@ fn verification_must_be_explicit_and_coherent() -> Result<()> {
         CNPO::new(),
         cfg().branching(true),
         cfg().directed(true),
-        cfg().integration(cnpo::Integration {
+        cfg().integration(regions::Integration {
             order: 6,
             ..Default::default()
         }),

@@ -1,7 +1,7 @@
-//! Check the public point and box bounds against independent trajectories.
+//! Check the affine enclosures against independent trajectories.
+use crate::observation::{AssayErrorModel as Error, AssayErrorModels as Errors};
+use crate::regions::{Integration, LogPlane, RegionError, RegionalModel};
 use pharmsol::{Censor, Data, ErrorPoly, Subject, SubjectBuilderExt};
-use pmcore::observation::{AssayErrorModel as Error, AssayErrorModels as Errors};
-use pmcore::regions::{Integration, LogPlane, RegionError, RegionalModel};
 use std::f64::consts::{LN_2, TAU};
 fn errors(sd: f64) -> Errors {
     let error = Error::additive_fixed(ErrorPoly::new(sd, 0., 0., 0.), 0.);
@@ -12,6 +12,7 @@ fn normal(y: f64, p: f64, s: f64) -> f64 {
 }
 fn covers(p: &LogPlane, u: &[f64], ll: f64) {
     assert_eq!(p.slopes.len(), u.len());
+    assert!(p.lower <= ll, "trajectory floor {p:?} excludes {ll}");
     assert!(p.upper >= ll, "trajectory cap {p:?} excludes {ll}");
     assert!(p
         .proposal
@@ -326,7 +327,7 @@ fn agrees_with_independent_jit_to_solver_accuracy() {
     };
     let ordinary = ordinary.with_tolerances(1e-11, 1e-11);
     let pred = ordinary.predict(&subject, &[0.4, 10.]).unwrap();
-    let ll = pmcore::observation::ObservationModels::try_from(&assay)
+    let ll = crate::observation::ObservationModels::try_from(&assay)
         .unwrap()
         .log_likelihood(&pred.get_predictions())
         .unwrap();
@@ -465,11 +466,11 @@ fn analytical_structures_match_independent_runtime() {
         else {
             panic!("expected analytical driver")
         };
-        let ll = pmcore::likelihood::log_likelihood_subject(
+        let ll = crate::likelihood::log_likelihood_subject(
             &runtime,
             &subject,
             &p,
-            &pmcore::observation::ObservationModels::try_from(&assay).unwrap(),
+            &crate::observation::ObservationModels::try_from(&assay).unwrap(),
         )
         .unwrap();
         let score = regional.at(&p).unwrap();

@@ -322,7 +322,7 @@ fn a_mixed_model_cannot_be_certified_as_an_assay_subset() -> Result<()> {
 #[cfg(feature = "cnpo")]
 #[test]
 fn fixed_assays_reach_both_cnpo_backends_and_preserve_verification() -> Result<()> {
-    let (eq, _) = cnpo::ode_with_source! {
+    let eq = ode! {
         name: "location", params: [u], states: [central], outputs: [cp],
         diffeq: |_x, _t, dx| { dx[central] = 0.0; },
         out: |_x, _t, y| { y[cp] = u; },

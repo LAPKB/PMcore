@@ -1,9 +1,9 @@
 use crate::observation::AssayErrorModels;
 use crate::regions::RegionalModel;
-use pharmsol::{ode_with_source, prelude::*, Cache, Parameters};
+use pharmsol::{prelude::*, Cache, Parameters};
 
-fn paired_decay() -> (equation::ODE, &'static str) {
-    ode_with_source! {
+fn decay() -> equation::ODE {
+    ode! {
         name: "decay", params: [ke], states: [central], outputs: [cp],
         diffeq: |x, _t, dx| { dx[central] = infusion[iv] - ke * x[central]; },
         out: |x, _t, y| { y[cp] = x[central]; },
@@ -12,7 +12,8 @@ fn paired_decay() -> (equation::ODE, &'static str) {
 
 #[test]
 fn cloned_equation_keeps_the_same_source_across_settings() {
-    let (native, source) = paired_decay();
+    let native = decay();
+    let source = native.regional_source().unwrap();
     let configured = native
         .clone()
         .disable_cache()
@@ -30,7 +31,8 @@ fn cloned_equation_keeps_the_same_source_across_settings() {
 
 #[test]
 fn model_edits_clear_source_only_on_the_edited_clone() {
-    let (native, source) = paired_decay();
+    let native = decay();
+    let source = native.regional_source().unwrap();
     let renamed = equation::metadata::new("renamed")
         .parameters(["ke"])
         .states(["central"])
@@ -49,7 +51,8 @@ fn model_edits_clear_source_only_on_the_edited_clone() {
 
 #[test]
 fn matching_metadata_does_not_identify_the_equations() {
-    let (paired, source) = paired_decay();
+    let paired = decay();
+    let source = paired.regional_source().unwrap();
     fn twice(x: f64) -> f64 {
         2.0 * x
     }
@@ -73,16 +76,15 @@ fn matching_metadata_does_not_identify_the_equations() {
 }
 
 fn compare<const N: usize>(
-    pair: (equation::ODE, &str),
+    native: equation::ODE,
     names: [(&str, f64); N],
     outputs: &[&str],
     subject: Subject,
 ) -> Vec<f64> {
-    let (native, source) = pair;
     let native = native
         .with_solver(OdeSolver::ExplicitRk(ExplicitRkTableau::Tsit45))
         .with_tolerances(1e-11, 1e-12);
-    assert_eq!(native.regional_source(), Some(source));
+    let source = native.regional_source().unwrap();
     let params = Parameters::with_model(&native, names).unwrap();
     let values = native
         .predict(&subject, &params)
@@ -116,7 +118,7 @@ fn compare<const N: usize>(
 
 #[test]
 fn nonlinear_covariate_and_time() {
-    let pair = ode_with_source! {
+    let equation = ode! {
         name: "nonlinear",
         params: [v,vmax,km],
         covariates: [wt],
@@ -138,7 +140,7 @@ fn nonlinear_covariate_and_time() {
         .observation(2., 0., "cp")
         .build();
     let values = compare(
-        pair,
+        equation,
         [("v", 2.), ("vmax", 0.5), ("km", 0.9)],
         &["cp"],
         subject,
@@ -149,7 +151,7 @@ fn nonlinear_covariate_and_time() {
 
 #[test]
 fn scaled_delayed_bolus_and_two_outputs() {
-    let pair = ode_with_source! {
+    let equation = ode! {
         name:"oral",params:[ka,delay,f],states:[gut,central],outputs:[cp,aux],
         init: |_t,x|{x[central]=f.powi(2);},
         lag: |_t| {lag!{oral=>delay}},
@@ -168,7 +170,7 @@ fn scaled_delayed_bolus_and_two_outputs() {
         .observation(1., 0., "cp")
         .build();
     let values = compare(
-        pair,
+        equation,
         [("ka", 1.), ("delay", 0.25), ("f", 0.75)],
         &["cp", "aux"],
         subject,
@@ -180,7 +182,7 @@ fn scaled_delayed_bolus_and_two_outputs() {
 
 #[test]
 fn numeric_labels_do_not_mean_vector_indices() {
-    let pair = ode_with_source! {
+    let equation = ode! {
         name:"numeric",params:[ke],states:[central],outputs:[7],
         lag: |_t| {lag!{9=>0.25}},
         diffeq: |x,_p,_t,dx,_cov|{dx[central]=bolus(9)+infusion(5)-ke*x[central];},
@@ -193,12 +195,12 @@ fn numeric_labels_do_not_mean_vector_indices() {
         .observation(0.5, 0., "7")
         .observation(2., 0., "7")
         .build();
-    let values = compare(pair, [("ke", 1.)], &["7"], subject);
+    let values = compare(equation, [("ke", 1.)], &["7"], subject);
     assert!((values[0] - 2. * (1. - (-0.125f64).exp())).abs() < 1e-7);
 }
 
 #[test]
-fn ordinary_macros_retain_only_checked_models_when_enabled() {
+fn ordinary_macros_retain_checked_models() {
     let ode = pharmsol::ode! {
         name: "decay", params: [ke], states: [central], outputs: [cp],
         diffeq: |x, _t, dx| { dx[central] = infusion[iv] - ke * x[central]; },
@@ -210,14 +212,8 @@ fn ordinary_macros_retain_only_checked_models_when_enabled() {
         structure: one_compartment_with_absorption,
         out: |x, _t, y| { y[cp] = x[central] / v; },
     };
-    assert_eq!(
-        ode.regional_source().is_some(),
-        cfg!(feature = "macro-source")
-    );
-    assert_eq!(
-        analytical.regional_source().is_some(),
-        cfg!(feature = "macro-source")
-    );
+    assert!(ode.regional_source().is_some());
+    assert!(analytical.regional_source().is_some());
     let subject = Subject::builder("p")
         .bolus(0., 2., "iv")
         .observation(1., (-0.25f64).exp(), "cp")
@@ -225,20 +221,17 @@ fn ordinary_macros_retain_only_checked_models_when_enabled() {
     let p = [0.25, 1., 2.];
     let actual = analytical.predict(&subject, &p).unwrap().flat_predictions()[0];
     assert!((actual - (-0.25f64).exp()).abs() < 1e-12);
-    if cfg!(feature = "macro-source") {
-        assert_eq!(ode.regional_source(), Some(paired_decay().1));
-        let m = RegionalModel::from_equation(
-            &analytical,
-            &Data::new(vec![subject]),
-            &super::assay("cp", 1.),
-            Default::default(),
-        )
-        .unwrap();
-        let ll = m.at(&p).unwrap().patients.remove(0);
-        assert!((ll.center + 0.5 * std::f64::consts::TAU.ln()).abs() < 1e-10);
-        assert_eq!(analytical.clone().with_nout(2).regional_source(), None);
-        assert!(analytical.regional_source().is_some());
-    }
+    let m = RegionalModel::from_equation(
+        &analytical,
+        &Data::new(vec![subject]),
+        &super::assay("cp", 1.),
+        Default::default(),
+    )
+    .unwrap();
+    let ll = m.at(&p).unwrap().patients.remove(0);
+    assert!((ll.center + 0.5 * std::f64::consts::TAU.ln()).abs() < 1e-10);
+    assert_eq!(analytical.clone().with_nout(2).regional_source(), None);
+    assert!(analytical.regional_source().is_some());
 }
 
 #[test]
@@ -249,18 +242,12 @@ fn ordinary_native_callbacks_and_captured_names_have_no_source() {
         diffeq: |_x, _t, dx| { dx[a] = ke; },
         out: |x, _t, y| { y[cp] = x[a] + OFFSET; },
     };
-    let mixed = pharmsol::ode! {
-        name: "jump", params: [k], states: [a], outputs: [cp],
-        diffeq: |_x, _t, dx| { dx[a] = bolus[iv] + k - k; },
-        out: |x, _t, y| { y[cp] = x[a]; },
-    };
     let opaque = pharmsol::analytical! {
         name: "opaque", params: [ke], states: [a], outputs: [cp],
         routes: [bolus(iv) -> a], structure: one_compartment,
         out: |x, _t, y| { y[cp] = if ke > 1. { x[a] } else { 0. }; },
     };
     assert!(captured.regional_source().is_none());
-    assert!(mixed.regional_source().is_none());
     assert!(opaque.regional_source().is_none());
     macro_rules! stringify {
         (iv) => {

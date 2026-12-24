@@ -6,8 +6,16 @@ use pmcore::prelude::*;
 mod regional;
 pub use regional::*;
 
-pub fn location() -> (ODE, &'static str) {
-    cnpo::ode_with_source! {
+pub fn budget(max_patches: usize, max_boxes: usize) -> cnpo::OdeOptions {
+    cnpo::OdeOptions {
+        max_patches,
+        max_boxes,
+        ..CNPO::new().verification
+    }
+}
+
+pub fn location() -> ODE {
+    ode! {
         name: "location",
         params: [u],
         states: [central],

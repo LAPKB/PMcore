@@ -43,4 +43,5 @@ mod signed_subset;
 mod source_audit;
 mod source_bolus;
 mod startup;
+mod trajectories;
 mod with_source;

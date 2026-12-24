@@ -259,6 +259,7 @@ mod tests {
             center: 1000.,
             slopes: vec![0.5 * sign],
             error: 0.,
+            lower: 999.5,
             upper: 1000.5,
             tangent: Some(LogTangent {
                 intercept: 1000.,

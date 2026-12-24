@@ -3,20 +3,15 @@
 
 use crate::observation::AssayErrorModels;
 use crate::regions::RegionalModel;
-use pharmsol::{ode_with_source, prelude::*, Parameters};
+use pharmsol::{prelude::*, Parameters};
 
 // Every reading was chosen to equal its analytical prediction. A permutation
 // or sign error cannot hide in the sum of squared residuals against zero.
-fn check(
-    (native, source): (equation::ODE, &str),
-    k: f64,
-    outputs: &[&str],
-    subject: Subject,
-    expected: &[f64],
-) {
+fn check(native: equation::ODE, k: f64, outputs: &[&str], subject: Subject, expected: &[f64]) {
     let native = native
         .with_solver(OdeSolver::ExplicitRk(ExplicitRkTableau::Tsit45))
         .with_tolerances(1e-11, 1e-12);
+    let source = native.regional_source().unwrap();
     let params = Parameters::with_model(&native, [("k", k)]).unwrap();
     let predictions = native.predict(&subject, &params).unwrap();
     let values = predictions.flat_predictions();
@@ -77,7 +72,7 @@ fn declaration_labels_and_lag_are_not_captured_by_the_caller() {
         }
     }
 
-    let pair = ode_with_source! {
+    let equation = ode! {
         name: "delivery", params: [k], covariates: [wt], states: [a], outputs: [primary, other],
         lag: |t| {lag!{iv => k*t}},
         diffeq: |_x,t,dx| {dx[a] = bolus[iv]*(t+wt);},
@@ -94,7 +89,7 @@ fn declaration_labels_and_lag_are_not_captured_by_the_caller() {
         .observation(1., 5., "primary")
         .observation(1.25, 1., "other")
         .build();
-    check(pair, 0.5, &["primary", "other"], subject, &[0., 5., 1.]);
+    check(equation, 0.5, &["primary", "other"], subject, &[0., 5., 1.]);
 }
 
 #[test]
@@ -109,7 +104,7 @@ fn unsuffixed_floats_use_primitive_methods_in_every_section() {
         }
     }
 
-    let pair = ode_with_source! {
+    let equation = ode! {
         name: "typed", params: [k], states: [a], outputs: [cp],
         lag: |_t| {lag!{iv => 0.25*0.0.exp()}},
         init: |_t,x| {x[a] = 0.0.exp();},
@@ -120,7 +115,7 @@ fn unsuffixed_floats_use_primitive_methods_in_every_section() {
         .bolus(0., 1., "iv")
         .observation(0.5, 3., "cp")
         .build();
-    check(pair, 1., &["cp"], subject, &[3.]);
+    check(equation, 1., &["cp"], subject, &[3.]);
 }
 
 #[test]
@@ -129,7 +124,7 @@ fn forwarded_expression_groups_preserve_precedence_and_label_mapping() {
     // parentheses, while an index uses the mapped slot of the numeric label.
     macro_rules! declare {
         ($one:expr, $zero:expr, $rate:expr, $state:expr) => {
-            ode_with_source! {
+            ode! {
                 name: "forwarded", params: [k], states: [central], outputs: [1,0],
                 lag: |_t| {lag!{$one => 2.0*$rate}},
                 init: |_t,x| {x[central] = 4.0*$rate;},
@@ -141,7 +136,7 @@ fn forwarded_expression_groups_preserve_precedence_and_label_mapping() {
             }
         };
     }
-    let pair = declare!(1, 0, k + 0.125, central);
+    let equation = declare!(1, 0, k + 0.125, central);
     let before = 1.5 * (-0.75_f64 * 0.6875).exp();
     let after = 1.5 * (-0.75_f64 * 0.875).exp() + (-0.75_f64 * 0.125).exp();
     let subject = Subject::builder("p")
@@ -150,13 +145,19 @@ fn forwarded_expression_groups_preserve_precedence_and_label_mapping() {
         .observation(0.6875, before, "1")
         .observation(0.875, after, "1")
         .build();
-    check(pair, 0.25, &["1", "0"], subject, &[1.125, before, after]);
+    check(
+        equation,
+        0.25,
+        &["1", "0"],
+        subject,
+        &[1.125, before, after],
+    );
 }
 
 #[test]
 #[allow(clippy::zero_prefixed_literal)]
 fn distinct_decimal_spellings_and_shared_route_names_use_separate_slots() {
-    let pair = ode_with_source! {
+    let equation = ode! {
         name: "routes", params: [k], states: [a,b], outputs: [01,1],
         lag: |_t| {lag!{1 => 2.0*k, 01 => k}},
         diffeq: |_x,_t,dx| {
@@ -173,5 +174,5 @@ fn distinct_decimal_spellings_and_shared_route_names_use_separate_slots() {
         .observation(0.375, 4.5, "1")
         .observation(0.625, 3.625, "01")
         .build();
-    check(pair, 0.25, &["01", "1"], subject, &[4.5, 3.625]);
+    check(equation, 0.25, &["01", "1"], subject, &[4.5, 3.625]);
 }

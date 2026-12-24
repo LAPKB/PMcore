@@ -3,11 +3,10 @@ use super::support;
 use faer::Mat;
 use pmcore::algorithms::{Status, StopReason};
 use pmcore::prelude::*;
+use pmcore::regions;
 use std::f64::consts::TAU;
 
-fn location() -> ODE {
-    support::location().0
-}
+use support::location;
 
 fn problem(eq: ODE, free: bool) -> Result<EstimationProblem<ODE, NonParametric>> {
     let data = Data::new(vec![
@@ -112,7 +111,7 @@ fn one_algorithm_through_fit_config_enum_observer_and_controller() -> Result<()>
         assert_eq!(f.work().cached_batches, 1);
         assert_eq!(f.work().exchanges, 1);
         assert_eq!(f.work().new_sites, if directed { 3 } else { 2 });
-        let model = cnpo::RegionalModel::new(
+        let model = regions::RegionalModel::new(
             fit.equation().regional_source().unwrap(),
             fit.data(),
             fit.error_models(),
@@ -214,7 +213,7 @@ fn limits_do_not_imply_convergence_and_proofs_do_not_cross_chains() -> Result<()
         (config().max_new_sites(0), StopReason::EvaluationLimit),
         (config().max_cycles(1), StopReason::MaxCycles),
     ] {
-        let result = problem(location(), false)?.fit_with(cfg.replay_only())?;
+        let result = problem(location(), false)?.fit_with(cfg.branching(false))?;
         confirm(&result)?;
         assert_eq!(result.stop_reason(), Some(reason));
         assert!(!result.converged());
@@ -232,7 +231,7 @@ fn limits_do_not_imply_convergence_and_proofs_do_not_cross_chains() -> Result<()
 
 #[test]
 fn mismatched_inputs_fail_before_the_first_cycle() -> Result<()> {
-    // A captured constant cannot be lowered even with macro-source enabled.
+    // A captured constant cannot be described by a closed model declaration.
     const OFFSET: f64 = 0.125;
     let opaque = pharmsol::ode! {
         name: "opaque", params:[u],states:[central],outputs:[cp],
@@ -241,7 +240,7 @@ fn mismatched_inputs_fail_before_the_first_cycle() -> Result<()> {
     };
     assert!(opaque.regional_source().is_none());
     for (eq, free, cfg, msg) in [
-        (opaque, false, config(), "ode_with_source"),
+        (opaque, false, config(), "supported ode!"),
         (location(), true, config(), "fixed assay"),
         (location(), false, config().max_cycles(0), "one cycle"),
         (
@@ -333,7 +332,7 @@ fn posterior_uses_patient_order_even_when_raw_likelihoods_underflow() -> Result<
     let prior = support::unit_grid(&[0., 1.])?;
     let assay = support::assay(0.1)?;
     let fit = EstimationProblem::nonparametric(location(), data, prior, assay)?
-        .fit_with(config().max_new_sites(0).replay_only())?;
+        .fit_with(config().max_new_sites(0).branching(false))?;
     // The highest conditional density in every row is below exp(-1798).
     // Only the opposite component has negligible posterior mass.
     assert!(fit.objf().is_finite() && fit.objf() > 10_000.);
@@ -377,7 +376,7 @@ fn paired_censoring_uses_both_tails_and_one_shared_parameter() -> Result<()> {
 
 #[test]
 fn a_wide_replay_reports_the_refined_law_and_keeps_the_raw_witness() -> Result<()> {
-    let (native, src) = cnpo::ode_with_source! {
+    let native = ode! {
         name: "decay",
         params: [k],
         states: [amount],
@@ -395,13 +394,13 @@ fn a_wide_replay_reports_the_refined_law_and_keeps_the_raw_witness() -> Result<(
     let cfg = config()
         .max_new_sites(0)
         .max_cycles(1)
-        .replay_only()
-        .integration(cnpo::Integration {
+        .branching(false)
+        .integration(regions::Integration {
             order: 6,
             remainder_target: 1e-4,
             ..Default::default()
         });
-    let model = cnpo::RegionalModel::new(src, &data, &errors, cfg.integration)?;
+    let model = regions::RegionalModel::from_equation(&native, &data, &errors, cfg.integration)?;
     let result = EstimationProblem::nonparametric(native, data, grid, errors)?.fit_with(cfg)?;
     let fit = result.cnpo().unwrap();
     let raw = fit.bound().likelihood_interval;
@@ -517,7 +516,7 @@ fn protected_restart_and_interruption_keep_a_verified_population() -> Result<()>
             support::assay(1.)?,
         )
     };
-    let cfg = CNPO::new().replay_only();
+    let cfg = CNPO::new();
     let base = problem()?.fit_with(cfg)?;
     let mut sha = Sha256::new();
     for (row, w) in base.theta().matrix().row_iter().zip(base.weights().iter()) {
@@ -567,12 +566,12 @@ fn protected_restart_and_interruption_keep_a_verified_population() -> Result<()>
 
 #[test]
 fn certify_is_a_separate_operation_on_the_returned_population() -> Result<()> {
-    let custom = cnpo::Integration {
+    let custom = regions::Integration {
         remainder_target: 2e-10,
         ..config().integration
     };
     let result =
-        problem(location(), false)?.fit_with(config().integration(custom).replay_only())?;
+        problem(location(), false)?.fit_with(config().integration(custom).branching(false))?;
     let fit = result.cnpo().unwrap();
     let snapshot = serde_json::to_vec(&fit.snapshot()?)?;
     let before = serde_json::to_vec(result.cycle_log())?;
@@ -600,7 +599,7 @@ fn certify_is_a_separate_operation_on_the_returned_population() -> Result<()> {
 
 #[test]
 fn certify_rechecks_reference_populations_on_the_same_domain() -> Result<()> {
-    let first = problem(location(), false)?.fit_with(config().replay_only())?;
+    let first = problem(location(), false)?.fit_with(config().branching(false))?;
     let npag = first.chain(NPAG::new().max_cycles(1).progress(false))?;
     let npod = problem(location(), false)?.fit_with(NPOD::new().max_cycles(1).progress(false))?;
     for result in [npag, npod] {
@@ -673,7 +672,7 @@ fn certify_applies_its_own_tolerance_to_an_earlier_bound() -> Result<()> {
 fn an_exhausted_physical_search_records_its_exact_replay_budget() -> Result<()> {
     // At a=b there is a rate in (0.05, 1) giving the optimal common mean -0.2.
     // The opposed readings make a per-reading screen too loose to prove it.
-    let (eq, src) = cnpo::ode_with_source! {
+    let eq = ode! {
         name: "two_rates",
         params: [a, b, c],
         states: [dummy],
@@ -700,7 +699,7 @@ fn an_exhausted_physical_search_records_its_exact_replay_budget() -> Result<()> 
         .max_cycles(1)
         .local_steps(0)
         .max_new_sites(0)
-        .cover_budget(32, 4095);
+        .verification(support::budget(32, 4095));
     let result = EstimationProblem::nonparametric(eq, data, grid, errors)?.fit_with(cfg)?;
     let diag = result.cnpo().unwrap();
     let initial = diag.bound();
@@ -732,8 +731,12 @@ fn an_exhausted_physical_search_records_its_exact_replay_budget() -> Result<()> 
     }
     let saved = diag.snapshot()?;
     let domain = result.theta().parameters();
-    let model =
-        cnpo::RegionalModel::new(src, result.data(), result.error_models(), cfg.integration)?;
+    let model = regions::RegionalModel::from_equation(
+        result.equation(),
+        result.data(),
+        result.error_models(),
+        cfg.integration,
+    )?;
     for opts in [recorded, cfg.verification] {
         let replay = saved.recheck(&model, domain, opts)?;
         assert_eq!(replay.work, initial.work);

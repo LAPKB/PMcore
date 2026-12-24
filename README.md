@@ -29,6 +29,7 @@ This project aims to implement several algorithms for non-parametric population 
 - [x] Maximum a posteriori reweighting (NPMAP)
 - [x] Non-collapsing NPAG (NCNPAG)
 - [ ] [Certifiable Nonparametric Optimization (CNPO)](docs/cnpo.md) – experimental, opt in with `--features cnpo`
+  - [Regional likelihood bounds](docs/regions.md) and [runnable example](examples/regions.rs)
 - [ ] Non Parametric Simulated Annealing (NPSA)
   - [Chen et al (2023)](https://arxiv.org/abs/2301.12656)
 

@@ -34,10 +34,9 @@ mod engine;
 mod runner;
 #[cfg(test)]
 mod tests;
-pub use crate::regions::{Integration, RegionalModel};
+pub(crate) use crate::regions::{Integration, RegionalModel};
 pub(super) use engine::CurrentFit;
 pub use engine::*;
-pub use pharmsol::ode_with_source;
 pub use runner::CNPO;
 
 // A numerical fit has work counters but cannot carry a directed score.

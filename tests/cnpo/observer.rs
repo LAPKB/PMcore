@@ -25,7 +25,10 @@ fn singular_nominal_predictions_fail_before_terminal_notification() -> Result<()
     // The pinned nominal absorption kernel divides by ka - ke. The directed
     // matrix exponential has a finite limit, even at a missing sample.
     let cfg = CNPO::new().max_cycles(1).max_new_sites(0);
-    for (missing, cfg) in [(false, cfg.replay_only()), (true, cfg.cover_budget(1, 1))] {
+    for (missing, cfg) in [
+        (false, cfg),
+        (true, cfg.verification(support::budget(1, 1))),
+    ] {
         let problem = oral(0.25, missing)?;
         let mut c = problem.clone().fit_controller(cfg)?;
         let error = c.step().unwrap_err();
@@ -51,7 +54,7 @@ fn checked_terminal_step_is_stable_through_collection() -> Result<()> {
     let cfg = CNPO::new()
         .max_cycles(1)
         .max_new_sites(0)
-        .cover_budget(1, 1);
+        .verification(support::budget(1, 1));
     let mut c = problem.clone().fit_controller(cfg)?;
     let status = c.step()?.unwrap().status().clone();
     assert_eq!(status, Status::Stop(StopReason::Converged));
@@ -78,11 +81,7 @@ fn checked_terminal_step_is_stable_through_collection() -> Result<()> {
 #[test]
 fn interrupted_analytical_collection_still_checks_the_checkpoint() -> Result<()> {
     let problem = oral(0.9, false)?;
-    let cfg = CNPO::new()
-        .max_cycles(2)
-        .local_steps(0)
-        .max_new_sites(1)
-        .replay_only();
+    let cfg = CNPO::new().max_cycles(2).local_steps(0).max_new_sites(1);
     let mut c = problem.clone().fit_controller(cfg)?;
     assert!(c.step()?.unwrap().status().is_continue());
     let snapshot = c.into_result()?;

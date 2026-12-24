@@ -4,7 +4,7 @@
 use super::super::{
     fit::Fit,
     runner::{sealed::Start, DynRunner},
-    IntoRunner, FitState, NonParametricAlgorithm, NPSolution,
+    FitState, IntoRunner, NPSolution, NonParametricAlgorithm,
 };
 use super::engine::{Completed, CurrentFit, Numerical, OdeCycle, OdeFitOptions};
 use super::Report;
@@ -19,9 +19,9 @@ use pharmsol::{Data, Equation};
 
 /// Maximum-likelihood nonparametric estimation with a fixed assay.
 ///
-/// Declare the native equation once with [super::ode_with_source!] and
-/// pass the native part to [crate::estimation::EstimationProblem::nonparametric].
-/// A retained deterministic analytical DSL model also uses this controller.
+/// Define the model once with [pharmsol::ode!], [pharmsol::analytical!] or
+/// a supported DSL declaration and pass the equation to
+/// [crate::estimation::EstimationProblem::nonparametric].
 /// The problem supplies the bounded prior, data and error models. A separate
 /// copy of the equations cannot be supplied in the configuration.
 ///
@@ -122,10 +122,6 @@ fn cover_budgets_keep_the_trial_policy_and_tolerance() {
         let reset = v.branching(false).branching(true);
         assert_eq!(reset.verification, cfg.verification);
         assert_eq!(
-            cfg.branching(false).verification,
-            cfg.replay_only().verification
-        );
-        assert_eq!(
             v.verification,
             OdeOptions {
                 max_patches: 16,
@@ -134,11 +130,11 @@ fn cover_budgets_keep_the_trial_policy_and_tolerance() {
             }
         );
         assert_eq!(
-            cfg.replay_only().verification,
+            cfg.branching(false).verification,
             cfg.cover_budget(0, 0).verification
         );
         assert_eq!(
-            cfg.replay_only().verification.coordinates,
+            cfg.branching(false).verification.coordinates,
             cfg.verification.coordinates
         );
         assert!(cfg.cover_budget(0, 1).options().is_err());
@@ -259,7 +255,7 @@ impl CNPO {
     /// improvement on a fixed fit, call [NonParametricResult::certify].
     ///
     /// Enabling starts with the usual regional budget if both limits are zero.
-    /// An existing nonzero [Self::cover_budget] is kept. Disabling clears both
+    /// Existing nonzero limits in [Self::verification] are kept. Disabling clears both
     /// limits. Neither setting changes the coordinates or tolerance.
     ///
     /// ```no_run
@@ -280,26 +276,18 @@ impl CNPO {
         }
     }
 
-    /// Change the regional search limits during fitting. This may change
-    /// proposed points and the final population. For a check on an unchanged
-    /// population, use [NonParametricResult::certify_with] after fitting.
-    /// This preserves the trial coordinates and tolerance. Both limits apply
-    /// per cover. Set both to zero to disable regional search.
-    pub fn cover_budget(mut self, patches: usize, boxes: usize) -> Self {
+    fn cover_budget(mut self, patches: usize, boxes: usize) -> Self {
         self.verification.max_patches = patches;
         self.verification.max_boxes = boxes;
         self
     }
-    /// Replace all verification settings, including the coordinates used
-    /// to propose sites. For budget changes alone, use [Self::cover_budget].
+    /// Configure regional search during fitting. Set both limits to positive
+    /// values to enable it. To change only the limits, keep the remaining
+    /// fields from the current configuration. For a check on a fixed
+    /// population, use [NonParametricResult::certify_with] after fitting.
     pub fn verification(mut self, control: OdeOptions) -> Self {
         self.verification = control;
         self
-    }
-    /// Equivalent to calling [Self::branching] with `false`. The estimator
-    /// still runs and evaluates its fitted population.
-    pub fn replay_only(self) -> Self {
-        self.branching(false)
     }
     fn options(self) -> Result<OdeFitOptions> {
         ensure!(self.max_cycles > 0, "CNPO requires at least one cycle");
@@ -385,7 +373,7 @@ fn tiny_normalized_likelihoods_do_not_hide_incompatible_log_scores() {
 #[test]
 fn repeated_collection_preserves_the_checkpoint_and_allows_resume() -> Result<()> {
     use crate::prelude::*;
-    let (ode, _) = super::ode_with_source! {
+    let ode = ode! {
         name: "location",
         params: [u],
         states: [central],
@@ -466,7 +454,7 @@ fn regional_model<E: Equation>(
         .map_err(|error| {
             if equation.regional_source().is_none() {
                 anyhow::Error::from(error).context(
-                    "CNPO needs ode_with_source! or a supported DSL equation. For native callbacks use CNPO::new().numerical(true)",
+                    "CNPO needs a supported ode!, analytical! or DSL equation. For native callbacks use CNPO::new().numerical(true)",
                 )
             } else {
                 error.into()

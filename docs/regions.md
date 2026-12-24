@@ -1,6 +1,41 @@
 # Regional likelihoods
 
-Enable PMcore’s `cnpo` feature to score a parameter vector or bound a parameter box for a deterministic ODE or analytical model. Each result follows the input subject order. Supply bounded real parameters in declaration order and fixed assay errors.
+Use `pmcore::regions` to bound each subject’s log likelihood over a range of parameter values. The [runnable example](../examples/regions.rs) uses a single IV dose and two subjects.
+
+```sh
+cargo run --features cnpo --example regions
+```
+
+## One model, one operation
+
+Declare the model with the usual `ode!` or `analytical!` macro. For a model with parameters `[ke, v]`, pass one closed interval per parameter in declaration order. Equal endpoints fix a parameter.
+
+```rust
+use pmcore::regions::{Integration, RegionalModel};
+
+let model = RegionalModel::from_equation(&equation, &data, &assays, Integration::default())?;
+let region = model.enclose(&[(0.20, 0.30), (9., 11.)])?;
+let point = model.enclose(&[(0.25, 0.25), (10., 10.)])?;
+
+for (subject, (lower, upper)) in data.iter().zip(region.log_likelihoods()) {
+    println!("{} [{lower}, {upper}]", subject.id());
+}
+```
+
+Each interval covers the subject’s entire record, including censored observations. All observations share the same parameter vector. At a single point the interval still accounts for numerical error. To bound the possible gain over a fitted population, use [`fit.certify()`](cnpo.md).
+
+## Inputs and defaults
+
+- `model.parameters()` gives the required order. Use fixed assay errors.
+- `Integration::default()` uses Taylor order 8, a local remainder target of `1e-12` and at most 8,192 step attempts per subject. To change one value, pass `Integration { max_attempts: 16_384, ..Default::default() }`. The target controls the time step. Parameter variation can give much wider intervals.
+- With DSL text, use `RegionalModel::new(source, &data, &assays, config)`. Pass a compiled ODE or analytical equation to `from_equation`.
+- Supported declarations include arithmetic on named inputs, immutable ODE locals and dose lags. A Rust helper can still run in the native simulator even if its equations cannot be recovered for regional evaluation.
+
+## Interpreting errors
+
+`RegionError::Invalid` indicates an input or arithmetic problem. `Unsupported` means the evaluator cannot represent the model. `Unresolved` means it could not establish a bound for this region. A fitted lag that changes the order of events can cause this. Try smaller regions or keep the uncertainty. Omitting an unresolved region can invalidate a global bound.
+
+The bounds apply to the real equations with the supplied binary64 inputs. A native solver can round differently. Use one recorded time for coincident events. A sample at the time of a bolus precedes delivery.
 
 ## Build
 
@@ -11,42 +46,3 @@ This feature needs a C11 compiler, GMP and thread-safe MPFR 4.1 or later with th
 - On Windows x64 with MSVC, set `VCPKG_ROOT` to your vcpkg installation and run `vcpkg install mpfr:x64-windows-static-md` with the default Rust C runtime. Set `VCPKGRS_TRIPLET=x64-windows-static-md` if needed.
 
 Outside MSVC, set `PKG_CONFIG_PATH` if MPFR or GMP is outside the `pkg-config` search path. Keep IEEE round-to-nearest and gradual underflow enabled on each worker. Avoid fast-math.
-
-```sh
-cargo test -p pmcore --features cnpo --lib --test regions
-```
-
-## Declare the equation once
-
-`ode_with_source!` returns a native equation and its DSL source. Given `data` and fixed `errors` for the output `cp`, the equation supplies its own source to the regional evaluator.
-
-```rust
-use pmcore::prelude::cnpo::{ode_with_source, RegionalModel};
-
-let (equation, _) = ode_with_source! {
-    name: "decay",
-    params: [ke, v],
-    states: [central],
-    outputs: [cp],
-    diffeq: |x, _t, dx| {
-        dx[central] = bolus[iv] - ke * x[central];
-    },
-    out: |x, _t, y| { y[cp] = x[central] / v; },
-};
-let model = RegionalModel::from_equation(&equation, &data, &errors, Default::default())?;
-let point = model.at(&[0.35, 8.0])?;
-let cell = model.enclose(&[(0.30, 0.40), (7.0, 9.0)])?;
-```
-
-Use `RegionalModel::new(source, &data, &errors, config)` for DSL text. The macro supports straight-line scalar expressions, immutable locals, named states and inputs, initialization and supported bolus lags. Arbitrary Rust callbacks require the ordinary simulator. Unsupported equations and invalid inputs return errors.
-
-With the optional `macro-source` feature, the ordinary `ode!` and `analytical!` macros retain source for supported declarations. This feature enables `cnpo`. It keeps the native simulator and requires no JIT. Check `equation.regional_source().is_some()` to see whether a declaration can provide its source.
-
-Simple arithmetic on declared inputs is supported. A captured constant, external helper or unsupported route can leave the equation without source. In that case the native simulator still works and `RegionalModel::from_equation` returns `RegionError::Unsupported`.
-
-## Use the result
-
-- `at` and `enclose` return a log likelihood enclosure for each subject. All observations for a subject use the same parameter vector. Measured values use Gaussian densities. Below- and above-limit observations use their respective tail probabilities.
-- `RegionError::Unresolved` means a bound could not be established. Subdivide or retain the uncertainty. Dropping that box can invalidate a global bound.
-
-An enclosure concerns the real equations with the supplied binary64 inputs. A native solver can round differently. In particular, use one recorded time for coincident events. A sample at the time of a bolus precedes delivery. A fitted lag that can change event order can leave a box unresolved.

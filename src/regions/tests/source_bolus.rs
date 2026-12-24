@@ -1,5 +1,5 @@
 use crate::regions::{RegionError, RegionalModel};
-use pharmsol::{ode_with_source, prelude::*};
+use pharmsol::prelude::*;
 
 fn regional(native: &equation::ODE, subject: Subject) -> RegionalModel {
     let errors = super::assay("cp", 1.);
@@ -12,17 +12,12 @@ fn regional(native: &equation::ODE, subject: Subject) -> RegionalModel {
     .unwrap()
 }
 
-fn check(
-    (native, source): (equation::ODE, &str),
-    k: f64,
-    subject: Subject,
-    expected: f64,
-) -> RegionalModel {
+fn check(native: equation::ODE, k: f64, subject: Subject, expected: f64) -> RegionalModel {
     let native = native
         .with_solver(OdeSolver::ExplicitRk(ExplicitRkTableau::Tsit45))
         .with_tolerances(1e-11, 1e-12)
         .with_max_steps(1024);
-    assert_eq!(native.regional_source(), Some(source));
+    assert!(native.regional_source().is_some());
     let model = regional(&native, subject.clone());
     let (logs, _) = model.ode_values(&[k]).unwrap();
     let peak = -0.5 * std::f64::consts::TAU.ln();
@@ -38,7 +33,7 @@ fn check(
 
 #[test]
 fn additive_dose_survives_large_canceling_flow() {
-    let pair = ode_with_source! {
+    let equation = ode! {
         name: "jump", params: [k], states: [a], outputs: [cp],
         diffeq: |_x, _t, dx| { dx[a] = bolus[iv] + k - k; },
         out: |x, _t, y| { y[cp] = x[a]; },
@@ -47,13 +42,13 @@ fn additive_dose_survives_large_canceling_flow() {
         .bolus(0., 1., "iv")
         .observation(1., 1., "cp")
         .build();
-    check(pair, 2.0_f64.powi(53), subject, 1.);
+    check(equation, 2.0_f64.powi(53), subject, 1.);
 }
 
 #[test]
 fn availability_is_computed_before_scaling_the_amount() {
     // Multiplying the dose by 1e-200 first would underflow.
-    let pair = ode_with_source! {
+    let equation = ode! {
         name: "factor", params: [k], states: [a], outputs: [cp],
         diffeq: |_x, _t, dx| { dx[a] = bolus[iv] * 1.0e-200 * k; },
         out: |x, _t, y| { y[cp] = x[a]*k; },
@@ -62,12 +57,12 @@ fn availability_is_computed_before_scaling_the_amount() {
         .bolus(0., 1e-200, "iv")
         .observation(1., 1., "cp")
         .build();
-    check(pair, 1e200, subject, 1.);
+    check(equation, 1e200, subject, 1.);
 }
 
 #[test]
 fn scale_only_needs_to_exist_at_delivery() {
-    let pair = ode_with_source! {
+    let equation = ode! {
         name: "finite", params: [k], states: [a], outputs: [cp],
         diffeq: |x, t, dx| { dx[a] = bolus[iv] * (1.0 - t).sqrt() - k*x[a]; },
         out: |x, _t, y| { y[cp] = x[a]; },
@@ -77,12 +72,12 @@ fn scale_only_needs_to_exist_at_delivery() {
         .bolus(0., 1., "iv")
         .observation(2., expected, "cp")
         .build();
-    check(pair, 0.25, subject, expected);
+    check(equation, 0.25, subject, expected);
 }
 
 #[test]
 fn inactive_inputs_do_not_contaminate_other_scales() {
-    let pair = ode_with_source! {
+    let equation = ode! {
         name: "separate", params: [k], states: [a], outputs: [cp],
         lag: |_t| {lag!{7 => 0.25}},
         diffeq: |_x, t, dx| {
@@ -102,7 +97,7 @@ fn inactive_inputs_do_not_contaminate_other_scales() {
         .bolus(0., 1., "other")
         .observation(3., expected, "cp")
         .build();
-    let bad = regional(&pair.0, bad);
+    let bad = regional(&equation, bad);
     let bounds = [(0.24, 0.26)];
     let at = [0.25];
     for failure in [
@@ -117,7 +112,7 @@ fn inactive_inputs_do_not_contaminate_other_scales() {
         bad.ode_proposal(&at, 2),
         Err(RegionError::Unsupported(_))
     ));
-    let model = check(pair, 0.25, subject, expected);
+    let model = check(equation, 0.25, subject, expected);
     let peak = -0.5 * std::f64::consts::TAU.ln();
     for order in 0..=2 {
         let trial = model.ode_proposal(&at, order).unwrap();

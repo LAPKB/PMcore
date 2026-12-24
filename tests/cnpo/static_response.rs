@@ -1,6 +1,7 @@
 //! Static ODE responses through the ordinary estimator.
 use super::support;
 use pmcore::prelude::*;
+use pmcore::regions;
 use std::f64::consts::TAU;
 
 const RATIONAL: &str = r#"
@@ -60,7 +61,7 @@ fn shared_static_proposals_have_independent_regional_checks() -> Result<()> {
             .max_new_sites(100)
             .max_cycles(3)
             .local_steps(12);
-        let model = cnpo::RegionalModel::new(&source, &data, &err, cfg.integration)?;
+        let model = regions::RegionalModel::new(&source, &data, &err, cfg.integration)?;
         let result = EstimationProblem::nonparametric(eq, data, t, err)?.fit_with(cfg)?;
         let fit = result.cnpo().unwrap();
         assert_eq!(fit.work().static_trials > 0, !censored);

@@ -31,8 +31,8 @@ tracing-subscriber = { version = "0.3.19", features = [
 ] }
 faer = "0.24.0"
 # Pin regional support while the upstream API is under review.
-pharmsol = { git = "https://github.com/LAPKB/pharmsol.git", rev = "28bd24a82523276305e2b36f2c8d6406dc8bc0ed" }
-pharmsol-dsl = { optional = true, git = "https://github.com/LAPKB/pharmsol.git", rev = "28bd24a82523276305e2b36f2c8d6406dc8bc0ed" }
+pharmsol = { git = "https://github.com/LAPKB/pharmsol.git", rev = "b9ea0760ee7ee6e570ef9b9c9760b35108bfdbb5" }
+pharmsol-dsl = { optional = true, git = "https://github.com/LAPKB/pharmsol.git", rev = "b9ea0760ee7ee6e570ef9b9c9760b35108bfdbb5" }
 # Stable encoding for input fingerprints. No external bincode is decoded.
 bincode = { version = "=1.3.3", optional = true }
 sha2 = { version = "0.10", optional = true }
@@ -46,7 +46,6 @@ json = []
 exa = []
 dsl = ["pharmsol/dsl"]
 cnpo = ["pharmsol/regions", "dep:pharmsol-dsl", "dep:sha2", "dep:bincode", "dep:cc", "dep:pkg-config", "dep:vcpkg"]
-macro-source = ["cnpo", "pharmsol/macro-source"]
 
 [profile.release]
 codegen-units = 1
@@ -91,9 +90,14 @@ name = "cnpo_drusano"
 path = "examples/cnpo_drusano.rs"
 required-features = ["cnpo"]
 
+[[example]]
+name = "regions"
+path = "examples/regions.rs"
+required-features = ["cnpo"]
+
 [[test]]
 name = "regions"
-path = "tests/regions/main.rs"
+path = "tests/regions.rs"
 required-features = ["cnpo"]
 
 [[test]]

@@ -25,9 +25,10 @@ pub(super) fn enclose(rows: &[Row], d: usize, normalizer: I) -> Option<LogPlane>
     }
     let mut result = total.plane(d)?;
     if interval.is_valid() {
+        result.lower = result.lower.max(interval.lower());
         result.upper = result.upper.min(interval.upper());
     }
-    if !result.upper.is_finite() {
+    if !I::new(result.lower, result.upper).is_valid() {
         return None;
     }
     if rows.iter().all(|r| r.z.b.is_empty()) {
@@ -74,7 +75,7 @@ pub(super) fn enclose(rows: &[Row], d: usize, normalizer: I) -> Option<LogPlane>
         }
     }
     result.proposal = Some(u);
-    Some(result)
+    (result.lower <= result.upper).then_some(result)
 }
 
 fn target(row: &Row, p: &LogPlane, u: &[f64]) -> f64 {

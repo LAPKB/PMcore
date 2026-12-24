@@ -203,11 +203,13 @@ impl A {
                 slope
             })
             .collect();
+        let range = self.range();
         error.is_valid().then_some(LogPlane {
             center,
             slopes,
             error: error.upper(),
-            upper: self.range().upper(),
+            lower: range.lower(),
+            upper: range.upper(),
             tangent: None,
             proposal: None,
         })

@@ -2,6 +2,7 @@
 use super::support::{self, assay, ORAL};
 use faer::Mat;
 use pmcore::prelude::*;
+use pmcore::regions;
 use std::f64::consts::TAU;
 
 const DECAY: &str = r#"
@@ -30,7 +31,7 @@ fn grid(k: f64) -> Result<Theta> {
 #[test]
 fn analytical_prices_cover_the_continuous_truth_and_replay() -> Result<()> {
     let y = 2. * (-0.4_f64).exp();
-    let m = cnpo::RegionalModel::new(DECAY, &data(y), &assay(0.1)?, Default::default())?;
+    let m = regions::RegionalModel::new(DECAY, &data(y), &assay(0.1)?, Default::default())?;
     let exact = -0.5 * TAU.ln() - 0.1_f64.ln();
     let w = Weights::uniform(1);
     let t = grid(0.4)?;
@@ -64,7 +65,7 @@ fn analytical_prices_cover_the_continuous_truth_and_replay() -> Result<()> {
 
 #[test]
 fn repeated_absorption_rate_has_a_finite_regional_score() -> Result<()> {
-    let m = cnpo::RegionalModel::new(
+    let m = regions::RegionalModel::new(
         ORAL,
         &support::oral_data(false),
         &assay(0.2)?,
@@ -91,7 +92,7 @@ fn analytical_source_fits_through_pmcore_and_replays_its_witness() -> Result<()>
         .max_cycles(12)
         .local_steps(20)
         .max_new_sites(500)
-        .cover_budget(64, 255);
+        .verification(support::budget(64, 255));
     cfg.verification.tolerance = 1e-8;
     let y = 2. * (-0.4_f64).exp();
     let result =
@@ -125,7 +126,8 @@ fn analytical_source_fits_through_pmcore_and_replays_its_witness() -> Result<()>
         result.objf()
     );
     result.posterior()?;
-    let m = cnpo::RegionalModel::new(DECAY, result.data(), result.error_models(), cfg.integration)?;
+    let m =
+        regions::RegionalModel::new(DECAY, result.data(), result.error_models(), cfg.integration)?;
     let bound = diag
         .snapshot()?
         .recheck(&m, result.prior().parameters(), cfg.verification)?;
@@ -218,7 +220,7 @@ fn every_supported_structure_uses_the_pmcore_runner() -> Result<()> {
             &p,
             &pmcore::observation::ObservationModels::try_from(&assay)?,
         )?;
-        let m = cnpo::RegionalModel::new(&src, &data, &assay, CNPO::new().integration)?;
+        let m = regions::RegionalModel::new(&src, &data, &assay, CNPO::new().integration)?;
         let space = inputs
             .split(", ")
             .zip(&p)
@@ -230,7 +232,7 @@ fn every_supported_structure_uses_the_pmcore_runner() -> Result<()> {
             .max_cycles(1)
             .local_steps(0)
             .max_new_sites(0)
-            .cover_budget(1, 1);
+            .verification(support::budget(1, 1));
         let result = EstimationProblem::nonparametric(runtime, data, t, assay)?.fit_with(cfg)?;
         let diag = result.cnpo().unwrap();
         let bound = diag.bound();
@@ -269,7 +271,7 @@ fn check_equal_rates(missing: bool) -> Result<()> {
         equal_rate_grid()?,
         assay(0.2)?,
     )?;
-    let cfg = CNPO::new().max_cycles(1).max_new_sites(0).replay_only();
+    let cfg = CNPO::new().max_cycles(1).max_new_sites(0);
     match problem.fit_with(cfg) {
         Ok(fit) => {
             // A future nominal kernel may implement the removable limit.
@@ -317,7 +319,7 @@ fn opposite_censoring_limits_need_the_same_parameter_and_replay_across_workers()
     );
     // Each subject individually can approach likelihood 1, but for any
     // law their product is a(1-a), bounded by 1/4. It is attained at ke=0.4.
-    let m = cnpo::RegionalModel::new(DECAY, &data, &assay(0.45)?, Default::default())?;
+    let m = regions::RegionalModel::new(DECAY, &data, &assay(0.45)?, Default::default())?;
     let exact = -4_f64.ln();
     let w = Weights::uniform(1);
     let t = grid(0.4)?;
@@ -361,7 +363,7 @@ fn shared_price_bound_with_noncoincident_patient_maxima() -> Result<()> {
     ]);
     // Price at displacement t (in SDs) is 2 exp(-t²/2) cosh(a t) <= 2,
     // because cosh(x) <= exp(x²/2). Thus the midpoint is globally optimal.
-    let model = cnpo::RegionalModel::new(DECAY, &data, &assay(sd)?, Default::default())?;
+    let model = regions::RegionalModel::new(DECAY, &data, &assay(sd)?, Default::default())?;
     let exact = -TAU.ln() - 2. * sd.ln() - a * a;
     let t = grid(0.4)?;
     let w = Weights::uniform(1);
@@ -393,10 +395,10 @@ fn undefined_volume_face_cannot_be_pruned_or_certified() -> Result<()> {
     let source = DECAY
         .replace("params = ke", "params = v, cl")
         .replace("one_compartment", "one_compartment_cl");
-    let cfg = CNPO::new().cover_budget(16, 31);
+    let cfg = CNPO::new().verification(support::budget(16, 31));
     let assay = assay(0.3)?;
     let data = data(1.);
-    let m = cnpo::RegionalModel::new(&source, &data, &assay, cfg.integration)?;
+    let m = regions::RegionalModel::new(&source, &data, &assay, cfg.integration)?;
     let t = Theta::from_parts(
         Mat::from_fn(1, 2, |_, _| 1.),
         ParameterSpace::bounded()
@@ -457,7 +459,8 @@ fn scalar_rate_chart_validates_the_physical_clearance_and_volume_pair() -> Resul
                 })
                 .collect(),
         );
-        let model = cnpo::RegionalModel::new(&text, &data, &assay(sd)?, CNPO::new().integration)?;
+        let model =
+            regions::RegionalModel::new(&text, &data, &assay(sd)?, CNPO::new().integration)?;
         let exact = -2. * TAU.ln() - 4. * sd.ln() - a * a;
         let grid = |v, cl| {
             Theta::from_parts(
@@ -515,12 +518,13 @@ fn scalar_rate_chart_validates_the_physical_clearance_and_volume_pair() -> Resul
 #[test]
 fn witness_replays_the_chosen_rate_cover_independent_of_requested_tolerance() -> Result<()> {
     let eq = support::analytical(DECAY)?;
-    let cfg = CNPO::new().cover_budget(32, 2047);
+    let cfg = CNPO::new().verification(support::budget(32, 2047));
     let result =
         EstimationProblem::nonparametric(eq, data(2. * (-0.4_f64).exp()), grid(1.3)?, assay(0.1)?)?
             .fit_with(cfg)?;
     let f = result.cnpo().unwrap();
-    let m = cnpo::RegionalModel::new(DECAY, result.data(), result.error_models(), cfg.integration)?;
+    let m =
+        regions::RegionalModel::new(DECAY, result.data(), result.error_models(), cfg.integration)?;
     let saved: cnpo::SavedOdeFit = serde_json::from_slice(&serde_json::to_vec(&f.snapshot()?)?)?;
     let stricter = cnpo::OdeOptions {
         tolerance: 1e-14,
@@ -570,7 +574,7 @@ fn analytical_estimation_and_optional_verification_have_separate_budgets() -> Re
         )?;
         let problem =
             EstimationProblem::nonparametric(equation, off_knot_data(), start, assay(0.1)?)?;
-        let result = problem.fit_with(CNPO::new().cover_budget(128, boxes))?;
+        let result = problem.fit_with(CNPO::new().verification(support::budget(128, boxes)))?;
         let during = result.cnpo().unwrap().bound();
         let post = result.certify_with(Default::default())?;
         assert_eq!(during.work.cover, cnpo::OdeCover::AnalyticalRate);
@@ -586,7 +590,7 @@ fn analytical_estimation_and_optional_verification_have_separate_budgets() -> Re
 #[test]
 fn refinement_resolves_a_peak_between_two_rate_knots() -> Result<()> {
     let data = off_knot_data();
-    let m = cnpo::RegionalModel::new(DECAY, &data, &assay(0.1)?, Default::default())?;
+    let m = regions::RegionalModel::new(DECAY, &data, &assay(0.1)?, Default::default())?;
     let t = Theta::from_parts(
         Mat::from_fn(1, 1, |_, _| 1. / 1024.),
         ParameterSpace::bounded().add("ke", 0., 1.),
