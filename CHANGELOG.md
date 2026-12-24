@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.31.0](https://github.com/LAPKB/PMcore/compare/v0.30.0...v0.31.0) - 2026-12-24
+
+### Fixed
+
+- adopt the optimal weights along with a better error model ([#341](https://github.com/LAPKB/PMcore/pull/341))
+- *(npag)* restore Psi row scales in the pyl convergence check ([#340](https://github.com/LAPKB/PMcore/pull/340))
+
+### Other
+
+- bind v by position in test output equations ([#343](https://github.com/LAPKB/PMcore/pull/343))
+- [**breaking**] rework the non-parametric algorithm trait and tighten the fit API ([#334](https://github.com/LAPKB/PMcore/pull/334))
+
 ## [0.30.0](https://github.com/LAPKB/PMcore/compare/v0.29.0...v0.30.0) - 2026-12-10
 
 ### Added
