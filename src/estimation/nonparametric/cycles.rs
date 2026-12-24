@@ -6,7 +6,7 @@ use pharmsol::{AssayErrorModel, AssayErrorModels};
 use serde::Serialize;
 
 use crate::{
-    algorithms::Status,
+    algorithms::{Status, StopReason},
     estimation::nonparametric::{median, theta::Theta, weights::Weights},
 };
 
@@ -89,6 +89,12 @@ impl CycleLog {
 
     pub fn cycles(&self) -> &[NPCycle] {
         &self.cycles
+    }
+
+    pub(crate) fn mark_aborted(&mut self) {
+        if let Some(last) = self.cycles.last_mut() {
+            last.status = Status::Stop(StopReason::Aborted);
+        }
     }
 
     pub fn push(&mut self, cycle: NPCycle) {

@@ -30,7 +30,8 @@ pub struct NPSolution {
 impl NPSolution {
     /// Solve for the weights that maximize the likelihood, using Burke's interior point method.
     ///
-    /// Fails if `psi` doesn't have one column for each support point.
+    /// Each row of `psi` must have one finite, nonnegative likelihood per support point
+    /// and at least one positive likelihood.
     pub fn optimal(theta: Theta, psi: Psi) -> Result<Self> {
         check_psi(&theta, &psi)?;
         let (weights, log_likelihood) = burke(&psi)?;
@@ -42,13 +43,12 @@ impl NPSolution {
         })
     }
 
-    /// Use the given weights and compute the log-likelihood they give.
+    /// Normalize weights within `1e-5` of unit mass and compute their log-likelihood.
     ///
     /// Fails if there isn't one weight, and one column of `psi`, for each support point, if the
     /// weights aren't probabilities that sum to 1, or if they give a subject zero probability.
-    pub fn with_weights(theta: Theta, psi: Psi, weights: Weights) -> Result<Self> {
+    pub fn with_weights(theta: Theta, psi: Psi, mut weights: Weights) -> Result<Self> {
         check_psi(&theta, &psi)?;
-        ensure!(theta.nspp() > 0, "A solution without support points");
         ensure!(
             weights.len() == theta.nspp(),
             "There are {} weights for {} support points",
@@ -60,6 +60,7 @@ impl NPSolution {
             weights.iter().all(|weight| weight >= 0.0) && (sum - 1.0).abs() <= 1e-5,
             "The weights must be probabilities that sum to 1, but they sum to {sum}"
         );
+        weights.normalize();
         let log_likelihood = marginal_log_likelihood(&psi, &weights)?;
         Ok(Self {
             theta,
@@ -127,12 +128,21 @@ impl NPSolution {
 }
 
 fn check_psi(theta: &Theta, psi: &Psi) -> Result<()> {
+    ensure!(theta.nspp() > 0, "The solution has no support points");
+    ensure!(psi.nsub() > 0, "Psi has no subjects");
     ensure!(
         psi.nspp() == theta.nspp(),
         "Psi has {} columns for {} support points",
         psi.nspp(),
         theta.nspp()
     );
+    for (i, row) in psi.matrix().row_iter().enumerate() {
+        ensure!(
+            row.iter().all(|&x| x.is_finite() && x >= 0.0),
+            "Psi row {i} contains a negative or non-finite likelihood"
+        );
+        ensure!(row.iter().any(|&x| x > 0.0), "Psi row {i} is all zero");
+    }
     Ok(())
 }
 
@@ -158,6 +168,35 @@ mod tests {
     use ndarray::Array2;
 
     use crate::model::ParameterSpace;
+
+    #[test]
+    fn both_constructors_reject_invalid_likelihoods() -> Result<()> {
+        let theta = Theta::sobol(&ParameterSpace::bounded().add("ke", 0.1, 1.0), 2)?;
+        for row in [
+            [-1.0, 3.0],
+            [0.0, 0.0],
+            [f64::NAN, 1.0],
+            [1.0, f64::INFINITY],
+        ] {
+            let psi = Psi::from(ndarray::arr2(&[row]));
+            assert!(
+                NPSolution::with_weights(theta.clone(), psi.clone(), Weights::uniform(2)).is_err()
+            );
+            assert!(NPSolution::optimal(theta.clone(), psi).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn supplied_weights_are_normalized_before_scoring() -> Result<()> {
+        let theta = Theta::sobol(&ParameterSpace::bounded().add("ke", 0.1, 1.0), 2)?;
+        let psi = Psi::from(ndarray::arr2(&[[1.0, 1.0]]));
+        let weights = Weights::from_vec(vec![0.500004, 0.500004]);
+        let solution = NPSolution::with_weights(theta, psi, weights)?;
+        assert_eq!(solution.weights().to_vec(), [0.5, 0.5]);
+        assert_eq!(solution.log_likelihood(), 0.0);
+        Ok(())
+    }
 
     #[test]
     fn marginal_log_likelihood_restores_subject_scaling() -> anyhow::Result<()> {

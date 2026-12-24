@@ -21,7 +21,7 @@ use pharmsol::prelude::{
     data::{AssayErrorModel, AssayErrorModels, Data},
     simulator::Equation,
 };
-use pharmsol::{Predictions, Subject};
+use pharmsol::{OutputLabel, Predictions, Subject};
 use rayon::prelude::*;
 
 use super::runner::{DynRunner, NonParametricRunner};
@@ -100,6 +100,7 @@ impl<E: Equation> FitState<E> {
     }
 
     /// Switch to new error models. Solutions computed from now on use them.
+    /// The step must preserve the output labels and which outputs are fitted.
     ///
     /// The solution returned from the step must be computed under the error models set last, as
     /// the cycle log and the result record the two together. If the step fails, the fit goes
@@ -298,7 +299,6 @@ impl<E: Equation> FitState<E> {
     /// Fail if `solution` doesn't fit this problem.
     fn check(&self, solution: NPSolution) -> Result<NPSolution> {
         let (theta, prior) = (solution.theta(), &self.prior);
-        ensure!(theta.nspp() > 0, "The solution has no support points");
         ensure!(
             theta.matrix().ncols() == theta.parameters().len(),
             "The support points have {} values for {} parameters",
@@ -526,7 +526,13 @@ impl<E: Equation> Fit<E> {
 
         let error_models = self.state.error_models.clone();
         let step = self.runner.step(&mut self.state);
-        let solution = match step.and_then(|solution| self.state.check(solution)) {
+        let solution = match step.and_then(|solution| {
+            ensure!(
+                outputs(&error_models).eq(outputs(&self.state.error_models)),
+                "A step cannot change the output labels or the fitted outputs"
+            );
+            self.state.check(solution)
+        }) {
             Ok(solution) => solution,
             Err(err) => {
                 // Go back to the ones the stored solution was computed under.
@@ -576,12 +582,20 @@ impl<E: Equation> Fit<E> {
     pub(crate) fn request_stop(&mut self) {
         if self.state.status.is_continue() {
             self.state.status = Status::Stop(StopReason::Aborted);
+            self.state.cycle_log.mark_aborted();
         }
     }
 
     pub(crate) fn into_result(self) -> Result<NonParametricResult<E>> {
         self.state.into_result()
     }
+}
+
+// Keep the observations being scored and the cycle log columns consistent across steps.
+fn outputs(models: &AssayErrorModels) -> impl Iterator<Item = (&OutputLabel, bool)> {
+    models
+        .iter()
+        .map(|(label, model)| (label, *model != AssayErrorModel::None))
 }
 
 #[cfg(test)]
