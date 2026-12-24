@@ -1,6 +1,6 @@
 [package]
 name = "pmcore"
-version = "0.23.0"
+version = "0.30.0"
 edition = "2021"
 authors = [
     "Julián D. Otálvaro <juliandavid347@gmail.com>",
@@ -27,24 +27,42 @@ tracing-subscriber = { version = "0.3.19", features = [
     "fmt",
     "time",
 ] }
-faer = "0.23.1"
-pharmsol = "=0.24.1"
-rand = "0.9.0"
+faer = "0.24.0"
+pharmsol = "0.31.0"
 anyhow = "1.0.100"
 rayon = "1.10.0"
+rand = "0.10.1"
 
 [features]
 default = []
-exa = ["pharmsol/exa"]
+json = []
+exa = []
+dsl = ["pharmsol/dsl"]
 
 [profile.release]
 codegen-units = 1
 opt-level = 3
 
+[profile.test]
+inherits = "release"
+
 [dev-dependencies]
-approx = "0.5.1"
+approx = "0.7.0"
 criterion = { version = "0.8" }
+faer = "0.24.0"
 
 [[bench]]
 name = "bimodal_ke"
 harness = false
+
+# The BestDose example defines its model from a DSL text string, which requires
+# a runtime DSL backend. Build/run it with: `--features dsl`.
+[[example]]
+name = "bestdose"
+path = "examples/bestdose/main.rs"
+required-features = ["dsl"]
+
+[[example]]
+name = "bimodal_ke_backend_compare"
+path = "examples/bimodal_ke_backend_compare.rs"
+required-features = ["dsl"]

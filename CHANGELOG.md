@@ -7,6 +7,132 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.30.0](https://github.com/LAPKB/PMcore/compare/v0.29.0...v0.30.0) - 2026-12-10
+
+### Added
+
+- [**breaking**] update pharmsol to 0.31.0 ([#336](https://github.com/LAPKB/PMcore/pull/336))
+
+### Fixed
+
+- add assay error variance to pred.csv ([#339](https://github.com/LAPKB/PMcore/pull/339))
+- *(npod)* keep suggested support points inside the parameter bounds ([#332](https://github.com/LAPKB/PMcore/pull/332))
+
+### Other
+
+- Update approx requirement from 0.5.1 to 0.7.0 ([#338](https://github.com/LAPKB/PMcore/pull/338))
+- release v0.29.0 ([#329](https://github.com/LAPKB/PMcore/pull/329))
+
+## [0.29.0](https://github.com/LAPKB/PMcore/compare/v0.28.0...v0.29.0) - 2026-09-15
+
+### Other
+
+- Bump version from 0.28.0 to 0.29.0 ([#328](https://github.com/LAPKB/PMcore/pull/328))
+- update pharmsol to 0.29.2 ([#327](https://github.com/LAPKB/PMcore/pull/327))
+- Generate predictions in parallell ([#324](https://github.com/LAPKB/PMcore/pull/324))
+- update pharmsol to 0.29.1 ([#325](https://github.com/LAPKB/PMcore/pull/325))
+
+## [0.28.0](https://github.com/LAPKB/PMcore/compare/v0.27.1...v0.28.0) - 2026-08-28
+
+### Added
+
+- Update to pharmsol 0.29.0 ([#317](https://github.com/LAPKB/PMcore/pull/317))
+
+### Other
+
+- Skip result JSON output ([#318](https://github.com/LAPKB/PMcore/pull/318))
+
+## [0.27.1](https://github.com/LAPKB/PMcore/compare/v0.27.0...v0.27.1) - 2026-08-19
+
+### Other
+
+- Update pharmsol to 0.28.8 ([#313](https://github.com/LAPKB/PMcore/pull/313))
+
+## [0.27.0](https://github.com/LAPKB/PMcore/compare/v0.26.3...v0.27.0) - 2026-08-12
+
+### Other
+
+- Update pharmsol dependency version to 0.28.7 ([#310](https://github.com/LAPKB/PMcore/pull/310))
+
+## [0.26.3](https://github.com/LAPKB/PMcore/compare/v0.26.2...v0.26.3) - 2026-08-07
+
+### Other
+
+- bump pharmsol to 0.28.6 ([#308](https://github.com/LAPKB/PMcore/pull/308))
+
+## [0.26.2](https://github.com/LAPKB/PMcore/compare/v0.26.1...v0.26.2) - 2026-07-28
+
+### Other
+
+- Use pharmsol 0.28.3 ([#305](https://github.com/LAPKB/PMcore/pull/305))
+
+## [0.26.1](https://github.com/LAPKB/PMcore/compare/v0.26.0...v0.26.1) - 2026-07-20
+
+### Fixed
+
+- Normalize psi to prevent likelihood underflow ([#300](https://github.com/LAPKB/PMcore/pull/300))
+
+### Other
+
+- Update pharmsol to 0.28.2 ([#303](https://github.com/LAPKB/PMcore/pull/303))
+
+## [0.26.0](https://github.com/LAPKB/PMcore/compare/v0.25.2...v0.26.0) - 2026-07-13
+
+### Added
+
+- Update BestDose API ([#296](https://github.com/LAPKB/PMcore/pull/296))
+- Add controller to step through a fit manually ([#294](https://github.com/LAPKB/PMcore/pull/294))
+- Chain fit methods using result ([#284](https://github.com/LAPKB/PMcore/pull/284))
+- Support parametric and non-parametric algorithms ([#276](https://github.com/LAPKB/PMcore/pull/276))
+
+### Fixed
+
+- Fix outputs generation ([#288](https://github.com/LAPKB/PMcore/pull/288))
+
+### Other
+
+- Bump pharmsol to 0.28.1 ([#298](https://github.com/LAPKB/PMcore/pull/298))
+- Update documentation ([#297](https://github.com/LAPKB/PMcore/pull/297))
+- Bump pharmsol ([#295](https://github.com/LAPKB/PMcore/pull/295))
+- Add missing implementations ([#292](https://github.com/LAPKB/PMcore/pull/292))
+- Remove unused dependencies ([#291](https://github.com/LAPKB/PMcore/pull/291))
+- Update security audit workflow ([#289](https://github.com/LAPKB/PMcore/pull/289))
+
+## [0.25.2](https://github.com/LAPKB/PMcore/compare/v0.25.1...v0.25.2) - 2026-04-20
+
+### Fixed
+
+- Add wrappers for analytical solutions ([#272](https://github.com/LAPKB/PMcore/pull/272))
+
+## [0.25.1](https://github.com/LAPKB/PMcore/compare/v0.25.0...v0.25.1) - 2026-04-13
+
+### Other
+
+- Update rand requirement from 0.9.0 to 0.10.1 ([#270](https://github.com/LAPKB/PMcore/pull/270))
+
+## [0.25.0](https://github.com/LAPKB/PMcore/compare/v0.24.0...v0.25.0) - 2026-04-11
+
+### Added
+
+- Bump pharmsol and update examples ([#269](https://github.com/LAPKB/PMcore/pull/269))
+- Use pharmsol 0.25 ([#268](https://github.com/LAPKB/PMcore/pull/268))
+
+### Other
+
+- Update faer requirement from 0.23.1 to 0.24.0 ([#241](https://github.com/LAPKB/PMcore/pull/241))
+- Update rand requirement from 0.9.0 to 0.10.0 ([#244](https://github.com/LAPKB/PMcore/pull/244))
+
+## [0.24.0](https://github.com/LAPKB/PMcore/compare/v0.23.0...v0.24.0) - 2026-04-01
+
+### Added
+
+- new bestdose API ([#247](https://github.com/LAPKB/PMcore/pull/247))
+
+### Other
+
+- Update CI workflows ([#258](https://github.com/LAPKB/PMcore/pull/258))
+- fix examples to match the data ([#259](https://github.com/LAPKB/PMcore/pull/259))
+
 ## [0.23.0](https://github.com/LAPKB/PMcore/compare/v0.22.2...v0.23.0) - 2026-03-24
 
 ### Other
