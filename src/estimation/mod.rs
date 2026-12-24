@@ -1,7 +1,6 @@
 pub mod nonparametric;
 pub mod problem;
 
-pub use crate::algorithms::nonparametric::CNPO;
 pub use crate::algorithms::nonparametric::{NonParametricAlgorithm, NCNPAG, NPAG, NPMAP, NPOD};
 pub use crate::algorithms::parametric::{ParametricAlgorithm, SAEM};
 #[allow(deprecated)]

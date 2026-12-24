@@ -32,6 +32,10 @@
 
 /// Provides the various algorithms used within the framework
 pub mod algorithms;
+/// Post-fit likelihood bounds for nonparametric estimates.
+pub mod certification;
+#[cfg(feature = "experimental")]
+pub mod experimental;
 
 /// Estimation problems and the non-parametric and parametric fitting families.
 pub mod estimation;
@@ -66,7 +70,6 @@ pub mod prelude {
     pub use super::HashMap;
     pub use super::Result;
     pub use crate::algorithms;
-    pub use crate::algorithms::nonparametric::cnpo;
     pub use crate::algorithms::{Algorithm, StopReason};
     pub use crate::observation::{
         AssayErrorModel, AssayErrorModels, Coefficient, Factor, ObservationModel,
@@ -75,7 +78,6 @@ pub mod prelude {
 
     pub use crate::estimation::NonParametric;
     pub use crate::estimation::Parametric;
-    pub use crate::estimation::CNPO;
     pub use crate::estimation::{
         EstimationProblem, NonParametricAlgorithm, ParametricAlgorithm, NCNPAG, NPAG, NPMAP, NPOD,
         SAEM,

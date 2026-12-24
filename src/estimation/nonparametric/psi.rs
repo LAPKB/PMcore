@@ -102,6 +102,7 @@ impl Psi {
 
     /// Keep the original patient scales even if their maximizing columns
     /// are absent from this selection.
+    #[cfg(any(test, feature = "experimental"))]
     pub(crate) fn selected_columns(&self, indices: &[usize]) -> Self {
         Self {
             matrix: self.gather_columns(indices),

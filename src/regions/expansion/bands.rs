@@ -134,6 +134,7 @@ impl OdeBands {
     /// Unverified quadratic profiles c+b*s-a*s²/2 using prediction
     /// midpoints. Arbitrary box midpoints need not correspond to any
     /// one feasible trajectory. Return these for proposal ranking only.
+    #[cfg(feature = "experimental")]
     pub fn trial_quadratics(&self) -> Option<Vec<[f64; 3]>> {
         let norm = 0.5 * std::f64::consts::TAU.ln();
         self.rows

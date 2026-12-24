@@ -369,20 +369,20 @@ impl ObservationModel {
     /// Natural log density for a measurement, or log tail probability for a limit.
     pub fn log_likelihood(&self, row: &Prediction) -> Result<f64> {
         self.check()?;
-        self.score(row)
+        match row.observation() {
+            Some(y) => self.score(row, y),
+            None => Ok(0.),
+        }
     }
 
     #[inline(always)]
-    pub(crate) fn score(&self, row: &Prediction) -> Result<f64> {
-        let Some(y) = row.observation() else {
-            return Ok(0.);
-        };
+    pub(crate) fn score(&self, row: &Prediction, y: f64) -> Result<f64> {
         if matches!(self, Self::PredictOnly) {
             return Ok(0.);
         }
         self.validate_values(row, y)?;
         let f = row.prediction();
-        let sd = self.scale(row, y, row.prediction())?;
+        let sd = self.scale(row, y, f)?;
         let censor = row.censoring();
         let ll = if matches!(self, Self::LogNormal { .. }) {
             if y <= 0. {
@@ -533,13 +533,12 @@ impl ObservationModels {
         self.models.values().try_for_each(ObservationModel::check)
     }
 
+    #[inline]
     pub(crate) fn score_trajectory(&self, predictions: &[Prediction]) -> Result<f64> {
         let mut total = 0.;
         let mut current = None;
         for row in predictions {
-            if row.observation().is_none() {
-                continue;
-            }
+            let Some(y) = row.observation() else { continue };
             // Reuse a label lookup across consecutive observations of an output.
             let model = match current {
                 Some((label, model)) if row.outeq() == label => model,
@@ -549,7 +548,7 @@ impl ObservationModels {
                     model
                 }
             };
-            total += model.score(row)?;
+            total += model.score(row, y)?;
         }
         Ok(total)
     }

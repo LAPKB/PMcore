@@ -4,7 +4,6 @@ use std::path::Path;
 use pharmsol::Equation;
 use serde::Serialize;
 
-use crate::algorithms::nonparametric::cnpo::{OdeFit, OdeFitWork, Report};
 use crate::algorithms::{Status, StopReason};
 use crate::estimation::nonparametric::{
     CycleLog, NPPredictions, Posterior, PredictionGrid, Psi, Theta, Weights,
@@ -17,7 +16,6 @@ use pharmsol::Data;
 ///
 /// Use [Self::certify] to bound the remaining gain for a supported model
 /// with fixed assay errors, including fits from NPAG or NPOD.
-/// [Self::pool] combines completed CNPO fits.
 #[derive(Debug)]
 pub struct NonParametricResult<E: Equation> {
     equation: E,
@@ -31,7 +29,8 @@ pub struct NonParametricResult<E: Equation> {
     cycles: usize,
     status: Status,
     cyclelog: CycleLog,
-    cnpo: Option<Report>,
+    #[cfg(feature = "experimental")]
+    pub(crate) report: Option<Box<dyn crate::experimental::FitReport>>,
 }
 
 impl<E: Equation> NonParametricResult<E> {
@@ -61,30 +60,9 @@ impl<E: Equation> NonParametricResult<E> {
             cycles,
             status,
             cyclelog,
-            cnpo: None,
+            #[cfg(feature = "experimental")]
+            report: None,
         })
-    }
-
-    /// Search work for either CNPO evaluator. Other algorithms return `None`.
-    pub fn cnpo_work(&self) -> Option<&OdeFitWork> {
-        Some(match self.cnpo.as_ref()? {
-            Report::Regional(fit) => fit.work(),
-            Report::Numerical(work) => work,
-        })
-    }
-
-    /// Directed score and evidence for the returned population. A native
-    /// numerical fit has [Self::cnpo_work] but no directed evidence.
-    pub fn cnpo(&self) -> Option<&OdeFit> {
-        match self.cnpo.as_ref()? {
-            Report::Regional(fit) => Some(fit),
-            Report::Numerical(_) => None,
-        }
-    }
-
-    pub(crate) fn with_cnpo(mut self, report: Report) -> Self {
-        self.cnpo = Some(report);
-        self
     }
 
     /// Number of completed cycles.

@@ -1,14 +1,27 @@
 # Regional likelihoods
 
-To check a fit, call `let bound = fit.certify()?;` on the result of NPAG, NPOD or CNPO. When available, `bound.gap_upper` gives the most the total log likelihood could still improve over the fitted population. The check leaves the fit unchanged.
+## After a fit
+
+PMcore can bound the remaining gain in total log likelihood for a fixed population. Fit a supported deterministic model with fixed assay errors, then call `certify()` on the result. This works with NPAG and NPOD in the default build.
+
+```rust
+let fit = problem.fit_with(NPAG::new())?;
+let proof = fit.certify()?;
+println!("Log likelihood interval {:?}", proof.likelihood_interval);
+println!("Possible gain at most {:?}", proof.gap_upper);
+```
+
+The check leaves the support and weights unchanged. `proof.is_certified()` means the fitted population is within the requested tolerance of the global maximum. The default is 0.001 total log-likelihood units. A wider gap leaves the question open. `gap_upper = None` means the check could not establish a finite bound.
+
+Use `fit.certify_with(pmcore::certification::OdeOptions { tolerance: 0.01, ..Default::default() })?` for a fresh check with a different tolerance.
+
+## Individual likelihoods
 
 Use `pmcore::regions` directly to inspect individual log likelihoods over a parameter range. The [example](../examples/regions.rs) shows both operations for two subjects after a single IV dose.
 
 ```sh
 cargo run --example regions
 ```
-
-## One model, one operation
 
 Declare the model with the usual `ode!` or `analytical!` macro. For a model with parameters `[ke, v]`, pass one closed interval per parameter in declaration order. Equal endpoints fix a parameter.
 
@@ -24,7 +37,7 @@ for (subject, (lower, upper)) in data.iter().zip(region.log_likelihoods()) {
 }
 ```
 
-Each interval covers the subject’s entire record, including censored observations. All observations share the same parameter vector. At a single point the interval still accounts for numerical error. To bound the possible gain over a fitted population, use [`fit.certify()`](cnpo.md).
+Each interval covers the subject’s entire record, including censored observations. All observations share the same parameter vector. At a single point the interval still accounts for numerical error.
 
 ## Inputs and defaults
 

@@ -10,7 +10,7 @@ type Series = [I; 9];
 
 impl Responses {
     /// Number of pairs in each joint coefficient and rate vector.
-    pub fn component_count(&self) -> usize {
+    pub(crate) fn component_count(&self) -> usize {
         self.components.len()
     }
 
@@ -26,7 +26,7 @@ impl Responses {
     /// j-th active, nonconstant parameter, in ascending parameter order.
     /// Unsupported forms, invalid intervals and more than eight active
     /// parameters return None.
-    pub fn component_vertices(&self, domain: &[(f64, f64)]) -> Option<Vec<Vec<(I, I)>>> {
+    pub(crate) fn component_vertices(&self, domain: &[(f64, f64)]) -> Option<Vec<Vec<(I, I)>>> {
         if domain.len() != self.dimension || !rounding_supported() {
             return None;
         }
@@ -72,7 +72,7 @@ impl Responses {
     /// Enclose b_j^(r)(x)/r! for all x in k, for orders r = 0,...,8.
     /// With a point interval these are Taylor coefficients. An interval over
     /// a whole segment supplies derivative bounds for the Taylor remainder.
-    pub fn basis_taylor(&self, j: usize, k: I) -> Option<[I; 9]> {
+    pub(crate) fn basis_taylor(&self, j: usize, k: I) -> Option<[I; 9]> {
         if !k.is_valid() || !rounding_supported() {
             return None;
         }

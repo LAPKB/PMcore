@@ -28,10 +28,12 @@ This project aims to implement several algorithms for non-parametric population 
   - [Leary et al (2003)](https://www.page-meeting.org/default.asp?abstract=421)
 - [x] Maximum a posteriori reweighting (NPMAP)
 - [x] Non-collapsing NPAG (NCNPAG)
-- [ ] [Certifiable Nonparametric Optimization (CNPO)](docs/cnpo.md) – experimental
-  - [Regional likelihood bounds](docs/regions.md) and [runnable example](examples/regions.rs)
 - [ ] Non Parametric Simulated Annealing (NPSA)
   - [Chen et al (2023)](https://arxiv.org/abs/2301.12656)
+
+With fixed assays and a supported model, `fit.certify()?` bounds the possible gain in log likelihood after NPAG or NPOD. See [regional likelihoods](docs/regions.md) and the [runnable example](examples/regions.rs).
+
+[Certifiable Nonparametric Optimization (CNPO)](docs/cnpo.md) is available in the separate [`pmcore-algorithms` crate](pmcore-algorithms). It uses the same fitting API.
 
 In the future we also aim to support parametric algorithms, such as the Iterative 2-Stage Bayesian (IT2B)
 

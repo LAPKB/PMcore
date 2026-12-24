@@ -8,9 +8,9 @@
 //! a value statement. Gradients from adjacent cells may differ at that face.
 use super::super::super::{compiler::Op, Plan, RegionalModel};
 use super::{
-    covariate_pieces, finish_schedule, priority, validate_resolved_ode_schedule, Action,
-    CertifiedDuration, Equations, EventList, FrozenAssays, Invalid, Lag, Occasion, Ordering,
-    Result, Settings, Step, Time, Timeline, Unresolved, A, I,
+    covariate_pieces, prepare_steps, priority, Action, CertifiedDuration, Equations, EventList,
+    FrozenAssays, Invalid, Lag, Occasion, Ordering, Result, Settings, Step, Time, Timeline,
+    Unresolved, A, I,
 };
 use pharmsol_dsl::RouteKind;
 
@@ -153,9 +153,7 @@ pub(super) fn timeline(
     if lo >= hi {
         return Ok(None);
     }
-    let native = finish_schedule(events.steps.clone(), events.infusions)
-        .map_err(|e| Invalid(e.to_string()))?;
-    validate_resolved_ode_schedule(&native.steps).map_err(|e| Invalid(e.to_string()))?;
+    prepare_steps(&mut events.steps.clone())?;
     let mut ordered = Vec::with_capacity(events.steps.len());
     let mut clocks = events.lag_clocks.iter();
     for step in events.steps {

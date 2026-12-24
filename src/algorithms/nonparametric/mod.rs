@@ -9,7 +9,6 @@
 //! - [NPOD](npod): Non-Parametric Optimal Design
 //! - [NPMAP](npmap): Maximum a posteriori reweighting
 //! - [NCNPAG](ncnpag): Non-collapsing NPAG
-//! - CNPO: Certifiable Nonparametric Optimization
 //!
 //! # Algorithm Selection
 //!
@@ -67,14 +66,13 @@
 pub mod error_optim;
 
 // The engine every algorithm runs on.
-mod fit;
-mod runner;
+pub(crate) mod fit;
+pub(crate) mod runner;
 mod solution;
 #[cfg(test)]
 pub(crate) mod testing;
 
 // Algorithm implementations
-pub mod cnpo;
 pub mod ncnpag;
 pub mod npag;
 pub mod npmap;
@@ -84,7 +82,6 @@ pub mod npod;
 pub mod controller;
 
 // Re-export the algorithms
-pub use cnpo::CNPO;
 pub use ncnpag::NCNPAG;
 pub use npag::NPAG;
 pub use npmap::NPMAP;
@@ -152,10 +149,6 @@ pub enum NonParametricAlgorithm {
     Npmap(NPMAP),
     /// Non-collapsing NPAG (Bayesian filtering of the prior points, then NPAG refinement of each).
     Ncnpag(NCNPAG),
-    /// Certifiable Nonparametric Optimization.
-    Cnpo(CNPO),
-    /// CNPO with a starting weight for each row of the prior. See [CNPO::with_weights].
-    CnpoWarm(CNPO, crate::estimation::nonparametric::Weights),
 }
 
 impl Default for NonParametricAlgorithm {
@@ -188,12 +181,6 @@ impl From<NCNPAG> for NonParametricAlgorithm {
     }
 }
 
-impl From<CNPO> for NonParametricAlgorithm {
-    fn from(algorithm: CNPO) -> Self {
-        Self::Cnpo(algorithm)
-    }
-}
-
 impl IntoRunner for NonParametricAlgorithm {}
 
 impl Start for NonParametricAlgorithm {
@@ -203,8 +190,6 @@ impl Start for NonParametricAlgorithm {
             Self::Npod(algorithm) => algorithm.start(problem),
             Self::Npmap(algorithm) => algorithm.start(problem),
             Self::Ncnpag(algorithm) => algorithm.start(problem),
-            Self::Cnpo(algorithm) => algorithm.start(problem),
-            Self::CnpoWarm(algorithm, weights) => algorithm.start_with(problem, Some(weights)),
         }
     }
 }

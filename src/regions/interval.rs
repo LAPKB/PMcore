@@ -5,7 +5,7 @@ use std::ops::{Add, Div, Mul, Neg, Sub};
 mod rounded;
 
 /// Check gradual underflow and round-to-nearest on this worker.
-pub(crate) fn rounding_supported() -> bool {
+pub fn rounding_supported() -> bool {
     use std::hint::black_box as bb;
     let half = bb(f64::EPSILON / 2.);
     let one = bb(1.0f64);
@@ -86,7 +86,7 @@ impl Interval {
     }
 
     pub const ZERO: Self = Self { lo: 0., hi: 0. };
-    pub const ONE: Self = Self { lo: 1., hi: 1. };
+    pub(crate) const ONE: Self = Self { lo: 1., hi: 1. };
     pub(crate) const INVALID: Self = Self {
         lo: f64::NAN,
         hi: f64::NAN,
@@ -125,14 +125,14 @@ impl Interval {
         self.lo.abs().max(self.hi.abs())
     }
     #[inline]
-    pub fn contains(self, x: f64) -> bool {
+    pub(crate) fn contains(self, x: f64) -> bool {
         self.lo <= x && x <= self.hi
     }
     pub(crate) fn interior(self, rhs: Self) -> bool {
         self.lo < rhs.lo && rhs.hi < self.hi
     }
     #[inline]
-    pub fn hull(self, rhs: Self) -> Self {
+    pub(crate) fn hull(self, rhs: Self) -> Self {
         if !self.is_valid() || !rhs.is_valid() {
             return Self::INVALID;
         }
@@ -142,7 +142,7 @@ impl Interval {
     pub fn symmetric(radius: f64) -> Self {
         Self::new(-radius, radius)
     }
-    pub fn exp(self) -> Self {
+    pub(crate) fn exp(self) -> Self {
         if self == Self::ZERO {
             return Self::ONE;
         }
@@ -157,13 +157,13 @@ impl Interval {
         }
         self.increasing(rounded::ln)
     }
-    pub fn sqrt(self) -> Self {
+    pub(crate) fn sqrt(self) -> Self {
         if self.lo < 0.0 {
             return Self::INVALID;
         }
         self.increasing(rounded::sqrt)
     }
-    pub fn pi() -> Self {
+    pub(crate) fn pi() -> Self {
         let pi = std::f64::consts::PI;
         Self::new(pi, pi.next_up())
     }
@@ -218,7 +218,7 @@ impl Interval {
         Self::new((m * m).next_down().max(0.), (z * z).next_up())
     }
     #[inline]
-    pub fn reciprocal(self) -> Self {
+    pub(crate) fn reciprocal(self) -> Self {
         if !self.is_valid() || self.contains(0.0) {
             return Self::INVALID;
         }
@@ -229,7 +229,7 @@ impl Interval {
     }
     /// Log of the standard normal cumulative distribution function.
     /// Both endpoints are enclosed even for strongly censored readings.
-    pub fn log_phi(self) -> Self {
+    pub(crate) fn log_phi(self) -> Self {
         self.increasing(rounded::log_phi)
     }
 }

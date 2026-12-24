@@ -60,3 +60,44 @@ fn bounds_follow_subject_order_and_include_the_entire_record() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn npag_and_npod_bound_the_same_known_maximum_without_an_extension() -> Result<()> {
+    let equation = ode! {
+        name: "location", params: [u], states: [x], outputs: [cp],
+        diffeq: |_x, _t, dx| { dx[x] = 0.; },
+        out: |_x, _t, y| { y[cp] = u; },
+    };
+    let data = Data::new(vec![Subject::builder("p")
+        .observation(1., 0.5, "cp")
+        .build()]);
+    let grid = Theta::from_parts(
+        faer::Mat::from_fn(1, 1, |_, _| 0.5),
+        ParameterSpace::bounded().add("u", 0., 1.),
+    )?;
+    let errors = AssayErrorModels::new().add(
+        "cp",
+        AssayErrorModel::additive_fixed(ErrorPoly::new(0.1, 0., 0., 0.), 0.),
+    )?;
+    let problem = || {
+        EstimationProblem::nonparametric(
+            equation.clone(),
+            data.clone(),
+            grid.clone(),
+            errors.clone(),
+        )
+    };
+    let optimum = -(0.1 * TAU.sqrt()).ln();
+    for fit in [
+        problem()?.fit_with(NPAG::new().max_cycles(1).progress(false))?,
+        problem()?.fit_with(NPOD::new().max_cycles(1).progress(false))?,
+    ] {
+        let bound = fit.certify()?;
+        assert!(bound.is_certified());
+        assert!(bound.likelihood_interval.0 <= optimum && optimum <= bound.global_upper.unwrap());
+        let replay = fit.certify_with(pmcore::certification::OdeOptions::replay_only())?;
+        assert_eq!(bound.likelihood_interval, replay.likelihood_interval);
+        assert!(replay.global_upper.is_none());
+    }
+    Ok(())
+}

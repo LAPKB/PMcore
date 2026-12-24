@@ -12,11 +12,14 @@ mod calendar;
 mod compartments;
 mod compiler;
 mod expansion;
+#[cfg(feature = "experimental")]
+pub(crate) mod trial;
 pub(crate) use expansion::{
     AffineReadout, GaussianBand, GaussianPatch, OdeBands, OdeCircuit, OdeContractedPatch,
-    OdeExpansion, OdeMetric, OdePatch, OdeProposal, OdeResponsePair, OdeScale, OdeScaling,
-    OdeScore, OdeTrialReading,
+    OdeExpansion, OdePatch, OdeResponsePair, OdeScaling, OdeScore,
 };
+#[cfg(test)]
+use expansion::{OdeProposal, OdeScale};
 mod interval;
 mod ode;
 mod residual;
@@ -89,7 +92,9 @@ pub struct RegionalModel {
     scalar_map: Option<expansion::ScalarMap>,
     affine_plan: Option<expansion::AffinePlan>,
     // A structural test on this immutable field only. Keep both hits and misses.
+    #[cfg(any(test, feature = "experimental"))]
     trial_affine: std::sync::OnceLock<Option<compiler::Program>>,
+    #[cfg(any(test, feature = "experimental"))]
     trial_readouts: std::sync::OnceLock<Option<calendar::Readouts>>,
     // Use the zero-based cohort index in diagnostics, never the patient ID.
     subjects: Vec<(usize, Vec<Plan>)>,
@@ -257,7 +262,9 @@ impl RegionalModel {
         let calendars = calendar::Calendars::compile(&equations, &subjects);
         Ok(Self {
             input_hash,
+            #[cfg(any(test, feature = "experimental"))]
             trial_affine: Default::default(),
+            #[cfg(any(test, feature = "experimental"))]
             trial_readouts: Default::default(),
             affine_plan: expansion::AffinePlan::compile(&equations, &subjects, &errors),
             scalar_map: expansion::ScalarMap::compile(&equations.rhs),
@@ -315,8 +322,8 @@ impl RegionalModel {
                     Plan::Moving(occ) => {
                         // Validate the input schedule without choosing a
                         // parameter-dependent ordering of the doses.
-                        let events = schedule::EventList::resolve(source, &nominal, &[], occ)?;
-                        pharmsol::model_source::finish_schedule(events.steps, events.infusions)
+                        let mut events = schedule::EventList::resolve(source, &nominal, &[], occ)?;
+                        pharmsol::model_source::order_steps(&mut events.steps)
                             .map_err(|e| Invalid(e.to_string()))?;
                         for event in occ.events() {
                             if let pharmsol::Event::Observation(o) = event {

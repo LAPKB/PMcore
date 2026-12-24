@@ -87,7 +87,7 @@ impl ObservationModels {
         let assays = self.assays();
         anyhow::ensure!(
             assays.len() == self.models.len(),
-            "CNPO and likelihood bounds require fixed assay models for all fitted outputs"
+            "Likelihood bounds require fixed assay models for all fitted outputs"
         );
         Ok(assays)
     }

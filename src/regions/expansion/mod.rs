@@ -19,10 +19,16 @@ pub(super) use fractional::ScalarMap;
 pub(super) use linear::AffinePlan;
 pub use linear::{AffineReadout, OdeCircuit};
 mod precision;
+#[cfg(any(test, feature = "experimental"))]
 mod proposal;
-pub use proposal::{OdeMetric, OdeProposal, OdeTrialReading};
+#[cfg(any(test, feature = "experimental"))]
+pub use proposal::OdeProposal;
+#[cfg(feature = "experimental")]
+pub use proposal::{OdeMetric, OdeTrialReading};
 mod scale;
-pub use scale::{OdeResponsePair, OdeScale, OdeScaling};
+#[cfg(any(test, feature = "experimental"))]
+pub use scale::OdeScale;
+pub use scale::{OdeResponsePair, OdeScaling};
 mod score;
 mod series;
 

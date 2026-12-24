@@ -60,8 +60,8 @@ jobs:
       - name: Build (default features)
         run: cargo build --verbose
 
-      - name: Build (all features)
-        run: cargo build --verbose --all-features
+      - name: Build workspace (all features)
+        run: cargo build --verbose --workspace --all-features
 
       - name: Run tests (no features)
         run: cargo test --verbose --no-default-features
@@ -69,5 +69,8 @@ jobs:
       - name: Run tests (default features)
         run: cargo test --verbose
 
-      - name: Run tests (all features)
-        run: cargo test --verbose --all-features
+      - name: Run experimental estimators without the DSL
+        run: cargo test --verbose -p pmcore-algorithms
+
+      - name: Run workspace tests (all features)
+        run: cargo test --verbose --workspace --all-features

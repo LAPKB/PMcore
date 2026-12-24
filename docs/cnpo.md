@@ -1,18 +1,19 @@
 # Certifiable Nonparametric Optimization
 
-CNPO maximizes total log likelihood over distributions on a bounded parameter space. Use the ordinary PMcore fitting API.
+CNPO maximizes total log likelihood over distributions on a bounded parameter space. Add [`pmcore-algorithms`](../pmcore-algorithms) alongside PMcore. From the repository root, run the example or the integration tests.
 
 ```sh
-cargo run --release --example cnpo
-cargo test --features dsl --test cnpo
+cargo run -p pmcore-algorithms --release --example cnpo
+cargo test -p pmcore-algorithms --features dsl --test cnpo
 ```
 
 ## Fit a population
 
-Declare the model once with [`ode!`](../examples/cnpo.rs), `analytical!` or the pharmsol DSL. PMcore retains the equations needed for [regional bounds](regions.md) on supported models. Enable `dsl` to compile text at runtime. Supply fixed assay factors and a bounded starting grid with the equation’s parameter names in declaration order. The grid bounds define the search domain.
+Declare the model once with [`ode!`](../pmcore-algorithms/examples/cnpo.rs), `analytical!` or the pharmsol DSL. PMcore retains the equations needed for [regional bounds](regions.md) on supported models. Enable `dsl` to compile text at runtime. Supply fixed assay factors and a bounded starting grid with the equation’s parameter names in declaration order. The grid bounds define the search domain.
 
 ```rust
 use pmcore::prelude::*;
+use pmcore_algorithms::CNPO;
 
 let problem = EstimationProblem::nonparametric(equation, data, grid, assays)?;
 let fit = problem.fit_with(CNPO::new())?;
@@ -32,7 +33,7 @@ The default search refines support points, refits population weights and checks 
 | Bound the remaining gain | `fit.certify()?` | Check the fixed population without changing it |
 | Use a native callback | `problem.fit_with(CNPO::new().numerical(true))?` | Fit with the equation’s configured solver and numerical derivatives |
 
-Choose one fitting call per problem. `fit.cnpo_work()` gives simulation and search counters for either evaluator. `fit.cnpo()` gives the regional fit and its evidence when available.
+Import `use pmcore_algorithms::CnpoResult;` for pooling and diagnostics. `fit.cnpo_work()` gives simulation and search counters for either evaluator. `fit.cnpo()` gives the regional fit and its evidence when available.
 
 Branching is off by default. To set a smaller search budget, use `let mut config = CNPO::new().branching(true);` and set `config.verification.max_boxes` and `config.verification.max_patches` before calling `fit_with(config)`. These limits apply during fitting. The optional `fit.certify()` uses its own limits.
 
@@ -51,6 +52,8 @@ Analytical models, native callbacks fitted with `.numerical(true)` and directed-
 If you already fitted the same problem from several grids, you can refit the weights on the combined support points. For three completed CNPO results named `a`, `b` and `c`, use
 
 ```rust
+use pmcore_algorithms::CnpoResult;
+
 let pool = a.pool(&[&b, &c])?;
 println!("Pooled log likelihood interval {:?}", pool.likelihood_interval);
 let theta = pool.theta().clone();
@@ -70,28 +73,18 @@ For fast ODE proposals, `trust_region(true)` also tests partial joint moves. The
 
 ### Native callbacks
 
-For models such as [Drusano](../examples/cnpo_drusano.rs), use the native option with fixed error factors. Configure the solver and tolerances on the equation. This mode cannot branch or supply a validated likelihood interval. A separate certificate needs an equation with supported source, which opaque callbacks lack.
+For models such as [Drusano](../pmcore-algorithms/examples/cnpo_drusano.rs), use the native option with fixed error factors. Configure the solver and tolerances on the equation. This mode cannot branch or supply a validated likelihood interval. A separate certificate needs an equation with supported source, which opaque callbacks lack.
 
 ```sh
-cargo run --release --example cnpo_drusano
+cargo run -p pmcore-algorithms --release --example cnpo_drusano
 ```
 
-## Read a bound
+## Check or replay a fit
 
-You can check the final population from NPAG, NPOD or CNPO with the same call. The equation must retain a supported model declaration and the assay must be fixed. The lower endpoint comes from evaluating the returned support points with their fitted weights. The check leaves the fit unchanged.
-
-```rust
-let proof = fit.certify()?;
-println!("Log likelihood interval {:?}", proof.likelihood_interval);
-println!("Global upper bound {:?}", proof.global_upper);
-println!("Possible gain at most {:?}", proof.gap_upper);
-println!("Tolerance proved {}", proof.is_certified());
-```
-
-`NoImprovement` means the search stopped at a plateau. A plateau or an evaluation limit does not establish a global optimum. `certify()` targets 0.001 total natural log-likelihood units. A finite `global_upper` is an upper bound and may be unattainable. `gap_upper = None` means no finite global gap was established. Use `certify_with(cnpo::OdeOptions { tolerance: 0.01, ..Default::default() })` to run a fresh check with another tolerance.
+[`fit.certify()?`](regions.md#after-a-fit) works after CNPO, NPAG or NPOD. A `NoImprovement` stop records a plateau. Use the bound to see how much the likelihood could still improve.
 
 For private replay, `fit.cnpo().unwrap().snapshot()?` on a regional fit records its original population and witness. Keep any later `proof.witness()` separately. Replay needs the same model, observations, domain and assay. Snapshots and witnesses can contain subject-level quantities.
 
-Exact replay also requires the same arithmetic. After a software change, recover the original sites and weights with `saved.population(&domain)?` and make a fresh check with `cnpo::certify_ode(&model, &theta, &weights, options)?`. Keep the original snapshot to reproduce the earlier result.
+Exact replay also requires the same arithmetic. After a software change, recover the original sites and weights with `saved.population(&domain)?` and make a fresh check with `pmcore::certification::certify_ode(&model, &theta, &weights, options)?`. Keep the original snapshot to reproduce the earlier result.
 
 Exact replay also checks the bits of the original upper bound. Keep the original software versions to reproduce it. After a verifier update, use `saved.with_new_verification(&model, domain, options)?` for a fresh bound on the same population. Keep both records if you need to compare them.

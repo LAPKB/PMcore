@@ -63,7 +63,7 @@ impl<E: Equation + EquationMetadataSource> EstimationProblem<E, NonParametric> {
     ///
     /// Pass [ObservationModels] or an existing [crate::observation::AssayErrorModels].
     /// NPAG and NPOD can estimate assay factors. Residual coefficients must
-    /// be fixed. CNPO requires fixed assay models for all fitted outputs.
+    /// be fixed.
     pub fn nonparametric(
         equation: E,
         data: Data,

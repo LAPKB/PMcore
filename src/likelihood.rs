@@ -28,25 +28,10 @@
 
 use crate::observation::{ObservationError, ObservationModels};
 use ndarray::{Array2, ShapeBuilder};
-use pharmsol::{prelude::Prediction, Data, Equation, PredictionVisitor, Subject};
+use pharmsol::{Data, Equation, Predictions, Subject};
 use rayon::prelude::*;
 
 type Result<T> = std::result::Result<T, ObservationError>;
-
-struct Score<'a> {
-    models: &'a ObservationModels,
-    total: f64,
-}
-
-impl PredictionVisitor for Score<'_> {
-    type Error = ObservationError;
-
-    #[inline]
-    fn trajectory(&mut self, predictions: &[Prediction]) -> Result<()> {
-        self.total = self.models.score_trajectory(predictions)?;
-        Ok(())
-    }
-}
 
 #[inline]
 pub(crate) fn evaluate(
@@ -55,9 +40,7 @@ pub(crate) fn evaluate(
     parameters: &[f64],
     models: &ObservationModels,
 ) -> Result<f64> {
-    let mut score = Score { models, total: 0. };
-    eq.visit_predictions(subject, parameters, &mut score)?;
-    Ok(score.total)
+    models.score_trajectory(&eq.predict(subject, parameters)?.prediction_rows())
 }
 
 /// Evaluate one subject.
@@ -81,9 +64,9 @@ pub fn predict_and_score<E: Equation>(
     models: &ObservationModels,
 ) -> Result<(E::P, f64)> {
     models.validate(eq)?;
-    let mut score = Score { models, total: 0. };
-    let predictions = eq.predict_with(subject, parameters, &mut score)?;
-    Ok((predictions, score.total))
+    let predictions = eq.predict(subject, parameters)?;
+    let score = models.score_trajectory(&predictions.prediction_rows())?;
+    Ok((predictions, score))
 }
 
 /// One log likelihood per subject using the corresponding parameter row.

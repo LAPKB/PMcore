@@ -487,7 +487,7 @@ impl<E: Equation> Fit<E> {
     ///
     /// Except if it runs a single cycle: that can't be stopped early, so it shouldn't remove a
     /// file meant for another fit either.
-    pub(super) fn start(state: FitState<E>, runner: impl DynRunner<E> + 'static) -> Result<Self> {
+    pub(crate) fn start(state: FitState<E>, runner: impl DynRunner<E> + 'static) -> Result<Self> {
         let fit = Self::new(state, runner);
         if fit.max_cycles > 1 {
             fit.watch_stop_file_at(STOP_FILE)
@@ -589,7 +589,15 @@ impl<E: Equation> Fit<E> {
     }
 
     pub(crate) fn into_result(self) -> Result<NonParametricResult<E>> {
-        self.runner.finish(self.state.into_result()?)
+        let result = self.state.into_result()?;
+        #[cfg(feature = "experimental")]
+        {
+            let mut result = result;
+            result.report = self.runner.finish(&result)?;
+            Ok(result)
+        }
+        #[cfg(not(feature = "experimental"))]
+        Ok(result)
     }
 }
 

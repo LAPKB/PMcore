@@ -200,9 +200,11 @@ impl Expr {
         }
     }
     // Ordinary floating point is used only for recovering candidate locations.
+    #[cfg(any(test, feature = "experimental"))]
     fn trial(&self, p: &[f64], k: f64) -> f64 {
         self.slope(p, k, None).0
     }
+    #[cfg(any(test, feature = "experimental"))]
     fn slope(&self, p: &[f64], k: f64, j: Option<usize>) -> (f64, f64) {
         match self {
             Fixed(x) | Design(x, _) => (x.midpoint(), 0.),
@@ -332,6 +334,7 @@ impl Responses {
             })
             .collect()
     }
+    #[cfg(any(test, feature = "experimental"))]
     pub fn trial_components(&self, p: &[f64]) -> Option<Vec<(f64, f64)>> {
         if p.len() != self.dimension {
             return None;
@@ -344,6 +347,7 @@ impl Responses {
         )
     }
     /// Approximate readouts and physical derivatives. Proposal use only.
+    #[cfg(any(test, feature = "experimental"))]
     pub fn trial_jacobian(&self, x: &[f64]) -> Option<Vec<(f64, Vec<f64>)>> {
         let parts = self.trial_components(x)?;
         let slopes = self
@@ -379,6 +383,7 @@ impl Responses {
         }
         Some(result)
     }
+    #[cfg(any(test, feature = "experimental"))]
     pub fn trial_response(&self, j: usize, parts: &[(f64, f64)]) -> Option<f64> {
         let v = self.designs.get(j)?;
         Some(parts.iter().map(|&(c, k)| c * v.trial(&[], k)).sum())

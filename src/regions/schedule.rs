@@ -8,9 +8,7 @@ use super::{
     Result,
 };
 use crate::observation::AssayErrorModels;
-use pharmsol::model_source::{
-    finish_schedule, validate_resolved_ode_schedule, InfusionDose, RuntimeModelInfo, Step,
-};
+use pharmsol::model_source::{order_steps, validate_resolved_ode_schedule, RuntimeModelInfo, Step};
 use pharmsol::{Censor, Event, Occasion};
 use pharmsol_dsl::RouteKind;
 use std::collections::HashMap;
@@ -184,9 +182,21 @@ pub(super) fn covariate_pieces(
     Ok(pieces)
 }
 
+pub(super) struct InfusionRate {
+    pub input: usize,
+    pub time: f64,
+    pub end: f64,
+    pub rate: f64,
+}
+
+pub(super) fn prepare_steps(steps: &mut [Step<'_>]) -> Result<f64> {
+    order_steps(steps).map_err(|e| Invalid(e.to_string()))?;
+    validate_resolved_ode_schedule(steps).map_err(|e| Invalid(e.to_string()))
+}
+
 pub(super) struct EventList<'a> {
     pub steps: Vec<Step<'a>>,
-    pub infusions: Vec<InfusionDose>,
+    pub infusions: Vec<InfusionRate>,
     pub lag_clocks: Vec<LagClock>,
     fixed: Vec<f64>,
     moving: Vec<(f64, A)>,
@@ -284,15 +294,14 @@ impl<'a> EventList<'a> {
                     }
                 }
                 Event::Infusion(d) => {
-                    let dose = InfusionDose {
-                        time: d.time(),
-                        amount: d.amount(),
-                        duration: d.duration(),
+                    fixed.push(d.time());
+                    infusions.push(InfusionRate {
                         input: route(d.input().as_str(), RouteKind::Infusion)?.index,
-                    };
-                    fixed.push(dose.time);
-                    infusions.push(dose);
-                    Step::Infusion(dose)
+                        time: d.time(),
+                        end: d.time() + d.duration(),
+                        rate: d.amount() / d.duration(),
+                    });
+                    Step::Infusion(d)
                 }
                 Event::Observation(o) => {
                     fixed.push(o.time());
@@ -391,7 +400,7 @@ impl Timeline {
             );
         }
         let EventList {
-            steps,
+            mut steps,
             infusions,
             mut lag_clocks,
             mut fixed,
@@ -399,16 +408,14 @@ impl Timeline {
             mut boundaries,
             ..
         } = events;
-        let schedule = finish_schedule(steps, infusions).map_err(|e| Invalid(e.to_string()))?;
-        let first =
-            validate_resolved_ode_schedule(&schedule.steps).map_err(|e| Invalid(e.to_string()))?;
+        let first = prepare_steps(&mut steps)?;
         for clock in &mut lag_clocks {
             let r = clock.position.range();
             let t = r.lower();
             if t == r.upper() {
                 clock.tied = fixed.iter().filter(|&&s| s == t).count() > 1
                     || boundaries.contains(&t)
-                    || schedule.infusions.iter().any(|d| d.end() == t);
+                    || infusions.iter().any(|d| d.end == t);
             }
         }
         if !moving.is_empty() {
@@ -416,7 +423,7 @@ impl Timeline {
             // or covariate knot anywhere in this closed box. Midpoints are
             // only sort keys. The range comparison is the actual guard.
             fixed.extend_from_slice(&boundaries);
-            fixed.extend(schedule.infusions.iter().map(InfusionDose::end));
+            fixed.extend(infusions.iter().map(|d| d.end));
             fixed.sort_by(f64::total_cmp);
             moving.sort_by(|x, y| x.0.total_cmp(&y.0));
             let mut last = f64::NEG_INFINITY;
@@ -439,7 +446,7 @@ impl Timeline {
         };
 
         if info.analytical.is_some() {
-            if schedule.infusions.iter().any(|d| d.input != 0) {
+            if infusions.iter().any(|d| d.input != 0) {
                 return Err(Invalid(
                     "analytical infusion must use the first rate channel".into(),
                 ));
@@ -448,7 +455,7 @@ impl Timeline {
             // and infusion boundaries, not at every covariate knot.
             boundaries.clear();
         }
-        boundaries.extend(schedule.infusions.iter().map(InfusionDose::end));
+        boundaries.extend(infusions.iter().map(|d| d.end));
         boundaries.sort_by(f64::total_cmp);
         boundaries.dedup();
         let settings = |time: f64, at_output: bool| -> Result<Settings> {
@@ -456,9 +463,9 @@ impl Timeline {
             // The native driver supplies a closed interval for the
             // instantaneous output. The ODE uses each smooth open piece.
             let mut rates = vec![0.; info.route_len];
-            for dose in &schedule.infusions {
-                if time >= dose.time && (time < dose.end() || (at_output && time == dose.end())) {
-                    rates[dose.input] += dose.rate();
+            for dose in &infusions {
+                if time >= dose.time && (time < dose.end || (at_output && time == dose.end)) {
+                    rates[dose.input] += dose.rate;
                 }
             }
             if rates.iter().any(|r| !r.is_finite()) {
@@ -492,7 +499,7 @@ impl Timeline {
         let mut actions = Vec::new();
         let mut t = first;
         let mut cuts = boundaries.into_iter().peekable();
-        for step in &schedule.steps {
+        for step in &steps {
             let next = step.time();
             while let Some(cut) = cuts.next_if(|&v| v <= next) {
                 if cut > t {

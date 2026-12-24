@@ -113,7 +113,7 @@ pub trait NonParametricRunner: Send + Sync + 'static {
 }
 
 /// [`NonParametricRunner`] for one equation type, so that a fit can hold any runner in a box.
-pub(super) trait DynRunner<E: Equation>: Send + Sync {
+pub trait DynRunner<E: Equation>: Send + Sync {
     fn step(&mut self, state: &mut FitState<E>) -> Result<NPSolution>;
     fn stop_reason(
         &mut self,
@@ -121,9 +121,13 @@ pub(super) trait DynRunner<E: Equation>: Send + Sync {
         solution: &NPSolution,
     ) -> Result<Option<StopReason>>;
     fn cycle_limit(&self) -> usize;
-    // The engine builds the result. A runner can attach evidence from its search.
-    fn finish(self: Box<Self>, result: NonParametricResult<E>) -> Result<NonParametricResult<E>> {
-        Ok(result)
+    /// Attach diagnostics for the population PMcore returned, including after an early stop.
+    #[cfg(feature = "experimental")]
+    fn finish(
+        self: Box<Self>,
+        _result: &NonParametricResult<E>,
+    ) -> Result<Option<Box<dyn crate::experimental::FitReport>>> {
+        Ok(None)
     }
 }
 
@@ -146,12 +150,11 @@ impl<E: Equation, R: NonParametricRunner> DynRunner<E> for R {
     }
 }
 
-pub(super) mod sealed {
+pub(crate) mod sealed {
     use super::*;
 
     /// Sets up a fit, ready to run its first cycle.
     pub trait Start {
-        #[doc(hidden)]
         fn start<E: Equation>(self, problem: EstimationProblem<E, NonParametric>)
             -> Result<Fit<E>>;
     }
@@ -165,8 +168,9 @@ use sealed::Start;
 /// The built-in algorithms, such as [`NPAG`](super::NPAG), hold settings and become a runner
 /// when the fit starts, and so does the
 /// [`NonParametricAlgorithm`](super::NonParametricAlgorithm) enum. Every
-/// [`NonParametricRunner`] is one already, as every [`Iterator`] is an [`IntoIterator`]. This
-/// trait can't be implemented directly: implement [`NonParametricRunner`] instead.
+/// [`NonParametricRunner`] implements this trait automatically. An estimator
+/// that needs its own initialization can implement `pmcore::experimental::Start`
+/// and `IntoRunner` with the `experimental` feature enabled.
 pub trait IntoRunner: Start {}
 
 impl<R: NonParametricRunner> IntoRunner for R {}

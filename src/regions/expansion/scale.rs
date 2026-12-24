@@ -48,7 +48,7 @@ impl OdeScale {
     /// For a pair also require physical K = H s or K = H/s in its box.
     /// Ignoring this constraint enlarges the search region. A candidate for
     /// the original problem must still meet its original bounds.
-    pub fn transform(&self, domain: &[(f64, f64)]) -> Result<Vec<(f64, f64)>> {
+    pub(crate) fn transform(&self, domain: &[(f64, f64)]) -> Result<Vec<(f64, f64)>> {
         validate(domain, domain.len())?;
         self.indices(domain.len())?;
         let positive = |i: usize| {
@@ -80,8 +80,8 @@ impl OdeScale {
     }
 
     /// Rounded coordinates for proposing an anchor or partitioning sites.
-    /// For an enclosure use [Self::transform] on a singleton box instead.
     /// Re-evaluate the original physical site when checking a fitted law.
+    #[cfg(any(test, feature = "experimental"))]
     pub fn forward(&self, site: &[f64]) -> Result<Vec<f64>> {
         check_arithmetic()?;
         self.indices(site.len())?;

@@ -15,7 +15,7 @@ pub struct OdeResponsePair {
 }
 impl OdeResponsePair {
     /// Physical coordinate indices repurposed as positive multipliers.
-    pub fn pivots(&self) -> [usize; 2] {
+    pub(crate) fn pivots(&self) -> [usize; 2] {
         self.pivots
     }
     /// Row g gives a degree -1 on output group g and zero on the
@@ -30,7 +30,7 @@ impl OdeResponsePair {
     /// Outward rectangular image. A physical component k with degree
     /// +1 becomes H = k*s. Degree -1 gives H = k/s. At the pivot
     /// these normalized shapes are exactly one, so store s instead.
-    pub fn transform(&self, domain: &[(f64, f64)]) -> Result<Vec<(f64, f64)>> {
+    pub(crate) fn transform(&self, domain: &[(f64, f64)]) -> Result<Vec<(f64, f64)>> {
         validate(domain, self.powers[0].len())?;
         let mut cell = domain.to_vec();
         for (&p, w) in self.pivots.iter().zip(&self.powers) {

@@ -110,11 +110,13 @@ impl Key {
 // A proposal output tape with no state instruction sees only its site
 // and the explicit settings. Assign slots to repeated settings only,
 // counting a group that already shares a complete calendar just once.
+#[cfg(any(test, feature = "experimental"))]
 pub(super) struct Readouts {
     pub rows: Vec<Vec<usize>>,
     pub count: usize,
 }
 
+#[cfg(any(test, feature = "experimental"))]
 impl Readouts {
     pub(super) fn compile(model: &super::RegionalModel) -> Option<Self> {
         use super::compiler::Op;

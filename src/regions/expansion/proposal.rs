@@ -118,9 +118,9 @@ impl RegionalModel {
     /// other numerical sensitivities, derivatives at nonsmooth points can
     /// be unreliable even when the solver succeeds.
     ///
-    /// Re-evaluate candidate sites with [Self::ode_values] or
-    /// [Self::ode_patch] before making any certified claim.
-    pub(crate) fn ode_proposal(&self, site: &[f64], order: usize) -> Result<OdeProposal> {
+    /// Verify candidate sites with [Self::enclose] before drawing
+    /// conclusions about the likelihood.
+    pub fn ode_proposal(&self, site: &[f64], order: usize) -> Result<OdeProposal> {
         self.trial_rows::<false>(&self.subjects, site, order)
             .map(|p| p.0)
     }
@@ -129,14 +129,14 @@ impl RegionalModel {
     /// in patient and score order without any extra integrations.
     /// These readings contain patient data. Debug output omits their values.
     /// Re-evaluate the chosen location in physical coordinates before use.
-    pub(crate) fn ode_trial_readings(&self, site: &[f64], order: usize) -> Result<Trial> {
+    pub fn ode_trial_readings(&self, site: &[f64], order: usize) -> Result<Trial> {
         self.trial_rows::<true>(&self.subjects, site, order)
     }
 
     /// Evaluate only one subject, indexed from zero in Data order.
     /// Returns one row per table with the same heuristic semantics as
     /// [Self::ode_proposal]. Other subjects are neither solved nor scanned.
-    pub(crate) fn ode_patient_proposal(
+    pub fn ode_patient_proposal(
         &self,
         patient: usize,
         site: &[f64],
@@ -154,7 +154,7 @@ impl RegionalModel {
     /// loss with respect to the linearized predictions. This has the
     /// same accuracy limits as [Self::ode_patient_proposal]. Useful for
     /// damped Gauss–Newton steps without second-order sensitivities.
-    pub(crate) fn ode_patient_metric(&self, patient: usize, site: &[f64]) -> Result<OdeMetric> {
+    pub fn ode_patient_metric(&self, patient: usize, site: &[f64]) -> Result<OdeMetric> {
         let row = self
             .subjects
             .get(patient)

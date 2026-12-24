@@ -268,7 +268,7 @@ pub(crate) fn evaluate<E: Equation>(
             Target::Concentration => {
                 // Simulate at observation times only
                 let pred = problem.eq.predict(&target_subject, &spp)?;
-                pred.get_predictions()
+                pred.prediction_rows()
                     .iter()
                     .map(|p| p.prediction())
                     .collect()
@@ -336,13 +336,13 @@ pub(crate) fn evaluate<E: Equation>(
 
                 // Simulate at dense times
                 let pred = problem.eq.predict(&dense_subject, &spp)?;
-                let dense_predictions_with_outeq = pred.get_predictions();
+                let dense_predictions_with_outeq = pred.prediction_rows();
 
                 // Group predictions by outeq using the Prediction struct
                 let mut outeq_predictions: std::collections::HashMap<OutputLabel, Vec<f64>> =
                     std::collections::HashMap::new();
 
-                for prediction in dense_predictions_with_outeq {
+                for prediction in dense_predictions_with_outeq.iter() {
                     outeq_predictions
                         .entry(prediction.outeq().clone())
                         .or_default()
@@ -456,13 +456,13 @@ pub(crate) fn evaluate<E: Equation>(
 
                 // Simulate at dense times
                 let pred = problem.eq.predict(&dense_subject, &spp)?;
-                let dense_predictions_with_outeq = pred.get_predictions();
+                let dense_predictions_with_outeq = pred.prediction_rows();
 
                 // Group predictions by outeq
                 let mut outeq_predictions: std::collections::HashMap<OutputLabel, Vec<f64>> =
                     std::collections::HashMap::new();
 
-                for prediction in dense_predictions_with_outeq {
+                for prediction in dense_predictions_with_outeq.iter() {
                     outeq_predictions
                         .entry(prediction.outeq().clone())
                         .or_default()

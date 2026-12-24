@@ -4,6 +4,7 @@
 //! Keep that sum as (rounded value, exact residual). It is possible for a dose
 //! and sample to round to the same value and still have different real times.
 //! No epsilon, artificial ordering or shift of the model's clock is used.
+use super::super::schedule::prepare_steps;
 use super::super::{
     affine::A,
     compiler::{Equations, Lag},
@@ -15,9 +16,7 @@ use super::super::{
     Result,
 };
 use super::J;
-use pharmsol::model_source::{
-    finish_schedule, validate_resolved_ode_schedule, RuntimeModelInfo, Step,
-};
+use pharmsol::model_source::{RuntimeModelInfo, Step};
 use pharmsol::{Event, Occasion};
 use std::cmp::Ordering;
 
@@ -207,20 +206,20 @@ pub(in super::super) fn compensated(
     info: &RuntimeModelInfo,
     occasion: &Occasion,
     errors: &FrozenAssays,
-    events: EventList<'_>,
+    mut events: EventList<'_>,
     fixed: Option<&[f64]>,
 ) -> Result<Timeline> {
     let mut clocks = events.lag_clocks.iter();
     let mut ordered = Vec::with_capacity(events.steps.len());
-    for (i, mut step) in events.steps.into_iter().enumerate() {
+    for (i, step) in events.steps.iter_mut().enumerate() {
         let stamp = if let Step::Bolus {
             ref mut time,
             input,
             ..
-        } = step
+        } = *step
         {
             let (start, delay) = if let Some(delays) = fixed {
-                // EventList preserves the input order until finish_schedule.
+                // EventList preserves the input order until order_steps.
                 // The rounded step time cannot recover the original addends.
                 let Some(Event::Bolus(b)) = occasion.events().get(i) else {
                     return Err(Invalid("missing original bolus".into()));
@@ -238,19 +237,14 @@ pub(in super::super) fn compensated(
         } else {
             Time::fixed(step.time())
         };
-        ordered.push((stamp, step));
+        ordered.push((stamp, *step));
     }
     if clocks.next().is_some() {
         return Err(Invalid("extra lag clock".into()));
     }
     // Validate the same doses and frozen infusion endpoints as the normal
     // schedule. Its rounded sort order is not used to evolve the state.
-    let native = finish_schedule(
-        ordered.iter().map(|(_, step)| *step).collect(),
-        events.infusions,
-    )
-    .map_err(|e| Invalid(e.to_string()))?;
-    validate_resolved_ode_schedule(&native.steps).map_err(|e| Invalid(e.to_string()))?;
+    prepare_steps(&mut events.steps)?;
     ordered.sort_by(|(a, x), (b, y)| {
         a.partial_cmp(b)
             .expect("validated finite timestamps")
@@ -261,7 +255,7 @@ pub(in super::super) fn compensated(
         .covariates()
         .ode_breakpoint_times()
         .map_err(|e| Invalid(e.to_string()))?;
-    boundaries.extend(native.infusions.iter().map(|d| d.end()));
+    boundaries.extend(events.infusions.iter().map(|d| d.end));
     boundaries.sort_by(f64::total_cmp);
     boundaries.dedup();
     let settings = |time: Time, output: bool| -> Result<Settings> {
@@ -271,10 +265,10 @@ pub(in super::super) fn compensated(
         // Only the piece lookup uses this key. All formulas see the full interval.
         let covariates = covariate_pieces(info, occasion, absolute.lower())?;
         let mut rates = vec![0.; info.route_len];
-        for d in &native.infusions {
-            let stop = Time::fixed(d.end());
+        for d in &events.infusions {
+            let stop = Time::fixed(d.end);
             if time >= Time::fixed(d.time) && (time < stop || output && time == stop) {
-                rates[d.input] += d.rate();
+                rates[d.input] += d.rate;
             }
         }
         if rates.iter().any(|r| !r.is_finite()) {
