@@ -440,11 +440,7 @@ fn inputs<E: Equation>(equation: &E, errors: &AssayErrorModels, prior: &Theta) -
     let meta = equation
         .metadata()
         .context("CNPO requires equation metadata")?;
-    let analytical = match meta.kind() {
-        pharmsol::ModelKind::Ode => false,
-        pharmsol::ModelKind::Analytical => true,
-        _ => anyhow::bail!("CNPO requires a deterministic ODE or analytical structure"),
-    };
+    let analytical = meta.kind() == pharmsol::ModelKind::Analytical;
     ensure!(
         meta.parameter_names() == prior.param_names(),
         "CNPO requires prior parameters in equation order"

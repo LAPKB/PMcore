@@ -31,8 +31,8 @@ tracing-subscriber = { version = "0.3.19", features = [
 ] }
 faer = "0.24.0"
 # Pin regional support while the upstream API is under review.
-pharmsol = { git = "https://github.com/LAPKB/pharmsol.git", rev = "a3ec3ff3d31451d810f06b2d6c7a06b93d6c5555" }
-pharmsol-dsl = { optional = true, git = "https://github.com/LAPKB/pharmsol.git", rev = "a3ec3ff3d31451d810f06b2d6c7a06b93d6c5555" }
+pharmsol = { git = "https://github.com/LAPKB/pharmsol.git", rev = "28bd24a82523276305e2b36f2c8d6406dc8bc0ed" }
+pharmsol-dsl = { optional = true, git = "https://github.com/LAPKB/pharmsol.git", rev = "28bd24a82523276305e2b36f2c8d6406dc8bc0ed" }
 # Stable encoding for input fingerprints. No external bincode is decoded.
 bincode = { version = "=1.3.3", optional = true }
 sha2 = { version = "0.10", optional = true }

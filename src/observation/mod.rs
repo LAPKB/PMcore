@@ -47,7 +47,7 @@ mod normal;
 use pharmsol::{prelude::Prediction, Censor, ErrorPoly, OutputLabel, PharmsolError};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::hash::{DefaultHasher, Hash, Hasher};
+use std::hash::{Hash, Hasher};
 
 /// A known coefficient or a starting value to estimate.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -123,8 +123,6 @@ pub enum ObservationError {
     InvalidObservation(OutputLabel),
     #[error("prediction outside the observation model domain or invalid score for output '{0}'")]
     InvalidPrediction(OutputLabel),
-    #[error("a particle observation needs at least one prediction")]
-    EmptyCloud,
     #[error("expected one parameter row per subject ({subjects}), got {rows}")]
     Shape { subjects: usize, rows: usize },
     #[error(transparent)]
@@ -422,8 +420,6 @@ impl ObservationModel {
 #[serde(transparent)]
 pub struct ObservationModels {
     models: BTreeMap<OutputLabel, ObservationModel>,
-    #[serde(skip)]
-    pub(crate) policy_key: u64,
     // Built only for the old assay getter, file format or regional engine.
     #[serde(skip)]
     assays: std::sync::OnceLock<AssayErrorModels>,
@@ -473,20 +469,8 @@ impl ObservationModels {
         if self.models.insert(key.clone(), model).is_some() {
             return Err(ObservationError::DuplicateOutput(key));
         }
-        self.refresh();
-        Ok(self)
-    }
-
-    fn refresh(&mut self) {
         self.assays.take();
-        // Compute this once when the immutable set changes, never per particle.
-        let mut hash = DefaultHasher::new();
-        "pmcore::observation".hash(&mut hash);
-        for (label, model) in &self.models {
-            label.hash(&mut hash);
-            model.hash_policy(&mut hash);
-        }
-        self.policy_key = hash.finish();
+        Ok(self)
     }
 
     pub fn get(&self, label: &str) -> Option<&ObservationModel> {
@@ -521,7 +505,7 @@ impl ObservationModels {
             }
         }
         model.check()?;
-        next.refresh();
+        next.assays.take();
         Ok(next)
     }
 
@@ -539,8 +523,7 @@ impl ObservationModels {
             .ok_or_else(|| ObservationError::MissingModel(row.outeq().clone()))
     }
 
-    /// Score a deterministic trajectory. For particles, use the filtering
-    /// interface in [crate::likelihood] at each observation instead.
+    /// Score all observations in one subject trajectory.
     pub fn log_likelihood(&self, predictions: &[Prediction]) -> Result<f64> {
         self.check()?;
         self.score_trajectory(predictions)

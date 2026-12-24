@@ -7,12 +7,10 @@ mod error_model_labels;
 mod estimation;
 #[path = "observation/numeric_labels.rs"]
 mod numeric_labels;
-#[path = "observation/particles.rs"]
-mod particles;
 #[path = "observation/unfitted_outputs.rs"]
 mod unfitted_outputs;
 use ndarray::{array, s, Array2};
-use pharmsol::{Cache, Censor, Event, PharmsolError};
+use pharmsol::{Censor, Event, PharmsolError};
 use pmcore::observation::{ResidualErrorModel, ResidualErrorModels};
 use pmcore::{
     likelihood::{
@@ -159,25 +157,6 @@ fn analytical_and_ode_matrix_match_individual_scores() {
     compare(&ode, &points);
 }
 
-fn stochastic() -> equation::SDE {
-    sde! {
-        name: "assay_sde", params: [ke,v], states: [central], outputs: [cp, auc],
-        particles: 32, routes: [bolus(iv) -> central],
-        drift: |x, _t, dx| { dx[central] = -ke * x[central]; },
-        diffusion: |sigma| { sigma[central] = 2.; },
-        out: |x, _t, y| { y[cp] = x[central]/v; y[auc]=x[central]; },
-    }
-}
-
-#[test]
-fn particle_means_cannot_replace_filtering() {
-    let eq = stochastic();
-    let points = array![[0.1, 20.], [0.2, 25.], [0.3, 18.]];
-    for seed in [42, 123, 456] {
-        compare(&eq.clone().with_seed(seed), &points);
-    }
-}
-
 #[test]
 fn additive_assays_keep_representable_scales_when_squares_underflow_or_overflow() {
     let point = row(1., 1., Censor::None);
@@ -311,59 +290,6 @@ fn invalid_declarations_and_unknown_outputs_fail_before_scoring() {
 }
 
 #[test]
-fn configured_particle_scores_are_isolated_by_model_and_seed() {
-    let eq = stochastic();
-    let sub = subject("p1", 100.);
-    let mut previous = None;
-    for model in [
-        AssayAdditive {
-            poly: poly(),
-            lambda: Fixed(0.2),
-        },
-        AssayAdditive {
-            poly: ErrorPoly::new(0.3, 0.02, 0.001, 0.),
-            lambda: Fixed(0.2),
-        },
-        AssayAdditive {
-            poly: poly(),
-            lambda: Fixed(0.3),
-        },
-        AssayProportional {
-            poly: poly(),
-            gamma: Fixed(0.3),
-        },
-        Combined {
-            additive: Fixed(0.2),
-            proportional: Fixed(0.1),
-        },
-        CorrelatedCombined {
-            additive: Fixed(0.2),
-            proportional: Fixed(0.1),
-            correlation: Fixed(-0.2),
-        },
-        LogNormal { log_sd: Fixed(0.2) },
-    ] {
-        let models = ObservationModels::new()
-            .add("cp", model)
-            .unwrap()
-            .add("auc", PredictOnly)
-            .unwrap();
-        let score =
-            |e: &equation::SDE| log_likelihood_subject(e, &sub, &[0.1, 20.], &models).unwrap();
-        for seed in [42, 123, 456] {
-            let seeded = eq.clone().with_seed(seed);
-            let fresh = score(&seeded.clone().disable_cache());
-            assert_eq!(score(&seeded), fresh);
-            assert_eq!(score(&seeded), fresh);
-            if seed == 42 {
-                assert_ne!(previous, Some(fresh));
-                previous = Some(fresh);
-            }
-        }
-    }
-}
-
-#[test]
 fn imports_retain_assay_flags_and_the_residual_data_scale() {
     assert_eq!(ObservationModels::try_from(&old()).unwrap(), models());
     let assays = AssayErrorModels::new()
@@ -478,28 +404,23 @@ fn runtime_models_use_the_same_scorer_as_native_models() {
             "analytical",
             "bolus(iv) -> central\nstructure = one_compartment",
         ),
-        (
-            "sde",
-            "particles = 16\ndx(central) = -ke * central + bolus(iv)\nnoise(central) = 0.1",
-        ),
     ] {
         let src = format!("name = obs_{kind}\nkind = {kind}\nparams = ke, v\nstates = central\noutputs = cp\n{body}\nout(cp) = central / v\n");
         match compile_module_source_to_runtime(&src, None, |_, _| {}).unwrap() {
             CompiledRuntimeModel::Ode(eq) => check(&eq),
             CompiledRuntimeModel::Analytical(eq) => check(&eq),
-            CompiledRuntimeModel::Sde(eq) => check(&eq),
         }
     }
 }
 
 #[test]
-fn missing_unmodeled_measurement_is_neutral_but_keeps_the_particle_draw() {
+fn missing_unmodeled_measurement_is_neutral() {
     let sub = Subject::builder("p")
         .bolus(0., 100., "iv")
         .missing_observation(0.5, "auc")
         .observation(1., 4.5, "cp")
         .build();
-    let eq = stochastic();
+    let eq = analytical();
     let p = [0.2, 20.];
     let obs = AssayErrorModel::additive_fixed(poly(), 0.2);
     let cp = AssayErrorModels::new().add("cp", obs.clone()).unwrap();

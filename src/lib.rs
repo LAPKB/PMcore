@@ -61,9 +61,6 @@ pub use std::collections::HashMap;
 /// Dose optimization and forecasting (BestDose).
 pub mod bestdose;
 
-/// SDE-based Inter-Occasion Variability optimization.
-pub mod iov;
-
 /// A collection of commonly used items to simplify imports.
 pub mod prelude {
     pub use super::logs::Logger;
@@ -103,7 +100,6 @@ pub mod prelude {
         CycleLog, NPCycle, NPPredictions, NonParametricResult, Posterior, PredictionGrid, Psi,
         Theta, Weights, ZeroProbabilityError,
     };
-    pub use crate::iov::{DiffusionConfig, DiffusionOptimize, DiffusionResult};
     pub use crate::model::{EquationMetadataSource, ModelMetadata};
     pub use crate::results::{
         FitResult, FitSummary, IndividualSummary, ParameterSummary, PopulationSummary,
@@ -116,7 +112,7 @@ pub mod prelude {
     // Items required by downstream code that are not part of `pharmsol::prelude`.
     pub use pharmsol::equation::Predictions;
     pub use pharmsol::optimize::effect::{estimate_effect_2, estimate_effect_3};
-    pub use pharmsol::{ODE, SDE};
+    pub use pharmsol::ODE;
 
     // Organized submodules mirroring pharmsol's grouping.
     pub mod simulator {

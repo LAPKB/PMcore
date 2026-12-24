@@ -48,8 +48,6 @@ fn main() -> anyhow::Result<()> {
 
 PMcore returns a `Result`. Invalid labels and simulation errors propagate to the caller. A valid observation with probability zero gives a log likelihood of negative infinity. Exponentiate only if a probability or density is needed.
 
-For stochastic equations use the subject, batch, matrix or combined prediction and scoring functions. PMcore scores each particle cloud and supplies the weights for resampling. The returned columns record the particles before resampling. Averaging the particles before scoring changes the calculation. A custom pharmsol simulator that propagates particles must implement both `visit_predictions` and `predict_with`.
-
 ## Existing declarations
 
 Import `AssayErrorModel`, `AssayErrorModels`, `ResidualErrorModel`, `ResidualErrorModels` and `Factor` from `pmcore::prelude`. `ObservationModels::try_from(&errors)?` converts either collection. Existing assay declarations still pass directly to nonparametric estimation. Read `fit.observation_models()` for all outputs. The legacy `fit.error_models()` accessor returns only the assay-compatible entries.

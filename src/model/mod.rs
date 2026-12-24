@@ -1,6 +1,6 @@
 use anyhow::Result;
 use pharmsol::equation::Equation;
-use pharmsol::{Analytical, ValidatedModelMetadata, ODE, SDE};
+use pharmsol::{Analytical, ValidatedModelMetadata, ODE};
 
 pub mod metadata;
 pub mod parameter_space;
@@ -111,7 +111,7 @@ macro_rules! impl_metadata_opt {
         })+
     };
 }
-impl_metadata_opt!(ODE, Analytical, SDE);
+impl_metadata_opt!(ODE, Analytical);
 
 // Macro for runtime/JIT models
 macro_rules! impl_metadata_some {
@@ -128,6 +128,5 @@ macro_rules! impl_metadata_some {
 }
 impl_metadata_some!(
     pharmsol::dsl::RuntimeOdeModel,
-    pharmsol::dsl::RuntimeAnalyticalModel,
-    pharmsol::dsl::RuntimeSdeModel
+    pharmsol::dsl::RuntimeAnalyticalModel
 );

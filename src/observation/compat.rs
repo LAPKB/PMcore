@@ -38,7 +38,6 @@ impl From<AssayErrorModels> for ObservationModels {
             let model = ObservationModel::from(model.clone());
             out.models.insert(label.clone(), model);
         }
-        out.refresh();
         out
     }
 }

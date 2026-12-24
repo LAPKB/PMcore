@@ -32,30 +32,6 @@ fn cp_auc_ode() -> equation::ODE {
     }
 }
 
-fn cp_auc_sde() -> equation::SDE {
-    sde! {
-        name: "cp_auc_sde",
-        params: [ke, sigma_ke, v],
-        states: [central, area],
-        outputs: [cp, auc],
-        particles: 64,
-        routes: [
-            bolus(iv) -> central,
-        ],
-        drift: |x, _t, dx| {
-            dx[central] = -ke * x[central];
-            dx[area] = x[central] / v;
-        },
-        diffusion: |sigma| {
-            sigma[central] = sigma_ke;
-        },
-        out: |x, _t, y| {
-            y[cp] = x[central] / v;
-            y[auc] = x[area];
-        },
-    }
-}
-
 /// A subject with `cp` observations, plus `auc` observations with the given
 /// values when `auc` is `Some`.
 fn subject(auc: Option<[f64; 2]>) -> Subject {
@@ -93,11 +69,6 @@ fn auc_none() -> AssayErrorModels {
 
 fn ode_parameters(model: &equation::ODE) -> Parameters {
     Parameters::with_model(model, [("ke", 0.2), ("v", 20.0)]).expect("valid named parameters")
-}
-
-fn sde_parameters(model: &equation::SDE, sigma_ke: f64) -> Parameters {
-    Parameters::with_model(model, [("ke", 0.2), ("sigma_ke", sigma_ke), ("v", 20.0)])
-        .expect("valid named parameters")
 }
 
 /// The log-likelihood of the `cp` observations alone, scored by hand.
@@ -184,34 +155,5 @@ fn undeclared_outputs_and_observed_outputs_without_models_are_distinct_errors() 
         Ok(())
     }
     let ode = cp_auc_ode();
-    check(&ode, &ode_parameters(&ode))?;
-    let sde = cp_auc_sde();
-    check(&sde, &sde_parameters(&sde, 0.1))
-}
-
-#[test]
-fn sde_skips_predicted_only_outputs() -> anyhow::Result<()> {
-    let sde = cp_auc_sde();
-    let only = ObservationModels::try_from(&auc_none())?;
-    let deterministic = sde_parameters(&sde, 0.);
-    let patient = subject(Some([30., 60.]));
-    let expected = log_likelihood_subject(&sde, &subject(None), &deterministic, &cp_only().into())?;
-    let (clouds, ll) = predict_and_score(&sde, &patient, &deterministic, &only)?;
-    assert_relative_eq!(ll, expected, max_relative = 1e-5);
-    assert_eq!(clouds.ncols(), 5);
-    assert_eq!(
-        clouds
-            .get_predictions()
-            .iter()
-            .filter(|p| p.outeq().as_str() == "auc")
-            .count(),
-        2
-    );
-    let stochastic = sde_parameters(&sde, 0.1);
-    let far = subject(Some([1e6, 2e6]));
-    let unfitted = log_likelihood_subject(&sde, &far, &stochastic, &only)?;
-    let both = cp_only().add("auc", cp_error_model())?;
-    let fitted = log_likelihood_subject(&sde, &far, &stochastic, &both.into())?;
-    assert!(fitted < unfitted - 20.);
-    Ok(())
+    check(&ode, &ode_parameters(&ode))
 }

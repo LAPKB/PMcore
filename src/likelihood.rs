@@ -26,71 +26,25 @@
 //! # Ok::<(), pmcore::observation::ObservationError>(())
 //! ```
 
-use crate::observation::{ObservationError, ObservationModel, ObservationModels};
+use crate::observation::{ObservationError, ObservationModels};
 use ndarray::{Array2, ShapeBuilder};
-use pharmsol::{prelude::Prediction, Data, Equation, ParticleAction, PredictionVisitor, Subject};
+use pharmsol::{prelude::Prediction, Data, Equation, PredictionVisitor, Subject};
 use rayon::prelude::*;
 
 type Result<T> = std::result::Result<T, ObservationError>;
 
-struct Score<'a, const RETAIN: bool> {
+struct Score<'a> {
     models: &'a ObservationModels,
     total: f64,
 }
 
-impl<const RETAIN: bool> PredictionVisitor for Score<'_, RETAIN> {
+impl PredictionVisitor for Score<'_> {
     type Error = ObservationError;
 
     #[inline]
     fn trajectory(&mut self, predictions: &[Prediction]) -> Result<()> {
         self.total = self.models.score_trajectory(predictions)?;
         Ok(())
-    }
-
-    fn particles(&mut self, cloud: &[Prediction]) -> Result<ParticleAction> {
-        if RETAIN && self.total == f64::NEG_INFINITY {
-            // Keep returning predictions after the data rule out all particles.
-            return Ok(ParticleAction::Skip);
-        }
-        let first = cloud.first().ok_or(ObservationError::EmptyCloud)?;
-        let model = match self.models.get(first.outeq().as_str()) {
-            Some(ObservationModel::PredictOnly) => return Ok(ParticleAction::Skip),
-            // Missing observations need no model. Preserve the random draw
-            // reserved by the original filter, with uniform weights.
-            _ if first.observation().is_none() => {
-                return Ok(ParticleAction::Resample(vec![1.; cloud.len()]))
-            }
-            Some(model) => model,
-            None => return Err(ObservationError::MissingModel(first.outeq().clone())),
-        };
-        let mut weights = Vec::with_capacity(cloud.len());
-        let mut peak = f64::NEG_INFINITY;
-        for row in cloud {
-            let ll = match model.score(row) {
-                Ok(value) => value,
-                Err(ObservationError::InvalidPrediction(_)) => f64::NEG_INFINITY,
-                Err(error) => return Err(error),
-            };
-            peak = peak.max(ll);
-            weights.push(ll);
-        }
-        if peak == f64::NEG_INFINITY {
-            self.total = peak;
-            if RETAIN {
-                // Keep the cloud and reserve the usual resampling draw.
-                weights.fill(1.);
-                return Ok(ParticleAction::Resample(weights));
-            }
-            return Ok(ParticleAction::Stop);
-        }
-        for w in &mut weights {
-            *w = (*w - peak).exp();
-        }
-        self.total += peak + (weights.iter().sum::<f64>() / weights.len() as f64).ln();
-        if !RETAIN && self.total == f64::NEG_INFINITY {
-            return Ok(ParticleAction::Stop);
-        }
-        Ok(ParticleAction::Resample(weights))
     }
 }
 
@@ -101,14 +55,12 @@ pub(crate) fn evaluate(
     parameters: &[f64],
     models: &ObservationModels,
 ) -> Result<f64> {
-    eq.cached_particle_summary(subject, parameters, models.policy_key, || {
-        let mut score = Score::<false> { models, total: 0. };
-        eq.visit_predictions(subject, parameters, &mut score)?;
-        Ok(score.total)
-    })
+    let mut score = Score { models, total: 0. };
+    eq.visit_predictions(subject, parameters, &mut score)?;
+    Ok(score.total)
 }
 
-/// Evaluate one subject. For SDEs this uses sequential particle filtering.
+/// Evaluate one subject.
 pub fn log_likelihood_subject(
     eq: &impl Equation,
     subject: &Subject,
@@ -121,8 +73,7 @@ pub fn log_likelihood_subject(
 
 /// Simulate once and return both predictions and the subject's log likelihood.
 ///
-/// For stochastic equations each column is the particle cloud immediately
-/// before resampling. Use [log_likelihood_subject] when only the score is needed.
+/// Use [log_likelihood_subject] when only the score is needed.
 pub fn predict_and_score<E: Equation>(
     eq: &E,
     subject: &Subject,
@@ -130,7 +81,7 @@ pub fn predict_and_score<E: Equation>(
     models: &ObservationModels,
 ) -> Result<(E::P, f64)> {
     models.validate(eq)?;
-    let mut score = Score::<true> { models, total: 0. };
+    let mut score = Score { models, total: 0. };
     let predictions = eq.predict_with(subject, parameters, &mut score)?;
     Ok((predictions, score.total))
 }

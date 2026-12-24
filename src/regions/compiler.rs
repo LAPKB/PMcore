@@ -125,9 +125,6 @@ impl Equations {
         // both event ordering and the state flow use outward arithmetic.
         let model = pharmsol_dsl::compile_model_preserving_arithmetic(source)
             .map_err(|e| Unsupported(format!("DSL compilation failed ({e})")))?;
-        if model.kind == ModelKind::Sde {
-            return Err(Unsupported("stochastic model".into()));
-        }
         let info = RuntimeModelInfo::from_execution_model(&model);
         let lag = if info.routes.iter().any(|r| r.has_lag) {
             let code = Builder::program(&model, &info, ModelFunctionKind::RouteLag)?;
@@ -294,7 +291,6 @@ impl Builder {
                         Target::Output(j)
                         | Target::RouteLag(j)
                         | Target::RouteBioavailability(j) => self.results[*j] = value,
-                        _ => return Err(Unsupported(format!("assignment in {:?}", fun.kind))),
                     }
                 }
                 _ => return Err(Unsupported(format!("control flow in {:?}", fun.kind))),

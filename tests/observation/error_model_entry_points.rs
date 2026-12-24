@@ -8,7 +8,6 @@
 
 use ndarray::Array2;
 use pharmsol::prelude::*;
-use pharmsol::Cache;
 use pmcore::{
     likelihood::{log_likelihood_matrix, log_likelihood_subject, predict_and_score},
     observation::{AssayErrorModel, AssayErrorModels, ObservationError, ObservationModels},
@@ -126,44 +125,6 @@ fn one_cpt_analytical() -> equation::Analytical {
     }
 }
 
-fn one_cpt_sde() -> equation::SDE {
-    equation::SDE::new(
-        |x, p, _t, dx, rateiv, _cov| {
-            fetch_params!(p, ke, _v);
-            dx[0] = rateiv[0] - ke * x[0];
-        },
-        // No diffusion, so every particle follows the same path and the
-        // likelihood is deterministic.
-        |_p, sigma| {
-            sigma[0] = 0.0;
-        },
-        |_p, _t, _cov| lag! {},
-        |_p, _t, _cov| fa! {},
-        |_p, _t, _cov, _x| {},
-        |x, p, _t, _cov, y| {
-            fetch_params!(p, _ke, v);
-            y[0] = x[0] / v;
-        },
-        16,
-    )
-    .with_nstates(1)
-    .with_ndrugs(1)
-    .with_nout(1)
-    .with_metadata(
-        equation::metadata::new("one_cpt_sde")
-            .kind(equation::ModelKind::Sde)
-            .parameters(["ke", "v"])
-            .states(["central"])
-            .outputs(["cp"])
-            .route(
-                equation::Route::infusion("iv")
-                    .to_state("central")
-                    .inject_input_to_destination(),
-            ),
-    )
-    .expect("SDE metadata validates")
-}
-
 #[test]
 fn handwritten_ode_entry_points_agree_and_check_labels() -> anyhow::Result<()> {
     {
@@ -180,60 +141,6 @@ fn analytical_entry_points_agree_and_check_labels() -> anyhow::Result<()> {
         let parameters = Parameters::with_model(&model, PARAMETERS).expect("valid parameters");
         assert_entry_points_agree("Analytical", &model, parameters)
     }
-}
-
-#[test]
-fn sde_entry_points_agree_and_check_labels() -> anyhow::Result<()> {
-    {
-        let model = one_cpt_sde();
-        let parameters = Parameters::with_model(&model, PARAMETERS).expect("valid parameters");
-        assert_entry_points_agree("SDE", &model, parameters)
-    }
-}
-
-/// The SDE likelihood cache keys on the error-model hash, so changing only an
-/// error polynomial must not be answered from the cache.
-fn assert_sde_cache_sees_polynomial_changes(
-    name: &str,
-    sde: &(impl Equation + Cache),
-    parameters: Parameters,
-) -> anyhow::Result<()> {
-    let subject = subject();
-    let mut error_models = cp_error_models();
-
-    let models = ObservationModels::try_from(&error_models)?;
-    let first = log_likelihood_subject(sde, &subject, &parameters, &models)?;
-    // The likelihood cache is on by default: a repeat call is a cache hit.
-    assert_eq!(
-        log_likelihood_subject(sde, &subject, &parameters, &models)?,
-        first,
-        "{name}: repeat call"
-    );
-
-    // Change only the polynomial; gamma/lambda and its fixed state stay put.
-    error_models.set_errorpoly("cp", ErrorPoly::new(5.0, 0.0, 0.0, 0.0))?;
-    let models = ObservationModels::try_from(&error_models)?;
-    let after = log_likelihood_subject(sde, &subject, &parameters, &models)?;
-    assert!(
-        (after - first).abs() > 1e-6,
-        "{name}: a polynomial-only change must not reuse the cached likelihood ({first} == {after})"
-    );
-
-    // The cache only saves work: without it the likelihood is the same.
-    let uncached = sde.clone().disable_cache();
-    assert_eq!(
-        log_likelihood_subject(&uncached, &subject, &parameters, &models)?,
-        after,
-        "{name}: cached and uncached likelihoods differ"
-    );
-    Ok(())
-}
-
-#[test]
-fn sde_likelihood_cache_sees_error_polynomial_changes() -> anyhow::Result<()> {
-    let model = one_cpt_sde();
-    let parameters = Parameters::with_model(&model, PARAMETERS).expect("valid parameters");
-    assert_sde_cache_sees_polynomial_changes("SDE", &model, parameters)
 }
 
 /// A handwritten equation without metadata declares no output names. Its
@@ -314,23 +221,6 @@ structure = one_compartment
 out(cp) = central / v ~ continuous()
 "#;
 
-    // No diffusion, so the likelihood is deterministic.
-    const SDE_SOURCE: &str = r#"
-name = one_cpt_sde
-kind = sde
-
-params = ke, v
-states = central
-particles = 16
-outputs = cp
-
-
-dx(central) = -ke * central + infusion(iv)
-noise(central) = 0.0
-
-out(cp) = central / v ~ continuous()
-"#;
-
     #[test]
     fn dsl_ode_entry_points_agree_and_check_labels() -> anyhow::Result<()> {
         let CompiledRuntimeModel::Ode(model) = compile(ODE_SOURCE, "one_cpt_ode") else {
@@ -349,23 +239,5 @@ out(cp) = central / v ~ continuous()
         };
         let parameters = Parameters::with_model(&model, PARAMETERS).expect("valid parameters");
         assert_entry_points_agree("DSL analytical", &model, parameters)
-    }
-
-    #[test]
-    fn dsl_sde_entry_points_agree_and_check_labels() -> anyhow::Result<()> {
-        let CompiledRuntimeModel::Sde(model) = compile(SDE_SOURCE, "one_cpt_sde") else {
-            panic!("expected an SDE model");
-        };
-        let parameters = Parameters::with_model(&model, PARAMETERS).expect("valid parameters");
-        assert_entry_points_agree("DSL SDE", &model, parameters)
-    }
-
-    #[test]
-    fn dsl_sde_likelihood_cache_sees_error_polynomial_changes() -> anyhow::Result<()> {
-        let CompiledRuntimeModel::Sde(model) = compile(SDE_SOURCE, "one_cpt_sde") else {
-            panic!("expected an SDE model");
-        };
-        let parameters = Parameters::with_model(&model, PARAMETERS).expect("valid parameters");
-        assert_sde_cache_sees_polynomial_changes("DSL SDE", &model, parameters)
     }
 }

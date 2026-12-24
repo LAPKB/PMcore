@@ -244,8 +244,8 @@ fn lognormal_variance_is_on_the_observation_scale() -> Result<()> {
 }
 
 #[test]
-fn npmap_uses_filtered_particle_likelihoods() -> Result<()> {
-    let eq = stochastic().with_seed(456);
+fn npmap_uses_the_subject_likelihoods() -> Result<()> {
+    let eq = analytical();
     let theta = prior()?;
     let data = data();
     let points = Array2::from_shape_fn((theta.nspp(), 2), |(i, j)| theta.matrix()[(i, j)]);
@@ -359,48 +359,6 @@ fn fixed_assays_reach_both_cnpo_backends_and_preserve_verification() -> Result<(
         assert!(bound
             .global_upper
             .is_some_and(|upper| upper >= ll && upper - ll < 1e-6));
-    }
-    Ok(())
-}
-
-#[test]
-fn diffusion_optimization_uses_the_declared_observation_model() -> Result<()> {
-    let eq = sde! {
-        name: "diffusion", params: [ke,v,sd], states: [central], outputs: [cp],
-        particles: 16, routes: [bolus(iv) -> central],
-        drift: |x, _t, dx| { dx[central] = -ke * x[central]; },
-        diffusion: |sigma| { sigma[central] = sd; },
-        out: |x, _t, y| { y[cp] = x[central]/v; },
-    }
-    .with_seed(123)
-    .disable_cache();
-    let data = Data::new(vec![Subject::builder("p")
-        .bolus(0., 100., "iv")
-        .observation(0.5, 4.7, "cp")
-        .observation(1., 4.3, "cp")
-        .build()]);
-    let space = ParameterSpace::bounded()
-        .add("ke", 0.05, 0.2)
-        .add("v", 15., 25.)
-        .add("sd", 0.01, 2.);
-    let mut grid = Theta::sobol_with_seed(&space, 2, 42)?;
-    let m = ObservationModels::new().add("cp", Constant { sd: Fixed(0.3) })?;
-    let result = eq.optimize_diffusion(
-        &data,
-        &mut grid,
-        &["sd".into()],
-        &m,
-        None,
-        DiffusionConfig {
-            max_iter: 3,
-            resampling_samples: 1,
-            ..Default::default()
-        },
-    )?;
-    for (point, &ll) in grid.matrix().row_iter().zip(&result.per_point_likelihood) {
-        let params: Vec<_> = point.iter().copied().collect();
-        let direct = log_likelihood_subject(&eq, data.iter().next().unwrap(), &params, &m)?;
-        assert!((ll - direct).abs() < 1e-11);
     }
     Ok(())
 }
