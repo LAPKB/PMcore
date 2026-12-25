@@ -106,6 +106,21 @@ impl NonParametricRunner for Neighbors {
 }
 
 #[test]
+fn external_estimators_can_use_the_same_prediction_grid() -> Result<()> {
+    let problem = problem()?;
+    let data = problem.data();
+    let events = |d: &Data| d.subjects()[0].occasions()[0].events().len();
+
+    let observed = PredictionGrid::new().expand(data)?;
+    let expanded = PredictionGrid::every(0.5).tad(2.0).expand(data)?;
+    assert_eq!(events(&observed), events(data));
+    assert!(events(&expanded) > events(data));
+    assert!(PredictionGrid::every(0.0).expand(data).is_err());
+    assert!(PredictionGrid::new().tad(2.0).expand(data).is_err());
+    Ok(())
+}
+
+#[test]
 fn a_custom_runner_gets_the_whole_engine() -> Result<()> {
     let result = problem()?.fit_with(Neighbors::new())?;
     assert_eq!(result.stop_reason(), Some(StopReason::Converged));

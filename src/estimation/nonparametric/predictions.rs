@@ -152,8 +152,12 @@ impl PredictionGrid {
         self
     }
 
-    /// Add the times of this grid to `data`.
-    fn expand(&self, data: &Data) -> Result<Data> {
+    /// Return a copy of the data with the requested prediction times added.
+    ///
+    /// Use this in a custom estimator to follow PMcore's prediction schedule.
+    /// The original observations are preserved. An invalid interval or time
+    /// after dose returns an error before any model evaluations.
+    pub fn expand(&self, data: &Data) -> Result<Data> {
         // pharmsol works in whole microseconds, and silently ignores an interval of 0.
         const MIN_INTERVAL: f64 = 1e-6;
 
