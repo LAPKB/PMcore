@@ -1,7 +1,8 @@
 //! Error-model factor optimization used by non-parametric algorithms.
 
+use crate::observation::ObservationModels;
 use anyhow::Result;
-use pharmsol::prelude::{data::AssayErrorModels, simulator::Equation};
+use pharmsol::Equation;
 use pharmsol::OutputLabel;
 use serde::{Deserialize, Serialize};
 
@@ -103,15 +104,20 @@ impl ErrorModelOptimizer {
         state: &mut FitState<E>,
         mut solution: NPSolution,
     ) -> Result<NPSolution> {
-        let mut error_models = state.error_models().clone();
-        // Error models seen for the first time start from the initial step.
-        self.steps.resize(error_models.len(), self.config.step);
-        let targets: Vec<(usize, OutputLabel, f64)> = error_models
+        let models = state.observation_models();
+        let targets: Vec<_> = models
             .iter()
             .enumerate()
-            .filter(|(_, (_, em))| em.optimize())
-            .map(|(slot, (outeq, em))| Ok((slot, outeq.clone(), em.factor()?)))
-            .collect::<Result<_>>()?;
+            .filter_map(|(slot, (label, model))| {
+                let factor = model.assay_factor().filter(|v| v.is_estimated())?;
+                Some((slot, label.clone(), factor.value()))
+            })
+            .collect();
+        if targets.is_empty() {
+            return Ok(solution);
+        }
+        self.steps.resize(models.iter().len(), self.config.step);
+        let mut observation_models = models.clone();
 
         for (slot, outeq, factor) in targets {
             let step = &mut self.steps[slot];
@@ -119,8 +125,15 @@ impl ErrorModelOptimizer {
             let gamma_down = factor / (1.0 + *step);
 
             let theta = solution.theta();
-            let up = evaluate_factor(state, &error_models, theta, &outeq, gamma_up, "up")?;
-            let down = evaluate_factor(state, &error_models, theta, &outeq, gamma_down, "down")?;
+            let up = evaluate_factor(state, &observation_models, theta, &outeq, gamma_up, "up")?;
+            let down = evaluate_factor(
+                state,
+                &observation_models,
+                theta,
+                &outeq,
+                gamma_down,
+                "down",
+            )?;
 
             // Of the directions that improve on the current log-likelihood, keep the best.
             let current = solution.log_likelihood();
@@ -137,7 +150,7 @@ impl ErrorModelOptimizer {
                 });
 
             if let Some(best) = best {
-                error_models = best.error_models;
+                observation_models = best.observation_models;
                 solution = best.solution;
                 *step *= self.config.growth;
             }
@@ -146,36 +159,41 @@ impl ErrorModelOptimizer {
                 *step = self.config.step;
             }
         }
-        state.set_error_models(error_models);
+        state.set_observation_models(observation_models);
         Ok(solution)
     }
 }
 
 /// The error models with one factor set to a trial value, and the solution they give.
 struct Candidate {
-    error_models: AssayErrorModels,
+    observation_models: ObservationModels,
     solution: NPSolution,
 }
 
-/// Re-solve the support points `theta` under `error_models` with the factor of `outeq` set to
+/// Re-solve the support points `theta` under `observation_models` with the factor of `outeq` set to
 /// `factor`.
 ///
 /// Returns `None` (after logging a warning) if the IPM fails for this factor.
 fn evaluate_factor<E: Equation>(
     state: &FitState<E>,
-    error_models: &AssayErrorModels,
+    observation_models: &ObservationModels,
     theta: &Theta,
     outeq: &OutputLabel,
     factor: f64,
     direction: &str,
 ) -> Result<Option<Candidate>> {
-    let mut error_models = error_models.clone();
-    error_models.set_factor(outeq, factor)?;
-    let psi = calculate_psi(state.equation(), state.data(), theta, &error_models, false)?;
+    let observation_models = observation_models.with_assay_factor(outeq.as_str(), factor)?;
+    let psi = calculate_psi(
+        state.equation(),
+        state.data(),
+        theta,
+        &observation_models,
+        false,
+    )?;
 
     match NPSolution::optimal(theta.clone(), psi) {
         Ok(solution) => Ok(Some(Candidate {
-            error_models,
+            observation_models,
             solution,
         })),
         Err(err) => {
@@ -197,15 +215,19 @@ mod tests {
     use crate::algorithms::nonparametric::{NPAG, NPOD};
     use crate::estimation::nonparametric::NonParametricResult;
     use crate::estimation::EstimationProblem;
+    use crate::observation::{Coefficient, ObservationModel, ObservationModels};
     use approx::assert_relative_eq;
     use pharmsol::equation::ODE;
-    use pharmsol::{AssayErrorModel, ErrorPoly};
+    use pharmsol::ErrorPoly;
 
     /// An additive error model with λ = 2, which the optimizer should lower.
-    fn error_models() -> Result<AssayErrorModels> {
-        Ok(AssayErrorModels::new().add(
+    fn observation_models() -> Result<ObservationModels> {
+        Ok(ObservationModels::new().add(
             "cp",
-            AssayErrorModel::additive(ErrorPoly::new(0.0, 0.5, 0.0, 0.0), 2.0),
+            ObservationModel::AssayAdditive {
+                poly: ErrorPoly::new(0.0, 0.5, 0.0, 0.0),
+                lambda: Coefficient::Estimate(2.0),
+            },
         )?)
     }
 
@@ -217,7 +239,7 @@ mod tests {
         Theta::from_parts(faer::Mat::from_fn(2, 2, |i, j| points[i][j]), parameters())
     }
 
-    /// Check that `weights` are the optimal ones for `theta` under `error_models`, and that
+    /// Check that `weights` are the optimal ones for `theta` under `observation_models`, and that
     /// they give `log_likelihood`.
     fn assert_optimal(
         state: &FitState<ODE>,
@@ -237,15 +259,25 @@ mod tests {
 
     #[test]
     fn adopted_error_model_comes_with_matching_weights() -> Result<()> {
-        let mut state =
-            FitState::from_parts(equation(), population(), error_models()?, two_points()?);
+        let mut state = FitState::from_parts(
+            equation(),
+            population(),
+            observation_models()?,
+            two_points()?,
+        );
         let before = state.estimate(two_points()?, false)?;
         let old_weights = before.weights().to_vec();
 
         let mut optimizer = ErrorModelOptimizer::new(ErrorModelOptimizerConfig::new());
         let after = optimizer.optimize(&mut state, before)?;
 
-        let lambda = state.error_models().factor("cp")?;
+        let lambda = state
+            .observation_models()
+            .get("cp")
+            .unwrap()
+            .assay_factor()
+            .unwrap()
+            .value();
         assert!(lambda < 2.0, "should adopt a smaller λ, got {lambda}");
         // The weights must move, or the check below would also accept the old ones.
         assert!((old_weights[0] - after.weights()[0]).abs() > 1e-2);
@@ -262,12 +294,18 @@ mod tests {
     #[test]
     fn a_fit_that_ends_on_a_better_error_model_reports_matching_weights() -> Result<()> {
         fn check(result: NonParametricResult<ODE>) -> Result<()> {
-            let lambda = result.error_models().factor("cp")?;
+            let lambda = result
+                .observation_models()
+                .get("cp")
+                .unwrap()
+                .assay_factor()
+                .unwrap()
+                .value();
             assert!(lambda < 2.0, "should adopt a smaller λ, got {lambda}");
             let state = FitState::from_parts(
                 equation(),
                 population(),
-                result.error_models().clone(),
+                result.observation_models().clone(),
                 two_points()?,
             );
             assert_optimal(
@@ -282,7 +320,7 @@ mod tests {
                 equation(),
                 population(),
                 two_points()?,
-                error_models()?,
+                observation_models()?,
             )
         };
         check(problem()?.fit_with(NPAG::new().progress(false).max_cycles(1))?)?;

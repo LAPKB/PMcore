@@ -56,20 +56,29 @@ fn main() -> Result<()> {
         .add("theta1", -4.0, 2.0)
         .add("theta2", -2.0, 0.5);
     let prior = Theta::sobol_default(&parameters)?;
-    let error_models = AssayErrorModels::new()
+    let observation_models = ObservationModels::new()
         .add(
             "cp",
-            AssayErrorModel::proportional(ErrorPoly::new(1.0, 0.1, 0.0, 0.0), 5.0),
+            ObservationModel::AssayProportional {
+                poly: ErrorPoly::new(1.0, 0.1, 0.0, 0.0),
+                gamma: Coefficient::Estimate(5.0),
+            },
         )?
         .add(
             "cm1",
-            AssayErrorModel::proportional(ErrorPoly::new(1.0, 0.1, 0.0, 0.0), 5.0),
+            ObservationModel::AssayProportional {
+                poly: ErrorPoly::new(1.0, 0.1, 0.0, 0.0),
+                gamma: Coefficient::Estimate(5.0),
+            },
         )?
         .add(
             "cm2",
-            AssayErrorModel::proportional(ErrorPoly::new(1.0, 0.1, 0.0, 0.0), 5.0),
+            ObservationModel::AssayProportional {
+                poly: ErrorPoly::new(1.0, 0.1, 0.0, 0.0),
+                gamma: Coefficient::Estimate(5.0),
+            },
         )?;
-    EstimationProblem::nonparametric(eq, data, prior, error_models)?.fit_with(NPAG::new())?;
+    EstimationProblem::nonparametric(eq, data, prior, observation_models)?.fit_with(NPAG::new())?;
 
     Ok(())
 }

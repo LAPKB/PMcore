@@ -267,9 +267,8 @@ pub(crate) fn evaluate<E: Equation>(
         let preds_i: Vec<f64> = match problem.target_type {
             Target::Concentration => {
                 // Simulate at observation times only
-                let pred = problem.eq.simulate(&target_subject, &spp, None)?;
-                pred.0
-                    .get_predictions()
+                let pred = problem.eq.predict(&target_subject, &spp)?;
+                pred.prediction_rows()
                     .iter()
                     .map(|p| p.prediction())
                     .collect()
@@ -336,14 +335,14 @@ pub(crate) fn evaluate<E: Equation>(
                 let dense_subject = builder.build();
 
                 // Simulate at dense times
-                let pred = problem.eq.simulate(&dense_subject, &spp, None)?;
-                let dense_predictions_with_outeq = pred.0.get_predictions();
+                let pred = problem.eq.predict(&dense_subject, &spp)?;
+                let dense_predictions_with_outeq = pred.prediction_rows();
 
                 // Group predictions by outeq using the Prediction struct
                 let mut outeq_predictions: std::collections::HashMap<OutputLabel, Vec<f64>> =
                     std::collections::HashMap::new();
 
-                for prediction in dense_predictions_with_outeq {
+                for prediction in dense_predictions_with_outeq.iter() {
                     outeq_predictions
                         .entry(prediction.outeq().clone())
                         .or_default()
@@ -456,14 +455,14 @@ pub(crate) fn evaluate<E: Equation>(
                 let dense_subject = builder.build();
 
                 // Simulate at dense times
-                let pred = problem.eq.simulate(&dense_subject, &spp, None)?;
-                let dense_predictions_with_outeq = pred.0.get_predictions();
+                let pred = problem.eq.predict(&dense_subject, &spp)?;
+                let dense_predictions_with_outeq = pred.prediction_rows();
 
                 // Group predictions by outeq
                 let mut outeq_predictions: std::collections::HashMap<OutputLabel, Vec<f64>> =
                     std::collections::HashMap::new();
 
-                for prediction in dense_predictions_with_outeq {
+                for prediction in dense_predictions_with_outeq.iter() {
                     outeq_predictions
                         .entry(prediction.outeq().clone())
                         .or_default()

@@ -98,7 +98,7 @@ fn refine_points<E: Equation>(
         let nested = FitState::from_parts(
             state.equation().clone(),
             state.data().clone(),
-            state.error_models().clone(),
+            state.observation_models().clone(),
             single_theta,
         );
         let mut fit = Fit::new(nested, npag);
