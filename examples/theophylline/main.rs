@@ -21,11 +21,14 @@ fn main() -> Result<()> {
         .add("ke", 0.001, 3.0)
         .add("v", 0.001, 50.0);
     let prior = Theta::sobol_default(&parameters)?;
-    let error_models = AssayErrorModels::new().add(
+    let observation_models = ObservationModels::new().add(
         "cp",
-        AssayErrorModel::proportional(ErrorPoly::new(0.1, 0.1, 0.0, 0.0), 2.0),
+        ObservationModel::AssayProportional {
+            poly: ErrorPoly::new(0.1, 0.1, 0.0, 0.0),
+            gamma: Coefficient::Estimate(2.0),
+        },
     )?;
-    EstimationProblem::nonparametric(analytical, data, prior, error_models)?
+    EstimationProblem::nonparametric(analytical, data, prior, observation_models)?
         .fit_with(NPAG::new())?;
 
     Ok(())

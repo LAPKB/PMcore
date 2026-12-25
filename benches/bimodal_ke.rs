@@ -29,11 +29,14 @@ fn setup_npag() -> Result<EstimationProblem<equation::ODE, NonParametric>> {
         .add("ke", 0.001, 3.0)
         .add("v", 25.0, 250.0);
     let prior = Theta::sobol_default(&parameters)?;
-    let error_models = AssayErrorModels::new().add(
+    let observation_models = ObservationModels::new().add(
         "cp",
-        AssayErrorModel::additive(ErrorPoly::new(0.0, 0.5, 0.0, 0.0), 0.0),
+        ObservationModel::AssayAdditive {
+            poly: ErrorPoly::new(0.0, 0.5, 0.0, 0.0),
+            lambda: Coefficient::Estimate(0.0),
+        },
     )?;
-    EstimationProblem::nonparametric(create_equation(), data, prior, error_models)
+    EstimationProblem::nonparametric(create_equation(), data, prior, observation_models)
 }
 
 fn setup_npod() -> Result<EstimationProblem<equation::ODE, NonParametric>> {
@@ -42,11 +45,14 @@ fn setup_npod() -> Result<EstimationProblem<equation::ODE, NonParametric>> {
         .add("ke", 0.001, 3.0)
         .add("v", 25.0, 250.0);
     let prior = Theta::sobol_default(&parameters)?;
-    let error_models = AssayErrorModels::new().add(
+    let observation_models = ObservationModels::new().add(
         "cp",
-        AssayErrorModel::additive(ErrorPoly::new(0.0, 0.5, 0.0, 0.0), 0.0),
+        ObservationModel::AssayAdditive {
+            poly: ErrorPoly::new(0.0, 0.5, 0.0, 0.0),
+            lambda: Coefficient::Estimate(0.0),
+        },
     )?;
-    EstimationProblem::nonparametric(create_equation(), data, prior, error_models)
+    EstimationProblem::nonparametric(create_equation(), data, prior, observation_models)
 }
 
 fn setup_postprob() -> Result<EstimationProblem<equation::ODE, NonParametric>> {
@@ -55,11 +61,14 @@ fn setup_postprob() -> Result<EstimationProblem<equation::ODE, NonParametric>> {
         .add("ke", 0.001, 3.0)
         .add("v", 25.0, 250.0);
     let prior = Theta::sobol_default(&parameters)?;
-    let error_models = AssayErrorModels::new().add(
+    let observation_models = ObservationModels::new().add(
         "cp",
-        AssayErrorModel::additive(ErrorPoly::new(0.0, 0.5, 0.0, 0.0), 0.0),
+        ObservationModel::AssayAdditive {
+            poly: ErrorPoly::new(0.0, 0.5, 0.0, 0.0),
+            lambda: Coefficient::Estimate(0.0),
+        },
     )?;
-    EstimationProblem::nonparametric(create_equation(), data, prior, error_models)
+    EstimationProblem::nonparametric(create_equation(), data, prior, observation_models)
 }
 
 fn benchmark_algorithm<F, A>(c: &mut Criterion, bench_name: &str, setup_fn: F, config: A)

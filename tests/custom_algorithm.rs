@@ -36,15 +36,18 @@ fn problem_with_error(lambda: f64) -> Result<EstimationProblem<ODE, NonParametri
     let parameters = ParameterSpace::bounded()
         .add("ke", 0.001, 3.0)
         .add("v", 25.0, 250.0);
-    let error_models = AssayErrorModels::new().add(
+    let observation_models = ObservationModels::new().add(
         "cp",
-        AssayErrorModel::additive(ErrorPoly::new(0.1, 0.0, 0.0, 0.0), lambda),
+        ObservationModel::AssayAdditive {
+            poly: ErrorPoly::new(0.1, 0.0, 0.0, 0.0),
+            lambda: Coefficient::Estimate(lambda),
+        },
     )?;
     EstimationProblem::nonparametric(
         equation,
         Data::new(subjects),
         Theta::sobol(&parameters, 20)?,
-        error_models,
+        observation_models,
     )
 }
 
@@ -100,6 +103,21 @@ impl NonParametricRunner for Neighbors {
     fn max_cycles(&self) -> usize {
         self.max_cycles
     }
+}
+
+#[test]
+fn external_estimators_can_use_the_same_prediction_grid() -> Result<()> {
+    let problem = problem()?;
+    let data = problem.data();
+    let events = |d: &Data| d.subjects()[0].occasions()[0].events().len();
+
+    let observed = PredictionGrid::new().expand(data)?;
+    let expanded = PredictionGrid::every(0.5).tad(2.0).expand(data)?;
+    assert_eq!(events(&observed), events(data));
+    assert!(events(&expanded) > events(data));
+    assert!(PredictionGrid::every(0.0).expand(data).is_err());
+    assert!(PredictionGrid::new().tad(2.0).expand(data).is_err());
+    Ok(())
 }
 
 #[test]
@@ -204,14 +222,15 @@ impl NonParametricRunner for Faulty {
             return Ok(good);
         }
 
-        let mut error_models = state.error_models().clone();
-        error_models.set_factor("cp", 50.0)?;
-        state.set_error_models(error_models);
+        let changed = state.observation_models().with_assay_factor("cp", 50.0)?;
+        state.set_observation_models(changed);
         let nspp = good.theta().nspp();
         match self.fault {
             Fault::Error => anyhow::bail!("on purpose"),
             Fault::NoFittedOutputs => {
-                state.set_error_models(AssayErrorModels::new().add("cp", AssayErrorModel::None)?);
+                state.set_observation_models(
+                    ObservationModels::new().add("cp", ObservationModel::PredictOnly)?,
+                );
                 state.estimate(state.prior().clone(), false)
             }
             Fault::NoPoints => {
@@ -258,11 +277,11 @@ fn a_faulty_step_is_reported_and_leaves_the_fit_as_it_was() -> Result<()> {
             fault,
         })?;
         fit.step()?;
-        let before = fit.error_models().clone();
+        let before = fit.observation_models().clone();
 
         let err = fit.step().map(|_| ()).expect_err(message);
         assert!(err.to_string().contains(message), "{err}");
-        assert_eq!(fit.error_models(), &before);
+        assert_eq!(fit.observation_models(), &before);
         assert_eq!(fit.last_cycle().map(NPCycle::cycle), Some(1));
 
         // Stepping again retries the same cycle.
@@ -295,9 +314,16 @@ fn a_custom_runner_can_optimize_the_error_models() -> Result<()> {
     let optimizer = ErrorModelOptimizer::new(ErrorModelOptimizerConfig::new());
     let result = problem_with_error(1.0)?.fit_with(OptimizesErrors(optimizer))?;
 
-    let factor = |cycle: &NPCycle| cycle.error_models().factor("cp");
+    let factor = |cycle: &NPCycle| {
+        cycle
+            .observation_models()
+            .get("cp")
+            .unwrap()
+            .assay_factor()
+            .unwrap()
+    };
     let cycles = result.cycle_log().cycles();
-    assert_ne!(factor(&cycles[0])?, factor(&cycles[4])?);
+    assert_ne!(factor(&cycles[0]), factor(&cycles[4]));
     assert!(cycles[4].objf() < cycles[0].objf());
     Ok(())
 }

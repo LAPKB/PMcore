@@ -110,11 +110,14 @@ fn run_case<E: pharmsol::Equation + Clone + Send + 'static + EquationMetadataSou
         .add("ke", 0.001, 3.0)
         .add("v", 25.0, 250.0);
     let prior = Theta::sobol_default(&parameters)?;
-    let error_models = AssayErrorModels::new().add(
+    let observation_models = ObservationModels::new().add(
         "cp",
-        AssayErrorModel::additive(ErrorPoly::new(0.0, 0.5, 0.0, 0.0), 0.0),
+        ObservationModel::AssayAdditive {
+            poly: ErrorPoly::new(0.0, 0.5, 0.0, 0.0),
+            lambda: Coefficient::Estimate(0.0),
+        },
     )?;
-    let result = EstimationProblem::nonparametric(equation, data, prior, error_models)?
+    let result = EstimationProblem::nonparametric(equation, data, prior, observation_models)?
         .fit_with(NPAG::new())?;
     let fit_time = fit_started.elapsed();
 

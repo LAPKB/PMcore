@@ -35,6 +35,14 @@ In the future we also aim to support parametric algorithms, such as the Iterativ
 
 You can also write your own algorithm in Rust and use it like the built-in ones. See [`examples/custom_algorithm.rs`](examples/custom_algorithm.rs).
 
+
+## Observation models
+
+pharmsol simulates the model. PMcore uses `ObservationModels` to score the
+predictions, including censored measurements. The same declaration works for
+a single subject, a parameter grid and a population fit. See the [complete
+example](src/observation/mod.rs) and [migration guide](docs/observations.md).
+
 ## Examples
 
 Look at the examples in the `examples` folder to see how to use this library. The examples cover a variety of scenarios.

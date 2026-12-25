@@ -1,9 +1,8 @@
+use crate::observation::ObservationModels;
 use anyhow::bail;
 use anyhow::Result;
 use faer::Mat;
-use ndarray::{Array2, Axis};
-use pharmsol::prelude::simulator::log_likelihood_matrix;
-use pharmsol::AssayErrorModels;
+use ndarray::Array2;
 use pharmsol::Data;
 use pharmsol::Equation;
 use serde::{Deserialize, Serialize};
@@ -48,22 +47,29 @@ impl Psi {
         &self.row_log_scales
     }
 
-    pub(crate) fn from_log_likelihoods(mut log_likelihoods: Array2<f64>) -> Result<Self> {
-        let mut row_log_scales = Vec::with_capacity(log_likelihoods.nrows());
+    #[cfg(test)]
+    pub(crate) fn from_log_likelihoods(logs: Array2<f64>) -> Result<Self> {
+        Self::from_logs(Mat::from_fn(logs.nrows(), logs.ncols(), |i, j| {
+            logs[(i, j)]
+        }))
+    }
 
-        for mut row in log_likelihoods.axis_iter_mut(Axis(0)) {
-            let row_max = row.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    fn from_logs(mut matrix: Mat<f64>) -> Result<Self> {
+        let mut row_log_scales = Vec::with_capacity(matrix.nrows());
+        for row in matrix.row_iter_mut() {
+            let row_max = row
+                .as_ref()
+                .iter()
+                .copied()
+                .fold(f64::NEG_INFINITY, f64::max);
             if !row_max.is_finite() {
                 bail!("Each subject must have at least one finite log-likelihood");
             }
-
             row_log_scales.push(row_max);
-            row.mapv_inplace(|value| (value - row_max).exp());
+            for v in row.iter_mut() {
+                *v = (*v - row_max).exp();
+            }
         }
-
-        let matrix = Mat::from_fn(log_likelihoods.nrows(), log_likelihoods.ncols(), |i, j| {
-            log_likelihoods[(i, j)]
-        });
         Ok(Self {
             matrix,
             row_log_scales,
@@ -85,14 +91,24 @@ impl Psi {
         Array2::from_shape_fn((m.nrows(), m.ncols()), |(i, j)| m[(i, j)])
     }
 
+    fn gather_columns(&self, indices: &[usize]) -> Mat<f64> {
+        Mat::from_fn(self.matrix.nrows(), indices.len(), |r, c| {
+            *self.matrix.get(r, indices[c])
+        })
+    }
+
     pub(crate) fn filter_column_indices(&mut self, indices: &[usize]) {
-        let matrix = &self.matrix;
+        self.matrix = self.gather_columns(indices);
+    }
 
-        let new = Mat::from_fn(matrix.nrows(), indices.len(), |r, c| {
-            *matrix.get(r, indices[c])
-        });
-
-        self.matrix = new;
+    /// Keep the original patient scales even if their maximizing columns
+    /// are absent from this selection.
+    #[cfg(test)]
+    pub(crate) fn selected_columns(&self, indices: &[usize]) -> Self {
+        Self {
+            matrix: self.gather_columns(indices),
+            row_log_scales: self.row_log_scales.clone(),
+        }
     }
 
     pub fn write(&self, path: &str) {
@@ -306,28 +322,34 @@ pub(crate) fn calculate_psi(
     equation: &impl Equation,
     subjects: &Data,
     theta: &Theta,
-    error_models: &AssayErrorModels,
+    observation_models: &ObservationModels,
     progress: bool,
 ) -> Result<Psi> {
     let tm = theta.matrix();
     let theta_ndarray = Array2::from_shape_fn((tm.nrows(), tm.ncols()), |(i, j)| tm[(i, j)]);
-    let log_psi =
-        log_likelihood_matrix(equation, subjects, &theta_ndarray, error_models, progress)?;
-
-    let zero = zero_probability_rows(&log_psi);
+    let mut logs = Mat::zeros(subjects.len(), tm.nrows());
+    crate::likelihood::fill_grid(
+        equation,
+        subjects,
+        &theta_ndarray,
+        observation_models,
+        logs.as_mut(),
+        progress,
+    )?;
+    let zero = zero_probability_rows(&logs);
     if !zero.is_empty() {
         let all = subjects.subjects();
         let ids = zero.iter().map(|&i| all[i].id().clone()).collect();
-        return Err(ZeroProbabilityError::new(ids, log_psi.nrows()).into());
+        return Err(ZeroProbabilityError::new(ids, logs.nrows()).into());
     }
 
-    Psi::from_log_likelihoods(log_psi)
+    Psi::from_logs(logs)
 }
 
 /// Rows (subjects) without a single log-likelihood above `-inf`, ignoring NaN.
-fn zero_probability_rows(log_likelihoods: &Array2<f64>) -> Vec<usize> {
+fn zero_probability_rows(log_likelihoods: &Mat<f64>) -> Vec<usize> {
     log_likelihoods
-        .axis_iter(Axis(0))
+        .row_iter()
         .enumerate()
         .filter(|(_, row)| {
             row.iter().copied().fold(f64::NEG_INFINITY, f64::max) == f64::NEG_INFINITY
@@ -340,6 +362,46 @@ fn zero_probability_rows(log_likelihoods: &Array2<f64>) -> Vec<usize> {
 mod tests {
     use super::*;
     use ndarray::Array2;
+
+    fn check_columns(psi: &Psi, indices: &[usize]) {
+        let mut filtered = psi.clone();
+        filtered.filter_column_indices(indices);
+        let selected = psi.selected_columns(indices);
+        for result in [&filtered, &selected] {
+            assert_eq!(result.matrix.shape(), (psi.matrix.nrows(), indices.len()));
+            assert_eq!(result.row_log_scales(), psi.row_log_scales());
+            for (j, &source) in indices.iter().enumerate() {
+                for i in 0..psi.matrix.nrows() {
+                    assert_eq!(
+                        result.matrix[(i, j)].to_bits(),
+                        psi.matrix[(i, source)].to_bits()
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn column_selection_preserves_bits_order_and_row_scales() -> Result<()> {
+        use rand::prelude::*;
+        let mut rng = StdRng::seed_from_u64(0x5eed);
+        for (n, k) in [(1, 1), (3, 17), (64, 5), (7, 129)] {
+            let logs = Array2::from_shape_fn((n, k), |_| rng.random_range(-2000.0..5.0));
+            let psi = Psi::from_log_likelihoods(logs)?;
+            check_columns(&psi, &[]);
+            check_columns(&psi, &[k - 1, 0, k - 1]);
+            for _ in 0..16 {
+                let count = rng.random_range(0..=2 * k);
+                let indices: Vec<_> = (0..count).map(|_| rng.random_range(0..k)).collect();
+                check_columns(&psi, &indices);
+            }
+        }
+        let raw = Psi::from(Mat::from_fn(1, 2, |_, j| {
+            [-0., f64::from_bits(0x7ff8_0000_0000_0001)][j]
+        }));
+        check_columns(&raw, &[1, 0, 1]);
+        Ok(())
+    }
 
     #[test]
     fn subjects_without_a_finite_log_likelihood_have_zero_probability() {
@@ -356,7 +418,10 @@ mod tests {
         )
         .unwrap();
 
-        assert_eq!(zero_probability_rows(&log_likelihoods), vec![1]);
+        let logs = Mat::from_fn(log_likelihoods.nrows(), log_likelihoods.ncols(), |i, j| {
+            log_likelihoods[(i, j)]
+        });
+        assert_eq!(zero_probability_rows(&logs), vec![1]);
     }
 
     #[test]

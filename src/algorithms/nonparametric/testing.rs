@@ -70,11 +70,14 @@ pub(crate) fn parameters() -> ParameterSpace<crate::model::BoundedParameter> {
         .add("v", 25.0, 250.0)
 }
 
-pub(crate) fn error_models() -> AssayErrorModels {
-    AssayErrorModels::new()
+pub(crate) fn observation_models() -> ObservationModels {
+    ObservationModels::new()
         .add(
             "cp",
-            AssayErrorModel::additive(ErrorPoly::new(0.0, 0.5, 0.0, 0.0), 0.0),
+            ObservationModel::AssayAdditive {
+                poly: ErrorPoly::new(0.0, 0.5, 0.0, 0.0),
+                lambda: Coefficient::Estimate(0.0),
+            },
         )
         .expect("error models should build")
 }
@@ -85,7 +88,7 @@ pub(crate) fn problem_with(data: Data) -> anyhow::Result<EstimationProblem<ODE, 
         equation(),
         data,
         Theta::sobol_default(&parameters())?,
-        error_models(),
+        observation_models(),
     )
 }
 

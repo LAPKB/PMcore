@@ -1,8 +1,8 @@
+use crate::observation::ObservationModels;
 use std::{fs::File, path::Path};
 
 use anyhow::Result;
 use csv::WriterBuilder;
-use pharmsol::{AssayErrorModel, AssayErrorModels};
 use serde::Serialize;
 
 use crate::{
@@ -14,7 +14,7 @@ use crate::{
 pub struct NPCycle {
     cycle: usize,
     objf: f64,
-    error_models: AssayErrorModels,
+    observation_models: ObservationModels,
     theta: Theta,
     weights: Weights,
     nspp: usize,
@@ -26,7 +26,7 @@ impl NPCycle {
     pub fn new(
         cycle: usize,
         objf: f64,
-        error_models: AssayErrorModels,
+        observation_models: ObservationModels,
         theta: Theta,
         weights: Weights,
         delta_objf: Option<f64>,
@@ -35,7 +35,7 @@ impl NPCycle {
         Self {
             cycle,
             objf,
-            error_models,
+            observation_models,
             nspp: theta.nspp(),
             theta,
             weights,
@@ -52,9 +52,11 @@ impl NPCycle {
     pub fn objf(&self) -> f64 {
         self.objf
     }
-    pub fn error_models(&self) -> &AssayErrorModels {
-        &self.error_models
+    /// All fitted and prediction-only output declarations with their current coefficients.
+    pub fn observation_models(&self) -> &ObservationModels {
+        &self.observation_models
     }
+
     pub fn theta(&self) -> &Theta {
         &self.theta
     }
@@ -114,20 +116,11 @@ impl CycleLog {
         writer.write_field("neg2ll")?;
         writer.write_field("nspp")?;
         if let Some(first_cycle) = self.cycles.first() {
-            first_cycle.error_models.iter().try_for_each(
-                |(outeq, errmod)| -> Result<(), csv::Error> {
-                    match errmod {
-                        AssayErrorModel::Additive { .. } => {
-                            writer.write_field(format!("gamlam.{}", outeq))?;
-                        }
-                        AssayErrorModel::Proportional { .. } => {
-                            writer.write_field(format!("gamlam.{}", outeq))?;
-                        }
-                        AssayErrorModel::None => {}
-                    }
-                    Ok(())
-                },
-            )?;
+            for (output, model) in first_cycle.observation_models().iter() {
+                if model.assay_factor().is_some() {
+                    writer.write_field(format!("gamlam.{}", output))?;
+                }
+            }
         }
 
         let names = self
@@ -153,21 +146,11 @@ impl CycleLog {
                 .write_field(format!("{}", cycle.theta.nspp()))
                 .unwrap();
 
-            cycle
-                .error_models
-                .iter()
-                .try_for_each(|(_, errmod)| -> Result<()> {
-                    match errmod {
-                        AssayErrorModel::Additive { lambda: _, poly: _ } => {
-                            writer.write_field(format!("{:.5}", errmod.factor()?))?;
-                        }
-                        AssayErrorModel::Proportional { gamma: _, poly: _ } => {
-                            writer.write_field(format!("{:.5}", errmod.factor()?))?;
-                        }
-                        AssayErrorModel::None => {}
-                    }
-                    Ok(())
-                })?;
+            for (_, model) in cycle.observation_models().iter() {
+                if let Some(factor) = model.assay_factor() {
+                    writer.write_field(format!("{:.5}", factor.value()))?;
+                }
+            }
 
             for param in cycle.theta.matrix().col_iter() {
                 let param_values: Vec<f64> = param.iter().cloned().collect();

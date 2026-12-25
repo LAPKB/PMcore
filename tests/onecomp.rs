@@ -81,12 +81,15 @@ fn test_one_compartment_npag() -> Result<()> {
         .add("v", 1.0, 20.0);
 
     let prior = Theta::sobol(&parameters, 100)?;
-    let error_models = AssayErrorModels::new().add(
+    let observation_models = ObservationModels::new().add(
         "cp",
-        AssayErrorModel::additive(ErrorPoly::new(0.0, 0.10, 0.0, 0.0), 2.0),
+        ObservationModel::AssayAdditive {
+            poly: ErrorPoly::new(0.0, 0.10, 0.0, 0.0),
+            lambda: Coefficient::Estimate(2.0),
+        },
     )?;
-    let result =
-        EstimationProblem::nonparametric(eq, data, prior, error_models)?.fit_with(NPAG::new())?;
+    let result = EstimationProblem::nonparametric(eq, data, prior, observation_models)?
+        .fit_with(NPAG::new())?;
 
     // Check the results
     assert_eq!(result.cycles(), 58);
@@ -148,12 +151,15 @@ fn test_one_compartment_npod() -> Result<()> {
         .add("ke", 0.1, 1.0)
         .add("v", 1.0, 20.0);
     let prior = Theta::sobol_default(&parameters)?;
-    let error_models = AssayErrorModels::new().add(
+    let observation_models = ObservationModels::new().add(
         "cp",
-        AssayErrorModel::additive(ErrorPoly::new(0.0, 0.10, 0.0, 0.0), 2.0),
+        ObservationModel::AssayAdditive {
+            poly: ErrorPoly::new(0.0, 0.10, 0.0, 0.0),
+            lambda: Coefficient::Estimate(2.0),
+        },
     )?;
-    let result =
-        EstimationProblem::nonparametric(eq, data, prior, error_models)?.fit_with(NPOD::new())?;
+    let result = EstimationProblem::nonparametric(eq, data, prior, observation_models)?
+        .fit_with(NPOD::new())?;
 
     // Check the results
     assert_eq!(result.cycles(), 10);
@@ -221,11 +227,14 @@ fn test_one_compartment_postprob() -> Result<()> {
 
     let theta = Theta::sobol(&parameters, 100)?;
 
-    let error_models = AssayErrorModels::new().add(
+    let observation_models = ObservationModels::new().add(
         "cp",
-        AssayErrorModel::additive(ErrorPoly::new(0.0, 0.10, 0.0, 0.0), 2.0),
+        ObservationModel::AssayAdditive {
+            poly: ErrorPoly::new(0.0, 0.10, 0.0, 0.0),
+            lambda: Coefficient::Estimate(2.0),
+        },
     )?;
-    let result = EstimationProblem::nonparametric(eq, data, theta.clone(), error_models)?
+    let result = EstimationProblem::nonparametric(eq, data, theta.clone(), observation_models)?
         .fit_with(NPMAP::new())?;
 
     // NPMAP is a single reweighting pass

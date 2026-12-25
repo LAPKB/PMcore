@@ -40,7 +40,6 @@ pub trait Algorithm<E: Equation, F: Framework> {
 
 // Module organization for algorithm types
 pub mod nonparametric;
-pub mod parametric;
 
 impl<E: Equation, F: Framework> EstimationProblem<E, F> {
     /// Consumes the problem and an algorithm, runs the fit to

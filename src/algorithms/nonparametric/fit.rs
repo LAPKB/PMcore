@@ -5,7 +5,7 @@
 //! - [`FitState`] describes the fit at a point in time: the problem (equation, data, error
 //!   models, prior), the current [`NPSolution`], and the cycle bookkeeping. It is the same for
 //!   every algorithm.
-//! - A [`NonParametricRunner`] holds only what is specific to one algorithm (its settings and any
+//! - A [`NonParametricRunner`](super::NonParametricRunner) holds only what is specific to one algorithm (its settings and any
 //!   adaptive state, such as NPAG's grid resolution) and knows how to run a single cycle.
 //!
 //! [`Fit`] pairs the two and owns everything around the cycle: the counter, the cycle cap, the
@@ -16,11 +16,9 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use crate::observation::{ObservationModel, ObservationModels};
 use anyhow::{bail, ensure, Context, Result};
-use pharmsol::prelude::{
-    data::{AssayErrorModel, AssayErrorModels, Data},
-    simulator::Equation,
-};
+use pharmsol::prelude::{data::Data, simulator::Equation};
 use pharmsol::{OutputLabel, Predictions, Subject};
 use rayon::prelude::*;
 
@@ -37,15 +35,15 @@ const STOP_FILE: &str = "stop";
 
 /// The state of a non-parametric fit, shared by every algorithm.
 ///
-/// This is what a [`NonParametricRunner`] works with in each cycle. It can read everything, but
+/// This is what a [`NonParametricRunner`](super::NonParametricRunner) works with in each cycle. It can read everything, but
 /// the only thing it changes is the error models, through
-/// [`set_error_models`](Self::set_error_models). It returns the new solution, and the engine
+/// [`set_observation_models`](Self::set_observation_models). It returns the new solution, and the engine
 /// stores it.
 #[derive(Debug)]
 pub struct FitState<E: Equation> {
     equation: E,
     data: Data,
-    error_models: AssayErrorModels,
+    observation_models: ObservationModels,
     /// The support points the fit started from.
     prior: Theta,
     /// The solution of the last completed cycle, or `None` before the first one.
@@ -58,24 +56,20 @@ pub struct FitState<E: Equation> {
 
 impl<E: Equation> FitState<E> {
     pub(crate) fn new(problem: EstimationProblem<E, NonParametric>) -> Self {
-        Self::from_parts(
-            problem.model.equation,
-            problem.data,
-            problem.error_models,
-            problem.prior,
-        )
+        let (equation, data, models, prior) = problem.into_parts();
+        Self::from_parts(equation, data, models, prior)
     }
 
     pub(crate) fn from_parts(
         equation: E,
         data: Data,
-        error_models: AssayErrorModels,
+        observation_models: ObservationModels,
         prior: Theta,
     ) -> Self {
         Self {
             equation,
             data,
-            error_models,
+            observation_models,
             prior,
             solution: None,
             completed_cycles: 0,
@@ -94,9 +88,9 @@ impl<E: Equation> FitState<E> {
         &self.data
     }
 
-    /// The current error models.
-    pub fn error_models(&self) -> &AssayErrorModels {
-        &self.error_models
+    /// All current observation models, including any updated assay factors.
+    pub fn observation_models(&self) -> &ObservationModels {
+        &self.observation_models
     }
 
     /// Switch to new error models. Solutions computed from now on use them.
@@ -105,8 +99,8 @@ impl<E: Equation> FitState<E> {
     /// The solution returned from the step must be computed under the error models set last, as
     /// the cycle log and the result record the two together. If the step fails, the fit goes
     /// back to the previous error models.
-    pub fn set_error_models(&mut self, error_models: AssayErrorModels) {
-        self.error_models = error_models;
+    pub fn set_observation_models(&mut self, observation_models: ObservationModels) {
+        self.observation_models = observation_models;
     }
 
     /// The support points the fit started from.
@@ -154,7 +148,7 @@ impl<E: Equation> FitState<E> {
             &self.equation,
             &self.data,
             theta,
-            &self.error_models,
+            &self.observation_models,
             progress,
         )
         .inspect_err(|err| {
@@ -230,13 +224,9 @@ impl<E: Equation> FitState<E> {
         tracing::info!("Objective function = {:.4}", solution.objf());
         tracing::debug!("Support points: {}", solution.theta().nspp());
 
-        for (outeq, em) in self.error_models.iter() {
-            if *em != AssayErrorModel::None {
-                tracing::debug!(
-                    "Error model for outeq {}: {:.4e}",
-                    outeq,
-                    em.factor().unwrap_or_default()
-                );
+        for (outeq, em) in self.observation_models.iter() {
+            if let Some(factor) = em.assay_factor() {
+                tracing::debug!("Error model for outeq {}: {:.4e}", outeq, factor.value());
             }
         }
 
@@ -263,7 +253,7 @@ impl<E: Equation> FitState<E> {
         self.cycle_log.push(NPCycle::new(
             self.completed_cycles,
             solution.objf(),
-            self.error_models.clone(),
+            self.observation_models.clone(),
             theta.clone(),
             solution.weights().clone(),
             delta_objf,
@@ -284,7 +274,7 @@ impl<E: Equation> FitState<E> {
         NonParametricResult::new(
             self.equation,
             self.data,
-            self.error_models,
+            self.observation_models,
             self.prior,
             theta,
             psi,
@@ -371,23 +361,24 @@ impl<E: Equation> FitState<E> {
             .into_par_iter()
             .map(|i| {
                 let support_point: Vec<f64> = theta.matrix().row(i).iter().copied().collect();
-                match self
-                    .equation
-                    .simulate(subject, &support_point, Some(&self.error_models))
-                {
-                    Ok((pred, ll)) => (i, support_point, pred.get_predictions(), ll),
+                match crate::likelihood::predict_and_score(
+                    &self.equation,
+                    subject,
+                    &support_point,
+                    &self.observation_models,
+                ) {
+                    Ok((pred, ll)) => (i, support_point, pred.get_predictions(), Some(ll)),
                     Err(_) => (i, support_point, Vec::new(), None),
                 }
             })
             .collect();
 
-        let (mut nan, mut pos_inf, mut neg_inf, mut zero, mut valid) = (0, 0, 0, 0, 0);
+        let (mut nan, mut pos_inf, mut zero, mut valid) = (0, 0, 0, 0);
         for (_, _, _, ll) in &results {
             match ll {
                 Some(v) if v.is_nan() => nan += 1,
                 Some(v) if v.is_infinite() && v.is_sign_positive() => pos_inf += 1,
-                Some(v) if v.is_infinite() => neg_inf += 1,
-                Some(v) if *v == 0.0 => zero += 1,
+                Some(v) if *v == f64::NEG_INFINITY => zero += 1,
                 Some(_) => valid += 1,
                 None => nan += 1,
             }
@@ -402,7 +393,6 @@ impl<E: Equation> FitState<E> {
         );
         tracing::debug!("\tNaN likelihoods: {} ({:.1}%)", nan, pct(nan));
         tracing::debug!("\t+Inf likelihoods: {} ({:.1}%)", pos_inf, pct(pos_inf));
-        tracing::debug!("\t-Inf likelihoods: {} ({:.1}%)", neg_inf, pct(neg_inf));
         tracing::debug!("\tZero likelihoods: {} ({:.1}%)", zero, pct(zero));
         tracing::debug!("\tValid likelihoods: {} ({:.1}%)", valid, pct(valid));
 
@@ -524,11 +514,11 @@ impl<E: Equation> Fit<E> {
         let span = tracing::info_span!("", "{}", format!("Cycle {cycle}"));
         let _enter = span.enter();
 
-        let error_models = self.state.error_models.clone();
+        let observation_models = self.state.observation_models.clone();
         let step = self.runner.step(&mut self.state);
         let solution = match step.and_then(|solution| {
             ensure!(
-                outputs(&error_models).eq(outputs(&self.state.error_models)),
+                outputs(&observation_models).eq(outputs(&self.state.observation_models)),
                 "A step cannot change the output labels or the fitted outputs"
             );
             self.state.check(solution)
@@ -536,7 +526,7 @@ impl<E: Equation> Fit<E> {
             Ok(solution) => solution,
             Err(err) => {
                 // Go back to the ones the stored solution was computed under.
-                self.state.error_models = error_models;
+                self.state.observation_models = observation_models;
                 return Err(err);
             }
         };
@@ -592,10 +582,10 @@ impl<E: Equation> Fit<E> {
 }
 
 // Keep the observations being scored and the cycle log columns consistent across steps.
-fn outputs(models: &AssayErrorModels) -> impl Iterator<Item = (&OutputLabel, bool)> {
+fn outputs(models: &ObservationModels) -> impl Iterator<Item = (&OutputLabel, bool)> {
     models
         .iter()
-        .map(|(label, model)| (label, *model != AssayErrorModel::None))
+        .map(|(label, model)| (label, *model != ObservationModel::PredictOnly))
 }
 
 #[cfg(test)]

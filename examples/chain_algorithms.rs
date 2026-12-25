@@ -40,12 +40,15 @@ fn main() -> Result<()> {
         .add("ke", 0.001, 3.0)
         .add("v", 5.0, 50.0);
     let prior = Theta::sobol(&parameters, 100)?;
-    let error_models = AssayErrorModels::new().add(
+    let observation_models = ObservationModels::new().add(
         "cp",
-        AssayErrorModel::additive(ErrorPoly::new(0.0, 0.5, 0.0, 0.0), 0.0),
+        ObservationModel::AssayAdditive {
+            poly: ErrorPoly::new(0.0, 0.5, 0.0, 0.0),
+            lambda: Coefficient::Estimate(0.0),
+        },
     )?;
 
-    let result = EstimationProblem::nonparametric(eq, data, prior, error_models)?
+    let result = EstimationProblem::nonparametric(eq, data, prior, observation_models)?
         .fit_with(NPAG::new().max_cycles(10))?
         .chain(NPOD::new().max_cycles(5))?;
 

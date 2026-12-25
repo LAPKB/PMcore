@@ -49,11 +49,14 @@ fn parameter_space() -> ParameterSpace<BoundedParameter> {
         .add("v", 25.0, 250.0)
 }
 
-fn error_models() -> AssayErrorModels {
-    AssayErrorModels::new()
+fn observation_models() -> ObservationModels {
+    ObservationModels::new()
         .add(
             "cp",
-            AssayErrorModel::additive(ErrorPoly::new(0.0, 0.2, 0.0, 0.0), 0.0),
+            ObservationModel::AssayAdditive {
+                poly: ErrorPoly::new(0.0, 0.2, 0.0, 0.0),
+                lambda: Coefficient::Estimate(0.0),
+            },
         )
         .unwrap()
 }
@@ -346,7 +349,7 @@ fn ncnpag_individualizes_toward_matching_point() -> Result<()> {
         bolus_model(),
         Data::new(vec![history_from(matching)]),
         prior,
-        error_models(),
+        observation_models(),
     )?
     .fit_with(NCNPAG::default())?;
 
@@ -377,7 +380,7 @@ fn npmap_reweights_toward_matching_point() -> Result<()> {
         bolus_model(),
         Data::new(vec![history_from(matching)]),
         prior,
-        error_models(),
+        observation_models(),
     )?
     .fit_with(NPMAP::default())?;
 
@@ -403,7 +406,7 @@ fn ncnpag_posterior_feeds_dose_optimization() -> Result<()> {
         bolus_model(),
         Data::new(vec![history_from(matching)]),
         prior,
-        error_models(),
+        observation_models(),
     )?
     .fit_with(NCNPAG::default())?;
 

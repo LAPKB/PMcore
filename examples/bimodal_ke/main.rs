@@ -26,12 +26,15 @@ fn main() -> Result<()> {
 
     let prior = Theta::sobol_default(&parameters)?;
 
-    let error_models = AssayErrorModels::new().add(
+    let observation_models = ObservationModels::new().add(
         "cp",
-        AssayErrorModel::additive(ErrorPoly::new(0.0, 0.5, 0.0, 0.0), 0.0),
+        ObservationModel::AssayAdditive {
+            poly: ErrorPoly::new(0.0, 0.5, 0.0, 0.0),
+            lambda: Coefficient::Estimate(0.0),
+        },
     )?;
 
-    let problem = EstimationProblem::nonparametric(eq, data, prior, error_models)?;
+    let problem = EstimationProblem::nonparametric(eq, data, prior, observation_models)?;
 
     let _result = problem.fit_with(NPAG::new())?;
 

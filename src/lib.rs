@@ -11,10 +11,9 @@
 //!
 //! You can also write your own: see [algorithms::nonparametric].
 //!
-//! ## Parametric Algorithms (planned)
-//! Represent the population distribution with a parametric form (e.g. a normal distribution) and
-//! estimate the parameters of that distribution. This family is not yet implemented; the API is
-//! present but calling it will panic until a solver (SAEM) is available.
+//! ## Parametric algorithms
+//! Build a parametric problem with [estimation::EstimationProblem::parametric].
+//! An external estimator implements [algorithms::Algorithm] for [estimation::Parametric].
 //!
 //! # Public Interface
 //!
@@ -36,6 +35,12 @@ pub mod algorithms;
 /// Estimation problems and the non-parametric and parametric fitting families.
 pub mod estimation;
 
+/// Conditional observation models shared by population estimators.
+pub mod observation;
+
+/// Conditional log likelihoods for subjects, parameter batches and grids.
+pub mod likelihood;
+
 /// Model-domain types: parameters, parameter spaces, and metadata.
 pub mod model;
 
@@ -52,9 +57,6 @@ pub use std::collections::HashMap;
 /// Dose optimization and forecasting (BestDose).
 pub mod bestdose;
 
-/// SDE-based Inter-Occasion Variability optimization.
-pub mod iov;
-
 /// A collection of commonly used items to simplify imports.
 pub mod prelude {
     pub use super::logs::Logger;
@@ -62,17 +64,17 @@ pub mod prelude {
     pub use super::Result;
     pub use crate::algorithms;
     pub use crate::algorithms::{Algorithm, StopReason};
+    pub use crate::observation::{Coefficient, ObservationModel, ObservationModels};
 
     pub use crate::estimation::NonParametric;
     pub use crate::estimation::Parametric;
     pub use crate::estimation::{
-        EstimationProblem, NonParametricAlgorithm, ParametricAlgorithm, NCNPAG, NPAG, NPMAP, NPOD,
-        SAEM,
+        EstimationProblem, NonParametricAlgorithm, NCNPAG, NPAG, NPMAP, NPOD,
     };
 
     // The former names of the algorithms
     #[allow(deprecated)]
-    pub use crate::estimation::{NcnpagConfig, NpagConfig, NpmapConfig, NpodConfig, SaemConfig};
+    pub use crate::estimation::{NcnpagConfig, NpagConfig, NpmapConfig, NpodConfig};
 
     pub use crate::model::parameter_space::{
         BoundedParameter, Parameter, ParameterScale, ParameterSpace, UnboundedParameter,
@@ -86,7 +88,6 @@ pub mod prelude {
         CycleLog, NPCycle, NPPredictions, NonParametricResult, Posterior, PredictionGrid, Psi,
         Theta, Weights, ZeroProbabilityError,
     };
-    pub use crate::iov::{DiffusionConfig, DiffusionOptimize, DiffusionResult};
     pub use crate::model::{EquationMetadataSource, ModelMetadata};
     pub use crate::results::{
         FitResult, FitSummary, IndividualSummary, ParameterSummary, PopulationSummary,
@@ -99,7 +100,7 @@ pub mod prelude {
     // Items required by downstream code that are not part of `pharmsol::prelude`.
     pub use pharmsol::equation::Predictions;
     pub use pharmsol::optimize::effect::{estimate_effect_2, estimate_effect_3};
-    pub use pharmsol::{ODE, SDE};
+    pub use pharmsol::ODE;
 
     // Organized submodules mirroring pharmsol's grouping.
     pub mod simulator {

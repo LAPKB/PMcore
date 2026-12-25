@@ -149,6 +149,7 @@ impl From<BoundedParameter> for UnboundedParameter {
             },
             initial: None,
             estimate: true,
+            random_effect: true,
         }
     }
 }
@@ -159,7 +160,10 @@ pub struct UnboundedParameter {
     pub name: String,
     pub scale: ParameterScale,
     pub initial: Option<f64>,
+    /// Estimate the population value.
     pub estimate: bool,
+    /// Include a between-subject random effect independently of the population value.
+    pub random_effect: bool,
 }
 
 impl UnboundedParameter {
@@ -170,6 +174,7 @@ impl UnboundedParameter {
             scale,
             initial: None,
             estimate: true,
+            random_effect: true,
         }
     }
 
@@ -181,6 +186,18 @@ impl UnboundedParameter {
     /// Sets an initial value.
     pub fn with_initial(mut self, value: f64) -> Self {
         self.initial = Some(value);
+        self
+    }
+
+    /// Keep the population value fixed. This leaves its random effect unchanged.
+    pub fn fixed(mut self) -> Self {
+        self.estimate = false;
+        self
+    }
+
+    /// Use the same parameter value for all subjects with the same covariates.
+    pub fn without_random_effect(mut self) -> Self {
+        self.random_effect = false;
         self
     }
 }

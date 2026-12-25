@@ -1,4 +1,4 @@
-//! Outputs marked `AssayErrorModel::None` are predicted but not fitted.
+//! Outputs marked `ObservationModel::PredictOnly` are predicted but not fitted.
 //!
 //! The model has a concentration output `cp` and an AUC output `auc`. Only `cp`
 //! has an error model, so `auc` observations must not change the fit, while
@@ -54,21 +54,24 @@ fn prior() -> Result<Theta> {
     Theta::sobol(&parameters, 100)
 }
 
-fn cp_error_model() -> AssayErrorModel {
-    AssayErrorModel::additive(ErrorPoly::new(0.0, 0.10, 0.0, 0.0), 2.0)
+fn cp_error_model() -> ObservationModel {
+    ObservationModel::AssayAdditive {
+        poly: ErrorPoly::new(0.0, 0.10, 0.0, 0.0),
+        lambda: Coefficient::Estimate(2.0),
+    }
 }
 
-fn fit(data: Data, error_models: AssayErrorModels) -> Result<NonParametricResult<ODE>> {
-    EstimationProblem::nonparametric(model(), data, prior()?, error_models)?
+fn fit(data: Data, observation_models: ObservationModels) -> Result<NonParametricResult<ODE>> {
+    EstimationProblem::nonparametric(model(), data, prior()?, observation_models)?
         .fit_with(NPAG::new().max_cycles(20))
 }
 
 #[test]
 fn outputs_marked_none_do_not_change_the_fit() -> Result<()> {
-    let cp_only = AssayErrorModels::new().add("cp", cp_error_model())?;
-    let with_auc_none = AssayErrorModels::new()
+    let cp_only = ObservationModels::new().add("cp", cp_error_model())?;
+    let with_auc_none = ObservationModels::new()
         .add("cp", cp_error_model())?
-        .add("auc", AssayErrorModel::None)?;
+        .add("auc", ObservationModel::PredictOnly)?;
 
     let without_auc = fit(data(false), cp_only)?;
     let with_auc = fit(data(true), with_auc_none)?;
@@ -85,10 +88,10 @@ fn outputs_marked_none_do_not_change_the_fit() -> Result<()> {
 
 #[test]
 fn outputs_marked_none_are_still_predicted_with_their_observations() -> Result<()> {
-    let error_models = AssayErrorModels::new()
+    let observation_models = ObservationModels::new()
         .add("cp", cp_error_model())?
-        .add("auc", AssayErrorModel::None)?;
-    let result = fit(data(true), error_models)?;
+        .add("auc", ObservationModel::PredictOnly)?;
+    let result = fit(data(true), observation_models)?;
 
     let predictions = result.predictions(PredictionGrid::new())?;
     let auc_rows: Vec<_> = predictions
@@ -105,22 +108,25 @@ fn outputs_marked_none_are_still_predicted_with_their_observations() -> Result<(
 
 #[test]
 fn observed_output_without_an_error_model_is_rejected() -> Result<()> {
-    let error_models = AssayErrorModels::new().add("cp", cp_error_model())?;
-    let error = EstimationProblem::nonparametric(model(), data(true), prior()?, error_models)
+    let observation_models = ObservationModels::new().add("cp", cp_error_model())?;
+    let error = EstimationProblem::nonparametric(model(), data(true), prior()?, observation_models)
         .expect_err("an observed output with no error model must be rejected");
 
     let message = error.to_string();
     assert!(message.contains("auc"), "{message}");
-    assert!(message.contains("AssayErrorModel::None"), "{message}");
+    assert!(
+        message.contains("ObservationModel::PredictOnly"),
+        "{message}"
+    );
     Ok(())
 }
 
 #[test]
 fn data_with_only_unfitted_outputs_is_rejected() -> Result<()> {
-    let error_models = AssayErrorModels::new()
-        .add("cp", AssayErrorModel::None)?
-        .add("auc", AssayErrorModel::None)?;
-    let error = EstimationProblem::nonparametric(model(), data(true), prior()?, error_models)
+    let observation_models = ObservationModels::new()
+        .add("cp", ObservationModel::PredictOnly)?
+        .add("auc", ObservationModel::PredictOnly)?;
+    let error = EstimationProblem::nonparametric(model(), data(true), prior()?, observation_models)
         .expect_err("data with nothing to fit must be rejected");
 
     assert!(error.to_string().contains("nothing to fit"), "{error}");
