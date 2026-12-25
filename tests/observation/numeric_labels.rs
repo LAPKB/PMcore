@@ -1,8 +1,7 @@
 //! Numeric route and output labels are plain names.
 //!
 //! A model that declares output `1` is matched by data `OUTEQ=1`, by
-//! `AssayErrorModels::new().add("1", ...)` and by
-//! `ResidualErrorModels::new().add("1", ...)`, all by exact string match.
+//! `ObservationModels::new().add("1", ...)` and by exact string match in predictions.
 //! Numeric labels have no relationship to declaration order and are never
 //! aliased to `input_<n>` / `outeq_<n>` or resolved by position.
 
@@ -12,10 +11,7 @@ use pharmsol::prelude::*;
 use pharmsol::PharmsolError;
 use pmcore::{
     likelihood::{log_likelihood_batch, log_likelihood_subject},
-    observation::{
-        AssayErrorModel, AssayErrorModels, ObservationError, ObservationModels, ResidualErrorModel,
-        ResidualErrorModels,
-    },
+    observation::{Coefficient, ObservationError, ObservationModel, ObservationModels},
 };
 
 const PMETRICS_HEADER: &str = "ID,EVID,TIME,DUR,DOSE,ADDL,II,INPUT,OUT,OUTEQ,CENS,C0,C1,C2,C3";
@@ -66,17 +62,28 @@ fn named_one_cpt() -> equation::ODE {
     }
 }
 
-fn assay_error_models(label: &str) -> AssayErrorModels {
-    AssayErrorModels::new()
+fn assay_error_models(label: &str) -> ObservationModels {
+    ObservationModels::new()
         .add(
             label,
-            AssayErrorModel::additive(ErrorPoly::new(0.1, 0.1, 0.0, 0.0), 0.0),
+            ObservationModel::AssayAdditive {
+                poly: ErrorPoly::new(0.1, 0.1, 0.0, 0.0),
+                lambda: Coefficient::Estimate(0.0),
+            },
         )
         .expect("label-first assay error model")
 }
 
-fn residual_error_models(label: &str) -> ResidualErrorModels {
-    ResidualErrorModels::new().add(label, ResidualErrorModel::combined(0.2, 0.1))
+fn residual_error_models(label: &str) -> ObservationModels {
+    ObservationModels::new()
+        .add(
+            label,
+            ObservationModel::Combined {
+                additive: Coefficient::Fixed(0.2),
+                proportional: Coefficient::Fixed(0.1),
+            },
+        )
+        .unwrap()
 }
 
 fn one_cpt_parameters(model: &equation::ODE) -> Parameters {
@@ -99,14 +106,14 @@ fn numeric_output_binds_error_models_from_pmetrics_data_like_a_named_output() {
         &numeric,
         numeric_subject,
         &one_cpt_parameters(&numeric),
-        &ObservationModels::try_from(&assay_error_models("1")).unwrap(),
+        &assay_error_models("1"),
     )
     .expect("assay error model for output `1` binds");
     let named_ll = log_likelihood_subject(
         &named,
         named_subject,
         &one_cpt_parameters(&named),
-        &ObservationModels::try_from(&assay_error_models("cp")).unwrap(),
+        &assay_error_models("cp"),
     )
     .expect("assay error model for output `cp` binds");
     assert!(numeric_ll.is_finite());
@@ -117,14 +124,14 @@ fn numeric_output_binds_error_models_from_pmetrics_data_like_a_named_output() {
         &numeric,
         &numeric_data,
         &parameters,
-        &ObservationModels::try_from(&residual_error_models("1")).unwrap(),
+        &residual_error_models("1"),
     )
     .expect("residual error model for output `1` binds");
     let named_residual = log_likelihood_batch(
         &named,
         &named_data,
         &parameters,
-        &ObservationModels::try_from(&residual_error_models("cp")).unwrap(),
+        &residual_error_models("cp"),
     )
     .expect("residual error model for output `cp` binds");
     assert!(numeric_residual[0].is_finite());
@@ -140,13 +147,9 @@ fn error_models_for_undeclared_labels_fail_to_bind() {
 
     // `0` is not a position, and `outeq_1` / `01` are not aliases of `1`.
     for label in ["0", "2", "01", "outeq_1", "cp"] {
-        let error = log_likelihood_subject(
-            &model,
-            subject,
-            &parameters,
-            &ObservationModels::try_from(&assay_error_models(label)).unwrap(),
-        )
-        .expect_err("undeclared assay error-model label must not bind");
+        let error =
+            log_likelihood_subject(&model, subject, &parameters, &assay_error_models(label))
+                .expect_err("undeclared assay error-model label must not bind");
         assert!(
             matches!(
                 &error,
@@ -157,13 +160,8 @@ fn error_models_for_undeclared_labels_fail_to_bind() {
 
         let parameters = Array2::from_shape_vec((1, 2), vec![0.2, 10.0]).unwrap();
         assert!(
-            log_likelihood_batch(
-                &model,
-                &data,
-                &parameters,
-                &ObservationModels::try_from(&residual_error_models(label)).unwrap()
-            )
-            .is_err(),
+            log_likelihood_batch(&model, &data, &parameters, &residual_error_models(label))
+                .is_err(),
             "undeclared residual error-model label `{label}` must not bind"
         );
     }
@@ -192,12 +190,12 @@ fn non_contiguous_numeric_output_is_a_single_named_slot() {
     assert_eq!(metadata.output_for_label("2"), Some(0));
 
     let parameters = one_cpt_parameters(&model);
-    let error_models = assay_error_models("2");
+    let observation_models = assay_error_models("2");
     log_likelihood_subject(
         &model,
         &pmetrics_subject("iv", "2"),
         &parameters,
-        &error_models.into(),
+        &observation_models,
     )
     .expect("assay error model for output `2` binds to the only slot");
 }
@@ -226,7 +224,7 @@ fn prefixed_looking_names_are_ordinary_labels() {
         &model,
         &pmetrics_subject("outeq_1", "input_1"),
         &parameters,
-        &ObservationModels::try_from(&assay_error_models("input_1")).unwrap(),
+        &assay_error_models("input_1"),
     )
     .expect("error model binds to the output named `input_1`");
 
@@ -281,14 +279,14 @@ out(cp) = central / v
             &numeric,
             &pmetrics_subject("1", "1"),
             &Parameters::with_model(&numeric, values).unwrap(),
-            &ObservationModels::try_from(&assay_error_models("1")).unwrap(),
+            &assay_error_models("1"),
         )
         .expect("assay error model for DSL output `1` binds");
         let named_ll = log_likelihood_subject(
             &named,
             &pmetrics_subject("iv", "cp"),
             &Parameters::with_model(&named, values).unwrap(),
-            &ObservationModels::try_from(&assay_error_models("cp")).unwrap(),
+            &assay_error_models("cp"),
         )
         .expect("assay error model for DSL output `cp` binds");
         assert!(numeric_ll.is_finite());
@@ -298,7 +296,7 @@ out(cp) = central / v
             &numeric,
             &pmetrics_subject("1", "1"),
             &Parameters::with_model(&numeric, values).unwrap(),
-            &ObservationModels::try_from(&assay_error_models("outeq_1")).unwrap(),
+            &assay_error_models("outeq_1"),
         )
         .is_err());
         assert!(numeric

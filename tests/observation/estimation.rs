@@ -35,14 +35,16 @@ fn the_same_declaration_builds_both_kinds_of_problem() -> Result<()> {
     };
     let p = param().observation_models(models.clone()).build()?;
     assert_eq!(np.observation_models(), p.observation_models());
-    let legacy = param()
-        .error_model("cp", ResidualErrorModel::Combined { a: 0.3, b: 0.1 })
-        .error_model("auc", PredictOnly)
+    let reversed = EstimationProblem::parametric(analytical(), data())
+        .parameter(Parameter::log("v").with_initial(20.))
+        .parameter(Parameter::log("ke").with_initial(0.1))
+        .observation_models(models.clone())
         .build()?;
-    assert_eq!(legacy.observation_models(), &models);
+    assert_eq!(reversed.parameters().names(), ["ke", "v"]);
+    assert_eq!(reversed.parameters().items[0].initial, Some(0.1));
     assert!(param()
         .observation_models(models)
-        .error_model("cp", PredictOnly)
+        .observation_models(ObservationModels::new().add("cp", PredictOnly)?)
         .build()
         .is_err());
     let varying = residual(Constant { sd: Estimate(0.4) })?;
@@ -140,7 +142,7 @@ fn residuals_reach_npod_search_cycles_chaining_and_predictions() -> Result<()> {
     for cycle in result.cycle_log().cycles() {
         assert_eq!(cycle.observation_models(), &models);
         assert_eq!(
-            serde_json::to_value(cycle)?["error_models"],
+            serde_json::to_value(cycle)?["observation_models"],
             serde_json::to_value(&models)?
         );
     }
@@ -162,7 +164,7 @@ fn residuals_reach_npod_search_cycles_chaining_and_predictions() -> Result<()> {
 }
 
 #[test]
-fn assays_keep_the_archive_format_and_an_updated_factor() -> Result<()> {
+fn assay_cycles_serialize_the_updated_factor() -> Result<()> {
     let m = residual(AssayProportional {
         poly: poly(),
         gamma: Estimate(5.),
@@ -170,18 +172,17 @@ fn assays_keep_the_archive_format_and_an_updated_factor() -> Result<()> {
     let fit = EstimationProblem::nonparametric(analytical(), data(), prior()?, m.clone())?
         .fit_with(NPAG::new().max_cycles(3).progress(false))?;
     assert_ne!(fit.observation_models(), &m);
-    assert_eq!(
-        ObservationModels::try_from(fit.error_models())?,
-        *fit.observation_models()
-    );
+    assert!(matches!(
+        fit.observation_models().get("cp"),
+        Some(AssayProportional {
+            gamma: Estimate(_),
+            ..
+        })
+    ));
     for c in fit.cycle_log().cycles() {
         assert_eq!(
-            ObservationModels::try_from(c.error_models())?,
-            *c.observation_models()
-        );
-        assert_eq!(
-            serde_json::to_value(c)?["error_models"],
-            serde_json::to_value(c.error_models())?
+            serde_json::to_value(c)?["observation_models"],
+            serde_json::to_value(c.observation_models())?
         );
     }
     Ok(())
@@ -218,7 +219,13 @@ fn assay_updates_keep_the_fixed_residual_in_the_likelihood() -> Result<()> {
         let fit =
             EstimationProblem::nonparametric(analytical(), data.clone(), grid.clone(), m.clone())?
                 .fit_with(method)?;
-        let gamma = fit.error_models().get("cp").unwrap().factor()?;
+        let gamma = fit
+            .observation_models()
+            .get("cp")
+            .unwrap()
+            .assay_factor()
+            .unwrap()
+            .value();
         assert!(gamma < 5.);
         assert_eq!(fit.observation_models().get("auc"), Some(&fixed));
         let ll = -(std::f64::consts::TAU * gamma * 1.5).ln() - 0.5;
@@ -262,7 +269,7 @@ fn npmap_uses_the_subject_likelihoods() -> Result<()> {
 }
 
 #[test]
-fn json_exports_all_outputs_and_preserves_legacy_assay_files() -> Result<()> {
+fn json_uses_the_same_format_for_assay_and_mixed_outputs() -> Result<()> {
     let path =
         std::env::temp_dir().join(format!("pmcore-observations-{}.json", std::process::id()));
     let mixed = ObservationModels::new()
@@ -275,7 +282,7 @@ fn json_exports_all_outputs_and_preserves_legacy_assay_files() -> Result<()> {
         )?
         .add("auc", Constant { sd: Fixed(100.) })?;
     for (models, expected) in [
-        (models(), serde_json::to_value(old())?),
+        (models(), serde_json::to_value(models())?),
         (mixed.clone(), serde_json::to_value(mixed)?),
     ] {
         let fit = EstimationProblem::nonparametric(analytical(), data(), prior()?, models)?
@@ -283,8 +290,11 @@ fn json_exports_all_outputs_and_preserves_legacy_assay_files() -> Result<()> {
         fit.write_json(&path, PredictionGrid::new())?;
         let json: serde_json::Value = serde_json::from_slice(&std::fs::read(&path)?)?;
         std::fs::remove_file(&path)?;
-        assert_eq!(json["error_models"], expected);
-        assert_eq!(json["cyclelog"]["cycles"][0]["error_models"], expected);
+        assert_eq!(json["observation_models"], expected);
+        assert_eq!(
+            json["cyclelog"]["cycles"][0]["observation_models"],
+            expected
+        );
     }
     Ok(())
 }
@@ -309,5 +319,34 @@ fn a_mixed_model_cannot_be_certified_as_an_assay_subset() -> Result<()> {
         .unwrap()
         .to_string()
         .contains("fixed assay models"));
+    Ok(())
+}
+
+#[test]
+fn parameter_scales_and_variability_are_validated_before_fitting() -> Result<()> {
+    let build = |ke: UnboundedParameter| {
+        EstimationProblem::parametric(analytical(), data())
+            .parameter(ke)
+            .parameter(
+                Parameter::log("v")
+                    .with_initial(20.)
+                    .without_random_effect(),
+            )
+            .observation_models(models())
+            .build()
+    };
+    for bad in [
+        Parameter::log("ke").with_initial(0.),
+        UnboundedParameter::real("ke").with_initial(f64::NAN),
+        UnboundedParameter::from(Parameter::bounded("ke", 0., 1.)).with_initial(1.),
+        UnboundedParameter::from(Parameter::bounded("ke", 1., 0.)),
+    ] {
+        assert!(build(bad).is_err());
+    }
+    let p = build(Parameter::log("ke").with_initial(0.1).fixed())?;
+    let (_, _, obs, ps) = p.into_parts();
+    assert_eq!(obs, models());
+    assert!(!ps.items[0].estimate && ps.items[0].random_effect);
+    assert!(ps.items[1].estimate && !ps.items[1].random_effect);
     Ok(())
 }

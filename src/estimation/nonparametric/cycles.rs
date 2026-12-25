@@ -1,7 +1,6 @@
 use crate::observation::ObservationModels;
 use std::{fs::File, path::Path};
 
-use crate::observation::AssayErrorModels;
 use anyhow::Result;
 use csv::WriterBuilder;
 use serde::Serialize;
@@ -15,8 +14,7 @@ use crate::{
 pub struct NPCycle {
     cycle: usize,
     objf: f64,
-    #[serde(serialize_with = "ObservationModels::serialize_fit")]
-    error_models: ObservationModels,
+    observation_models: ObservationModels,
     theta: Theta,
     weights: Weights,
     nspp: usize,
@@ -28,7 +26,7 @@ impl NPCycle {
     pub fn new(
         cycle: usize,
         objf: f64,
-        error_models: impl Into<ObservationModels>,
+        observation_models: ObservationModels,
         theta: Theta,
         weights: Weights,
         delta_objf: Option<f64>,
@@ -37,7 +35,7 @@ impl NPCycle {
         Self {
             cycle,
             objf,
-            error_models: error_models.into(),
+            observation_models,
             nspp: theta.nspp(),
             theta,
             weights,
@@ -56,13 +54,9 @@ impl NPCycle {
     }
     /// All fitted and prediction-only output declarations with their current coefficients.
     pub fn observation_models(&self) -> &ObservationModels {
-        &self.error_models
+        &self.observation_models
     }
 
-    /// Legacy assay entries only. Use [Self::observation_models] for all outputs.
-    pub fn error_models(&self) -> &AssayErrorModels {
-        self.observation_models().assays()
-    }
     pub fn theta(&self) -> &Theta {
         &self.theta
     }

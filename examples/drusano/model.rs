@@ -85,10 +85,10 @@ pub fn parameters() -> ParameterSpace<BoundedParameter> {
         .add("h2r2", 10.0, 22.0)
 }
 
-pub fn errors(assay: AssayErrorModel) -> Result<AssayErrorModels> {
-    let mut models = AssayErrorModels::new();
+pub fn errors(assay: ObservationModel) -> Result<ObservationModels> {
+    let mut models = ObservationModels::new();
     for output in ["c1", "c2", "log_bacteria", "log_resistant_1"] {
-        models = models.add(output, assay.clone())?;
+        models = models.add(output, assay)?;
     }
     Ok(models)
 }

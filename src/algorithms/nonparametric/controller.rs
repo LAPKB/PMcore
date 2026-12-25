@@ -7,7 +7,7 @@
 //! [`run_until`](FitController::run_until) a condition of yours. Every route runs the same fit
 //! and ends in the same result.
 
-use crate::observation::{AssayErrorModels, ObservationModels};
+use crate::observation::ObservationModels;
 use anyhow::Result;
 use pharmsol::Equation;
 
@@ -95,11 +95,6 @@ impl<E: Equation> FitController<E> {
     /// All output declarations at the last completed cycle.
     pub fn observation_models(&self) -> &ObservationModels {
         self.fit.state().observation_models()
-    }
-
-    /// Legacy assays only. Use [Self::observation_models] for all outputs.
-    pub fn error_models(&self) -> &AssayErrorModels {
-        self.fit.state().error_models()
     }
 
     /// Run the fit to completion and return the result.

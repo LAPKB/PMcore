@@ -266,7 +266,8 @@ mod tests {
     #[test]
     fn oblique_constraint_covers_active_face_after_recentring() -> anyhow::Result<()> {
         use crate::prelude::{
-            AssayErrorModel, AssayErrorModels, Data, ErrorPoly, Subject, SubjectBuilderExt,
+            Coefficient, Data, ErrorPoly, ObservationModel, ObservationModels, Subject,
+            SubjectBuilderExt,
         };
         use crate::regions::RegionalModel;
         let source = r#"
@@ -282,9 +283,12 @@ out(cp) = u + 0.0*(b+c+d+e)
         let data = Data::new(vec![Subject::builder("p")
             .observation(0., 1.4, "cp")
             .build()]);
-        let errors = AssayErrorModels::new().add(
+        let errors = ObservationModels::new().add(
             "cp",
-            AssayErrorModel::additive_fixed(ErrorPoly::new(1., 0., 0., 0.), 0.),
+            ObservationModel::AssayAdditive {
+                poly: ErrorPoly::new(1., 0., 0., 0.),
+                lambda: Coefficient::Fixed(0.),
+            },
         )?;
         let model = RegionalModel::new(source, &data, &errors, Default::default())?;
         let mut map = vec![vec![0.; 5]; 5];

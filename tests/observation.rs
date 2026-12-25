@@ -11,7 +11,7 @@ mod numeric_labels;
 mod unfitted_outputs;
 use ndarray::{array, s, Array2};
 use pharmsol::{Censor, Event, PharmsolError};
-use pmcore::observation::{ResidualErrorModel, ResidualErrorModels};
+use pmcore::observation::{Coefficient, ObservationModel, ObservationModels};
 use pmcore::{
     likelihood::{
         log_likelihood_batch, log_likelihood_matrix, log_likelihood_subject, predict_and_score,
@@ -32,13 +32,6 @@ fn row(y: f64, f: f64, censor: Censor) -> Prediction {
 
 fn poly() -> ErrorPoly {
     ErrorPoly::new(0.1, 0.02, 0.001, 0.)
-}
-fn old() -> AssayErrorModels {
-    AssayErrorModels::new()
-        .add("cp", AssayErrorModel::additive_fixed(poly(), 0.2))
-        .unwrap()
-        .add("auc", AssayErrorModel::None)
-        .unwrap()
 }
 fn models() -> ObservationModels {
     ObservationModels::new()
@@ -69,13 +62,13 @@ fn subject(id: &str, dose: f64) -> Subject {
 }
 
 fn individual_scores(eq: &impl Equation, data: &Data, points: &Array2<f64>) -> Array2<f64> {
-    let imported = ObservationModels::try_from(&old()).unwrap();
+    let models = models();
     Array2::from_shape_fn((data.len(), points.nrows()), |(i, j)| {
         predict_and_score(
             eq,
             data.subjects()[i],
             points.row(j).as_slice().unwrap(),
-            &imported,
+            &models,
         )
         .unwrap()
         .1
@@ -161,9 +154,10 @@ fn analytical_and_ode_matrix_match_individual_scores() {
 fn additive_assays_keep_representable_scales_when_squares_underflow_or_overflow() {
     let point = row(1., 1., Censor::None);
     for sd in [1e-200, 1e-158, 1e200] {
-        let assay = AssayErrorModel::additive_fixed(ErrorPoly::new(sd, 0., 0., 0.), 0.);
-        assert_eq!(assay.sigma(&point).unwrap(), sd);
-        let model = ObservationModel::from(assay);
+        let model = ObservationModel::AssayAdditive {
+            poly: ErrorPoly::new(sd, 0., 0., 0.),
+            lambda: Coefficient::Fixed(0.),
+        };
         assert_eq!(model.sigma(&point).unwrap(), Some(sd));
         assert!(model.log_likelihood(&point).unwrap().is_finite());
     }
@@ -290,43 +284,45 @@ fn invalid_declarations_and_unknown_outputs_fail_before_scoring() {
 }
 
 #[test]
-fn imports_retain_assay_flags_and_the_residual_data_scale() {
-    assert_eq!(ObservationModels::try_from(&old()).unwrap(), models());
-    let assays = AssayErrorModels::new()
-        .add("cp", AssayErrorModel::proportional(poly(), 1.))
-        .unwrap();
-    let imported = ObservationModels::try_from(&assays).unwrap();
-    assert_eq!(
-        imported.get("cp"),
-        Some(&AssayProportional {
-            poly: poly(),
-            gamma: Estimate(1.)
-        })
-    );
-    let eq = analytical();
-    let data = Data::new(vec![Subject::builder("p")
-        .bolus(0., 100., "iv")
-        .observation(0.5, 4.7, "cp")
-        .observation(1., 4.1, "cp")
-        .build()]);
-    let params = array![[0.1, 20.]];
-    for model in [
-        ResidualErrorModel::constant(0.2),
-        ResidualErrorModel::proportional(0.1),
-        ResidualErrorModel::combined(0.2, 0.1),
-        ResidualErrorModel::exponential(0.2),
+fn scoring_ignores_estimation_flags_and_serialization_preserves_them() -> Result<()> {
+    for (fixed, estimated) in [
+        (
+            AssayProportional {
+                poly: poly(),
+                gamma: Fixed(1.),
+            },
+            AssayProportional {
+                poly: poly(),
+                gamma: Estimate(1.),
+            },
+        ),
+        (Constant { sd: Fixed(0.2) }, Constant { sd: Estimate(0.2) }),
+        (
+            Proportional {
+                fraction: Fixed(0.1),
+            },
+            Proportional {
+                fraction: Estimate(0.1),
+            },
+        ),
+        (
+            LogNormal { log_sd: Fixed(0.2) },
+            LogNormal {
+                log_sd: Estimate(0.2),
+            },
+        ),
     ] {
-        let old = ResidualErrorModels::new().add("cp", model);
-        let new = ObservationModels::try_from(&old).unwrap();
-        let rows = eq.predict(data.subjects()[0], &[0.1, 20.]).unwrap();
-        let expected = old.total_log_likelihood(
-            rows.predictions()
-                .iter()
-                .map(|row| (row.outeq(), row.observation().unwrap(), row.prediction())),
+        let p = row(4.7, 4.2, Censor::None);
+        assert_eq!(fixed.log_likelihood(&p)?, estimated.log_likelihood(&p)?);
+        let models = ObservationModels::new()
+            .add("cp", estimated)?
+            .add("other", fixed)?;
+        assert_eq!(
+            serde_json::from_str::<ObservationModels>(&serde_json::to_string(&models)?)?,
+            models
         );
-        let value = log_likelihood_batch(&eq, &data, &params, &new).unwrap()[0];
-        assert!((value - expected).abs() < 1e-13);
     }
+    Ok(())
 }
 
 #[test]
@@ -383,10 +379,16 @@ fn extreme_measurement_units_preserve_the_normal_density() {
 fn runtime_models_use_the_same_scorer_as_native_models() {
     use pharmsol::dsl::{compile_module_source_to_runtime, CompiledRuntimeModel};
     fn check(eq: &impl Equation) {
-        let old = AssayErrorModels::new()
-            .add("cp", AssayErrorModel::additive_fixed(poly(), 0.2))
+        let old = ObservationModels::new()
+            .add(
+                "cp",
+                ObservationModel::AssayAdditive {
+                    poly: poly(),
+                    lambda: Coefficient::Fixed(0.2),
+                },
+            )
             .unwrap();
-        let m = ObservationModels::try_from(&old).unwrap();
+        let m = old;
         let s = Subject::builder("p1")
             .bolus(0., 100., "iv")
             .observation(0.5, 5., "cp")
@@ -422,11 +424,14 @@ fn missing_unmodeled_measurement_is_neutral() {
         .build();
     let eq = analytical();
     let p = [0.2, 20.];
-    let obs = AssayErrorModel::additive_fixed(poly(), 0.2);
-    let cp = AssayErrorModels::new().add("cp", obs.clone()).unwrap();
+    let obs = ObservationModel::AssayAdditive {
+        poly: poly(),
+        lambda: Coefficient::Fixed(0.2),
+    };
+    let cp = ObservationModels::new().add("cp", obs).unwrap();
     let both = cp.clone().add("auc", obs).unwrap();
-    let new = ObservationModels::try_from(&cp).unwrap();
-    let expected = predict_and_score(&eq, &sub, &p, &both.into()).unwrap().1;
+    let new = cp;
+    let expected = predict_and_score(&eq, &sub, &p, &both).unwrap().1;
     assert_eq!(
         log_likelihood_subject(&eq, &sub, &p, &new).unwrap(),
         expected

@@ -1,7 +1,7 @@
 //! The same accepted declaration must mean the same thing after Rust macro
 //! expansion and in the regional scalar language, including through wrappers.
 
-use crate::observation::AssayErrorModels;
+use crate::observation::ObservationModels;
 use crate::regions::RegionalModel;
 use pharmsol::{prelude::*, Parameters};
 
@@ -19,7 +19,7 @@ fn check(native: equation::ODE, k: f64, outputs: &[&str], subject: Subject, expe
     for (x, y) in values.iter().zip(expected) {
         assert!((x - y).abs() < 1e-9, "{source}\n{values:?} vs {expected:?}");
     }
-    let mut errors = AssayErrorModels::new();
+    let mut errors = ObservationModels::new();
     for &output in outputs {
         errors = errors.add(output, super::fixed(1.)).unwrap();
     }

@@ -680,7 +680,9 @@ mod tests {
 
     #[test]
     fn normalized_repeated_trajectory_covers_physical_likelihoods() {
-        use crate::observation::{AssayErrorModel as Error, AssayErrorModels as Errors};
+        use crate::observation::{
+            Coefficient, ObservationModel as Error, ObservationModels as Errors,
+        };
         use crate::regions::{Integration, OdeScale, RegionalModel};
         use pharmsol::{Data, ErrorPoly, Subject, SubjectBuilderExt};
         let source = r#"
@@ -695,7 +697,10 @@ out(cp) = a/q
         let errors = Errors::new()
             .add(
                 "cp",
-                Error::additive_fixed(ErrorPoly::new(1., 0., 0., 0.), 0.),
+                Error::AssayAdditive {
+                    poly: ErrorPoly::new(1., 0., 0., 0.),
+                    lambda: Coefficient::Fixed(0.),
+                },
             )
             .unwrap();
         let mut patient = Subject::builder("s");

@@ -1,10 +1,13 @@
 //! Check the affine enclosures against independent trajectories.
-use crate::observation::{AssayErrorModel as Error, AssayErrorModels as Errors};
+use crate::observation::{Coefficient, ObservationModel as Error, ObservationModels as Errors};
 use crate::regions::{Integration, LogPlane, RegionError, RegionalModel};
 use pharmsol::{Censor, Data, ErrorPoly, Subject, SubjectBuilderExt};
 use std::f64::consts::{LN_2, TAU};
 fn errors(sd: f64) -> Errors {
-    let error = Error::additive_fixed(ErrorPoly::new(sd, 0., 0., 0.), 0.);
+    let error = Error::AssayAdditive {
+        poly: ErrorPoly::new(sd, 0., 0., 0.),
+        lambda: Coefficient::Fixed(0.),
+    };
     Errors::new().add("cp", error).unwrap()
 }
 fn normal(y: f64, p: f64, s: f64) -> f64 {
@@ -150,7 +153,10 @@ out(cp) = a * scale
     let e = Errors::new()
         .add(
             "cp",
-            Error::proportional_fixed(ErrorPoly::new(1., 0., 0., 0.), 2.),
+            Error::AssayProportional {
+                poly: ErrorPoly::new(1., 0., 0., 0.),
+                gamma: Coefficient::Fixed(2.),
+            },
         )
         .unwrap();
     let model =
@@ -172,7 +178,7 @@ fn censored_rows_and_ignored_observations() {
         .censored_observation(0., -40., "cp", Censor::BLOQ)
         .missing_observation(0., "cp")
         .build();
-    let e = errors(1.).add("skip", Error::None).unwrap();
+    let e = errors(1.).add("skip", Error::PredictOnly).unwrap();
     let model = RegionalModel::new(&src, &Data::new(vec![p]), &e, Integration::default()).unwrap();
     let score = model.at(&[0.1, 3.]).unwrap();
     covers(&score.patients[0], &[0., 0.], -LN_2 - 804.6084420137538);
@@ -203,7 +209,13 @@ fn unresolved_and_unsupported_are_not_scores() {
         Err(RegionError::Invalid(_))
     ));
     let variable = Errors::new()
-        .add("cp", Error::additive(ErrorPoly::new(1., 0., 0., 0.), 1.))
+        .add(
+            "cp",
+            Error::AssayAdditive {
+                poly: ErrorPoly::new(1., 0., 0., 0.),
+                lambda: Coefficient::Estimate(1.),
+            },
+        )
         .unwrap();
     assert!(matches!(
         RegionalModel::new(ONE, &data, &variable, Integration::default()),
@@ -327,10 +339,7 @@ fn agrees_with_independent_jit_to_solver_accuracy() {
     };
     let ordinary = ordinary.with_tolerances(1e-11, 1e-11);
     let pred = ordinary.predict(&subject, &[0.4, 10.]).unwrap();
-    let ll = crate::observation::ObservationModels::try_from(&assay)
-        .unwrap()
-        .log_likelihood(&pred.get_predictions())
-        .unwrap();
+    let ll = assay.log_likelihood(&pred.get_predictions()).unwrap();
     let given = &regional.at(&[0.4, 10.]).unwrap().patients[0];
     // Independent closed-form solution, including the second bolus after
     // the simultaneous sample, and log Phi for the final censored row.
@@ -466,13 +475,7 @@ fn analytical_structures_match_independent_runtime() {
         else {
             panic!("expected analytical driver")
         };
-        let ll = crate::likelihood::log_likelihood_subject(
-            &runtime,
-            &subject,
-            &p,
-            &crate::observation::ObservationModels::try_from(&assay).unwrap(),
-        )
-        .unwrap();
+        let ll = crate::likelihood::log_likelihood_subject(&runtime, &subject, &p, &assay).unwrap();
         let score = regional.at(&p).unwrap();
         let row = &score.patients[0];
         assert!(

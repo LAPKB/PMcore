@@ -1,6 +1,6 @@
 use super::*;
 use crate::prelude::{
-    AssayErrorModel, AssayErrorModels, Data, ErrorPoly, Subject, SubjectBuilderExt,
+    Coefficient, Data, ErrorPoly, ObservationModel, ObservationModels, Subject, SubjectBuilderExt,
 };
 use crate::regions::RegionalModel;
 use pharmsol::Censor;
@@ -75,9 +75,12 @@ fn model() -> anyhow::Result<RegionalModel> {
             .build(),
         Subject::builder("r").observation(0., 0.5, "cp").build(),
     ]);
-    let errors = AssayErrorModels::new().add(
+    let errors = ObservationModels::new().add(
         "cp",
-        AssayErrorModel::additive_fixed(ErrorPoly::new(0.125, 0., 0., 0.), 0.),
+        ObservationModel::AssayAdditive {
+            poly: ErrorPoly::new(0.125, 0., 0., 0.),
+            lambda: Coefficient::Fixed(0.),
+        },
     )?;
     Ok(RegionalModel::new(
         SOURCE,
@@ -177,9 +180,12 @@ out(cp) = amount
         .observation(0., 7., "cp")
         .observation(1., 9., "cp")
         .build()]);
-    let errors = AssayErrorModels::new().add(
+    let errors = ObservationModels::new().add(
         "cp",
-        AssayErrorModel::additive_fixed(ErrorPoly::new(1., 0., 0., 0.), 0.),
+        ObservationModel::AssayAdditive {
+            poly: ErrorPoly::new(1., 0., 0., 0.),
+            lambda: Coefficient::Fixed(0.),
+        },
     )?;
     let m = RegionalModel::new(source, &data, &errors, Default::default())?;
     let domain = [(-1., 1.); 3];
@@ -264,9 +270,12 @@ out(cp) = amount
         Subject::builder("p").observation(0., -0.4, "cp").build(),
         Subject::builder("q").observation(0., 0.4, "cp").build(),
     ]);
-    let errors = AssayErrorModels::new().add(
+    let errors = ObservationModels::new().add(
         "cp",
-        AssayErrorModel::additive_fixed(ErrorPoly::new(1., 0., 0., 0.), 0.),
+        ObservationModel::AssayAdditive {
+            poly: ErrorPoly::new(1., 0., 0., 0.),
+            lambda: Coefficient::Fixed(0.),
+        },
     )?;
     let m = RegionalModel::new(source, &data, &errors, Default::default())?;
     let domain = [(-0.125, 0.125), (-0.0625, 0.0625), (-0.0625, 0.0625)];

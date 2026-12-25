@@ -1,5 +1,5 @@
 use super::*;
-use crate::observation::{AssayErrorModel as Error, AssayErrorModels as Errors};
+use crate::observation::{Coefficient, ObservationModel as Error, ObservationModels as Errors};
 use crate::regions::{OdeProposal, RegionalModel};
 use pharmsol::{Censor, Data, ErrorPoly, Subject, SubjectBuilderExt};
 
@@ -45,9 +45,12 @@ fn subject(i: usize, c: usize) -> Subject {
 }
 
 fn model(src: &str, patients: Vec<Subject>) -> RegionalModel {
-    let error = Error::proportional_fixed(ErrorPoly::new(0.5, 0.125, 0., 0.), 1.);
+    let error = Error::AssayProportional {
+        poly: ErrorPoly::new(0.5, 0.125, 0., 0.),
+        gamma: Coefficient::Fixed(1.),
+    };
     let errors = Errors::new()
-        .add("cp", error.clone())
+        .add("cp", error)
         .unwrap()
         .add("marker", error)
         .unwrap();

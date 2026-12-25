@@ -1,13 +1,16 @@
 //! Regional scoring, interval bounds and native model parity.
-use crate::observation::{AssayErrorModel, AssayErrorModels};
+use crate::observation::{Coefficient, ObservationModel, ObservationModels};
 use pharmsol::ErrorPoly;
 
-fn fixed(sd: f64) -> AssayErrorModel {
-    AssayErrorModel::additive_fixed(ErrorPoly::new(sd, 0., 0., 0.), 0.)
+fn fixed(sd: f64) -> ObservationModel {
+    ObservationModel::AssayAdditive {
+        poly: ErrorPoly::new(sd, 0., 0., 0.),
+        lambda: Coefficient::Fixed(0.),
+    }
 }
 
-fn assay(output: &str, sd: f64) -> AssayErrorModels {
-    AssayErrorModels::new().add(output, fixed(sd)).unwrap()
+fn assay(output: &str, sd: f64) -> ObservationModels {
+    ObservationModels::new().add(output, fixed(sd)).unwrap()
 }
 
 mod adaptive_referee;

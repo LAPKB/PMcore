@@ -17,7 +17,16 @@ Use `fit.certify_with(pmcore::certification::OdeOptions { tolerance: 0.01, ..Def
 
 ## Individual likelihoods
 
-Use `pmcore::regions` directly to inspect individual log likelihoods over a parameter range. The [example](../examples/regions.rs) shows both operations for two subjects after a single IV dose.
+Pass the fit's `ObservationModels` directly to `RegionalModel::from_equation` to inspect individual log likelihoods over a parameter range. Each scored output needs a fixed assay model because the calculation prepares its standard deviation at the recorded concentration or quantification limit. Outputs marked `ObservationModel::PredictOnly` contribute no likelihood.
+
+```rust
+use pmcore::regions::{Integration, RegionalModel};
+let regions = RegionalModel::from_equation(
+    &equation, &data, &models, Integration::default(),
+)?;
+```
+
+The [example](../examples/regions.rs) shows both operations for two subjects after a single IV dose.
 
 ```sh
 cargo run --example regions

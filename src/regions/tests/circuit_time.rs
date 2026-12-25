@@ -1,6 +1,6 @@
 //! Temporal variation in an ordered transfer integral must survive both
 //! parameter differentiation and the time-discretization enclosure.
-use crate::observation::AssayErrorModels;
+use crate::observation::ObservationModels;
 use crate::regions::{Interval as I, RegionalModel};
 use pharmsol::{Data, Subject, SubjectBuilderExt};
 
@@ -574,7 +574,7 @@ out(distal) = z/ratio
         .observation(1., 0., "lead")
         .observation(1., 0., "distal")
         .build();
-    let mut err = AssayErrorModels::new();
+    let mut err = ObservationModels::new();
     for label in ["lead", "distal"] {
         err = err.add(label, super::fixed(1.)).unwrap();
     }

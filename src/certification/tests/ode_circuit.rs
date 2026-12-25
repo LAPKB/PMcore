@@ -7,7 +7,7 @@ use faer::Mat;
 use rayon::ThreadPoolBuilder;
 use std::f64::consts::TAU;
 
-fn errors(sd: f64) -> Result<AssayErrorModels> {
+fn errors(sd: f64) -> Result<ObservationModels> {
     support::fixed(&["first", "second"], sd)
 }
 fn options(boxes: usize) -> certification::OdeOptions {

@@ -250,10 +250,9 @@ impl NPPredictions {
         theta: &Theta,
         w: &Weights,
         posterior: &Posterior,
-        error_models: &(impl Clone + Into<ObservationModels>),
+        models: &ObservationModels,
         grid: PredictionGrid,
     ) -> Result<Self> {
-        let models = error_models.clone().into();
         models.validate(equation)?;
         let data = grid.expand(data)?;
         let subjects = data.subjects();
@@ -322,10 +321,10 @@ impl NPPredictions {
                         pop_median: pop_median[j],
                         post_mean: posterior_mean[j],
                         post_median: posterior_median[j],
-                        pop_mean_var: prediction_variance(&models, p, pop_mean[j]),
-                        pop_median_var: prediction_variance(&models, p, pop_median[j]),
-                        post_mean_var: prediction_variance(&models, p, posterior_mean[j]),
-                        post_median_var: prediction_variance(&models, p, posterior_median[j]),
+                        pop_mean_var: prediction_variance(models, p, pop_mean[j]),
+                        pop_median_var: prediction_variance(models, p, pop_median[j]),
+                        post_mean_var: prediction_variance(models, p, posterior_mean[j]),
+                        post_median_var: prediction_variance(models, p, posterior_median[j]),
                     })
                     .collect())
             })

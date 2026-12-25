@@ -40,7 +40,6 @@ pub trait Algorithm<E: Equation, F: Framework> {
 
 // Module organization for algorithm types
 pub mod nonparametric;
-pub mod parametric;
 
 impl<E: Equation, F: Framework> EstimationProblem<E, F> {
     /// Consumes the problem and an algorithm, runs the fit to
@@ -120,6 +119,8 @@ pub enum StopReason {
     NoImprovement,
     /// An earlier feasible law was recovered after a failed final check.
     VerificationLimit,
+    /// A numerical failure prevented the estimator from finishing a step.
+    NumericalFailure,
 }
 
 #[test]
@@ -148,6 +149,7 @@ impl std::fmt::Display for StopReason {
             StopReason::VerificationLimit => "verification limit reached",
             StopReason::StopFile => "stop file detected",
             StopReason::Aborted => "aborted",
+            StopReason::NumericalFailure => "numerical failure",
         };
         f.write_str(reason)
     }

@@ -37,7 +37,6 @@ pub fn inputs<E: Equation>(
     errors: &ObservationModels,
     prior: &Theta,
 ) -> Result<bool> {
-    let errors = errors.require_assays()?;
     let meta = equation
         .metadata()
         .context("Likelihood bounds require equation metadata")?;
@@ -46,11 +45,8 @@ pub fn inputs<E: Equation>(
         meta.parameter_names() == prior.param_names(),
         "Likelihood bounds require prior parameters in equation order"
     );
-    crate::observation::validate_output_labels(equation, errors.labels())?;
-    ensure!(
-        errors.iter().all(|(_, m)| !m.optimize()),
-        "Likelihood bounds require fixed assay factors"
-    );
+    errors.validate(equation)?;
+    errors.require_fixed_assays()?;
     Ok(analytical)
 }
 
@@ -63,8 +59,8 @@ pub fn regional_model<E: Equation>(
     integration: Integration,
 ) -> Result<(RegionalModel, bool)> {
     let analytical = inputs(equation, errors, prior)?;
-    let model = RegionalModel::from_equation(equation, data, errors.require_assays()?, integration)
-        .map_err(|error| {
+    let model =
+        RegionalModel::from_equation(equation, data, errors, integration).map_err(|error| {
             if equation.regional_source().is_none() {
                 anyhow::Error::from(error)
                     .context("Likelihood bounds need a supported ode!, analytical! or DSL equation")

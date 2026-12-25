@@ -1,4 +1,4 @@
-use crate::observation::AssayErrorModels;
+use crate::observation::ObservationModels;
 use crate::regions::{Interval as I, RegionalModel};
 use pharmsol::{Censor, Data, Subject, SubjectBuilderExt};
 
@@ -16,7 +16,7 @@ out(biomarker) = z
 "#;
 const D: [(f64, f64); 4] = [(0.25, 2.), (0.75, 1.25), (0.5, 2.), (0.25, 1.)];
 fn model(source: &str) -> RegionalModel {
-    let mut assays = AssayErrorModels::new();
+    let mut assays = ObservationModels::new();
     for label in ["cp", "biomarker"] {
         assays = assays.add(label, super::fixed(0.25)).unwrap();
     }

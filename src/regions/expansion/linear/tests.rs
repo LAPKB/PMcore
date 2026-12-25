@@ -4,7 +4,7 @@ use super::*;
 // A synthetic staggered cohort exercises reuse across subjects, variable
 // doses, moving clocks, predicted outputs and per-reading fixed assays.
 fn cohort(count: usize, phases: usize) -> crate::regions::RegionalModel {
-    use crate::observation::{AssayErrorModel, AssayErrorModels};
+    use crate::observation::{Coefficient, ObservationModel, ObservationModels};
     use pharmsol::{Data, ErrorPoly, Subject, SubjectBuilderExt};
     let src = r#"
 name = repeated
@@ -30,10 +30,13 @@ out(y) = right / scale
             s.build()
         })
         .collect();
-    let e = AssayErrorModels::new()
+    let e = ObservationModels::new()
         .add(
             "y",
-            AssayErrorModel::additive_fixed(ErrorPoly::new(0.7, 0.11, 0., 0.), 0.),
+            ObservationModel::AssayAdditive {
+                poly: ErrorPoly::new(0.7, 0.11, 0., 0.),
+                lambda: Coefficient::Fixed(0.),
+            },
         )
         .unwrap();
     crate::regions::RegionalModel::new(src, &Data::new(subjects), &e, Default::default()).unwrap()
@@ -70,7 +73,7 @@ fn regional_scores_cover_the_center_and_its_gradient() {
 
 #[test]
 fn omitted_scale_before_direct_lag_restores_full_derivative_order() {
-    use crate::observation::{AssayErrorModel, AssayErrorModels};
+    use crate::observation::{Coefficient, ObservationModel, ObservationModels};
     use crate::regions::{OdeScale, RegionalModel};
     use pharmsol::{Data, ErrorPoly, Subject, SubjectBuilderExt};
     let src = r#"
@@ -89,10 +92,13 @@ out(y) = right / scale
         .observation(120.5, 0.1, "y")
         .observation(122., 0.2, "y")
         .build()]);
-    let errors = AssayErrorModels::new()
+    let errors = ObservationModels::new()
         .add(
             "y",
-            AssayErrorModel::additive_fixed(ErrorPoly::new(1.2, 0., 0., 0.), 0.),
+            ObservationModel::AssayAdditive {
+                poly: ErrorPoly::new(1.2, 0., 0., 0.),
+                lambda: Coefficient::Fixed(0.),
+            },
         )
         .unwrap();
     let model = RegionalModel::new(src, &data, &errors, Default::default()).unwrap();

@@ -1,4 +1,4 @@
-use crate::observation::AssayErrorModels;
+use crate::observation::ObservationModels;
 use crate::regions::RegionalModel;
 use pharmsol::{prelude::*, Cache, Parameters};
 
@@ -67,7 +67,7 @@ fn matching_metadata_does_not_identify_the_equations() {
         RegionalModel::from_equation(
             &other,
             &Data::new(vec![]),
-            &AssayErrorModels::new(),
+            &ObservationModels::new(),
             Default::default()
         ),
         Err(crate::regions::RegionError::Unsupported(_))
@@ -91,7 +91,7 @@ fn compare<const N: usize>(
         .unwrap()
         .flat_predictions()
         .to_vec();
-    let mut errors = AssayErrorModels::new();
+    let mut errors = ObservationModels::new();
     for &output in outputs {
         errors = errors.add(output, super::fixed(1.)).unwrap();
     }

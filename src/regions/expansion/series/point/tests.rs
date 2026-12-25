@@ -161,7 +161,7 @@ fn incoming_last_channel_survives_each_packing_boundary() {
 
 #[test]
 fn delayed_bolus_and_nonlinear_inhibition_match_the_exact_trajectory_likelihood() {
-    use crate::observation::{AssayErrorModel, AssayErrorModels};
+    use crate::observation::{Coefficient, ObservationModel, ObservationModels};
     use crate::regions::RegionalModel;
     use pharmsol::{Data, ErrorPoly, Subject, SubjectBuilderExt};
     let source = r#"
@@ -175,10 +175,13 @@ dx(depot) = bolus(load) - 0.5 * depot
 dx(response) = turnover * (10.0 / (1.0 + pow(max(depot, 0.0), degree)) - response)
 out(marker) = response
 "#;
-    let errors = AssayErrorModels::new()
+    let errors = ObservationModels::new()
         .add(
             "marker",
-            AssayErrorModel::additive_fixed(ErrorPoly::new(1., 0., 0., 0.), 0.),
+            ObservationModel::AssayAdditive {
+                poly: ErrorPoly::new(1., 0., 0., 0.),
+                lambda: Coefficient::Fixed(0.),
+            },
         )
         .unwrap();
     let times = [0., 0.125, 0.25, 0.5, 1., 2., 4., 8.];

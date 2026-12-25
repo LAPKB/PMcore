@@ -1,5 +1,5 @@
 use super::*;
-use crate::prelude::{AssayErrorModel, AssayErrorModels, Data, ErrorPoly, Subject};
+use crate::prelude::{Coefficient, Data, ErrorPoly, ObservationModel, ObservationModels, Subject};
 use pharmsol::SubjectBuilderExt;
 #[test]
 fn scale_split_respects_zero_and_honors_relative_width() {
@@ -24,11 +24,14 @@ dx(x) = bolus(iv)-k*x
 out(lead) = 1.0e150*x/v
 out(second) = 1.0e150*x/(v*r)
 "#;
-    let mut err = AssayErrorModels::new();
+    let mut err = ObservationModels::new();
     for label in ["lead", "second"] {
         err = err.add(
             label,
-            AssayErrorModel::additive_fixed(ErrorPoly::new(1., 0., 0., 0.), 0.),
+            ObservationModel::AssayAdditive {
+                poly: ErrorPoly::new(1., 0., 0., 0.),
+                lambda: Coefficient::Fixed(0.),
+            },
         )?;
     }
     let data = Data::new(vec![Subject::builder("p")

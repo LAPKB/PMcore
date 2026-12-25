@@ -1,5 +1,5 @@
 //! Patient-level assay caps in the ordinary regional API.
-use crate::observation::{AssayErrorModel as Error, AssayErrorModels as Errors};
+use crate::observation::{ObservationModel as Error, ObservationModels as Errors};
 use crate::regions::{Interval as I, RegionError, RegionalModel};
 use pharmsol::{Censor, Data, ErrorPoly, Subject, SubjectBuilderExt};
 
@@ -23,7 +23,7 @@ fn model(src: &str, patients: Vec<Subject>) -> RegionalModel {
     let assay = super::fixed(2.);
     let mut errors = Errors::new().add("cp", assay).unwrap();
     if src.contains("out(aux)") {
-        errors = errors.add("aux", Error::None).unwrap();
+        errors = errors.add("aux", Error::PredictOnly).unwrap();
     }
     RegionalModel::new(src, &Data::new(patients), &errors, Default::default()).unwrap()
 }

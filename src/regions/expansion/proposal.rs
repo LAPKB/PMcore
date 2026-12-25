@@ -590,14 +590,17 @@ fn log_phi(z: f64) -> (f64, f64, f64) {
 #[cfg(test)]
 mod readout_memory {
     use super::*;
-    use crate::observation::{AssayErrorModel as Error, AssayErrorModels as Errors};
+    use crate::observation::{Coefficient, ObservationModel as Error, ObservationModels as Errors};
     use pharmsol::{Data, ErrorPoly, Subject, SubjectBuilderExt};
 
     fn fixed(source: &str, data: Data, label: &str) -> RegionalModel {
         let errors = Errors::new()
             .add(
                 label,
-                Error::additive_fixed(ErrorPoly::new(0.2, 0., 0., 0.), 0.),
+                Error::AssayAdditive {
+                    poly: ErrorPoly::new(0.2, 0., 0., 0.),
+                    lambda: Coefficient::Fixed(0.),
+                },
             )
             .unwrap();
         RegionalModel::new(source, &data, &errors, Default::default()).unwrap()

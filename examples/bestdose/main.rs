@@ -41,9 +41,12 @@ fn main() -> Result<()> {
         .add("ke", 0.001, 3.0)
         .add("v", 25.0, 250.0);
 
-    let ems = AssayErrorModels::new().add(
+    let ems = ObservationModels::new().add(
         "cp",
-        AssayErrorModel::additive(ErrorPoly::new(0.0, 0.20, 0.0, 0.0), 0.0),
+        ObservationModel::AssayAdditive {
+            poly: ErrorPoly::new(0.0, 0.20, 0.0, 0.0),
+            lambda: Coefficient::Estimate(0.0),
+        },
     )?;
 
     // Load the population distribution (support points + weights) from the local CSV.
@@ -68,7 +71,7 @@ fn main() -> Result<()> {
 /// against that posterior.
 fn concentration_target<E: Equation + EquationMetadataSource + Send + 'static>(
     eq: &E,
-    ems: &AssayErrorModels,
+    ems: &ObservationModels,
     theta: &Theta,
 ) -> Result<()> {
     println!("════════════════════════════════════════════════════════");

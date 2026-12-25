@@ -1,8 +1,8 @@
-//! Outputs marked [`AssayErrorModel::None`] are predicted but not fitted.
+//! Outputs marked [`ObservationModel::PredictOnly`] are predicted but not fitted.
 //!
 //! A dataset can keep observations of outputs that are not being fitted, such
 //! as a metabolite that will be added later or an AUC output without an error
-//! polynomial. When the output is explicitly marked [`AssayErrorModel::None`],
+//! polynomial. When the output is explicitly marked [`ObservationModel::PredictOnly`],
 //! those observations are still predicted and returned, but contribute nothing
 //! to the likelihood. An observed output with no entry at all is an error, so a
 //! misspelled or renamed label cannot silently drop out of the fit.
@@ -12,7 +12,7 @@ use pharmsol::prelude::*;
 use pharmsol::Predictions;
 use pmcore::{
     likelihood::{log_likelihood_matrix, log_likelihood_subject, predict_and_score},
-    observation::{AssayErrorModel, AssayErrorModels, ObservationError, ObservationModels},
+    observation::{Coefficient, ObservationError, ObservationModel, ObservationModels},
 };
 
 fn cp_auc_ode() -> equation::ODE {
@@ -49,21 +49,24 @@ fn subject(auc: Option<[f64; 2]>) -> Subject {
     }
 }
 
-fn cp_error_model() -> AssayErrorModel {
-    AssayErrorModel::additive(ErrorPoly::new(0.5, 0.1, 0.0, 0.0), 0.0)
+fn cp_error_model() -> ObservationModel {
+    ObservationModel::AssayAdditive {
+        poly: ErrorPoly::new(0.5, 0.1, 0.0, 0.0),
+        lambda: Coefficient::Estimate(0.0),
+    }
 }
 
 /// Only `cp` has an error model; `auc` has no entry.
-fn cp_only() -> AssayErrorModels {
-    AssayErrorModels::new()
+fn cp_only() -> ObservationModels {
+    ObservationModels::new()
         .add("cp", cp_error_model())
         .expect("cp error model")
 }
 
-/// `cp` has an error model; `auc` is explicitly [`AssayErrorModel::None`].
-fn auc_none() -> AssayErrorModels {
+/// `cp` has an error model; `auc` is explicitly [`ObservationModel::PredictOnly`].
+fn auc_none() -> ObservationModels {
     cp_only()
-        .add("auc", AssayErrorModel::None)
+        .add("auc", ObservationModel::PredictOnly)
         .expect("auc error model")
 }
 
@@ -73,13 +76,13 @@ fn ode_parameters(model: &equation::ODE) -> Parameters {
 
 /// The log-likelihood of the `cp` observations alone, scored by hand.
 fn cp_log_likelihood(predictions: &[Prediction]) -> f64 {
-    let fitted = cp_only();
+    let fitted = cp_error_model();
     predictions
         .iter()
         .filter(|prediction| prediction.outeq().as_str() == "cp")
         .map(|prediction| {
             let observation = prediction.observation().expect("cp is observed");
-            let sigma = fitted.sigma(prediction).expect("cp is fitted");
+            let sigma = fitted.sigma(prediction).unwrap().expect("cp is fitted");
             let z = (observation - prediction.prediction()) / sigma;
             -0.5 * z * z - sigma.ln() - 0.5 * (2.0 * std::f64::consts::PI).ln()
         })
@@ -91,7 +94,7 @@ fn predicted_only_output_is_returned_and_contributes_zero() -> anyhow::Result<()
     let ode = cp_auc_ode();
     let parameters = ode_parameters(&ode);
     let patient = subject(Some([30., 60.]));
-    let models = ObservationModels::try_from(&auc_none())?;
+    let models = auc_none();
     let (predictions, ll) = predict_and_score(&ode, &patient, &parameters, &models)?;
     let rows = predictions.predictions();
     assert_eq!(rows.len(), 5);
@@ -111,7 +114,7 @@ fn predicted_only_output_is_returned_and_contributes_zero() -> anyhow::Result<()
         log_likelihood_matrix(&ode, &Data::new(vec![patient]), &sites, &models, false)?[[0, 0]],
         ll
     );
-    let without = log_likelihood_subject(&ode, &subject(None), &parameters, &cp_only().into())?;
+    let without = log_likelihood_subject(&ode, &subject(None), &parameters, &cp_only())?;
     assert_relative_eq!(without, ll, max_relative = 1e-5);
     Ok(())
 }
@@ -121,7 +124,7 @@ fn undeclared_outputs_and_observed_outputs_without_models_are_distinct_errors() 
 {
     fn check<E: Equation>(eq: &E, parameters: &Parameters) -> anyhow::Result<()> {
         let patient = subject(Some([30., 60.]));
-        let only = ObservationModels::try_from(&cp_only())?;
+        let only = cp_only();
         let missing = |res: Result<f64, ObservationError>| {
             assert!(
                 matches!(res,Err(ObservationError::MissingModel(ref label)) if label.as_str()=="auc"),
@@ -149,7 +152,7 @@ fn undeclared_outputs_and_observed_outputs_without_models_are_distinct_errors() 
         assert!(log_likelihood_subject(eq, &missing_auc, parameters, &only)?.is_finite());
         let undeclared = auc_none().add("metabolite", cp_error_model())?;
         assert!(
-            matches!(log_likelihood_subject(eq,&patient,parameters,&undeclared.into()),
+            matches!(log_likelihood_subject(eq,&patient,parameters,&undeclared),
             Err(ObservationError::Simulation(PharmsolError::UnknownOutputLabel{label,..})) if label=="metabolite")
         );
         Ok(())

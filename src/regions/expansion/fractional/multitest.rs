@@ -1,6 +1,6 @@
 //! Synthetic fixed schedules with mixed infusions.
 use super::I;
-use crate::observation::{AssayErrorModel as Error, AssayErrorModels as Errors};
+use crate::observation::{Coefficient, ObservationModel as Error, ObservationModels as Errors};
 use crate::regions::RegionalModel;
 use pharmsol::{Data, ErrorPoly, Subject, SubjectBuilderExt};
 
@@ -41,7 +41,10 @@ fn make() -> RegionalModel {
     let errors = Errors::new()
         .add(
             "cp",
-            Error::additive_fixed(ErrorPoly::new(1., 0., 0., 0.), 0.),
+            Error::AssayAdditive {
+                poly: ErrorPoly::new(1., 0., 0., 0.),
+                lambda: Coefficient::Fixed(0.),
+            },
         )
         .unwrap();
     RegionalModel::new(ODE, &Data::new(subjects), &errors, Default::default()).unwrap()

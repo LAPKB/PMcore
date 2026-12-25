@@ -9,7 +9,6 @@ use crate::estimation::nonparametric::{
     CycleLog, NPPredictions, Posterior, PredictionGrid, Psi, Theta, Weights,
 };
 
-use crate::observation::AssayErrorModels;
 use pharmsol::Data;
 
 /// Fitted population and diagnostics for a nonparametric estimate.
@@ -20,7 +19,7 @@ use pharmsol::Data;
 pub struct NonParametricResult<E: Equation> {
     equation: E,
     data: Data,
-    error_models: ObservationModels,
+    observation_models: ObservationModels,
     prior: Theta,
     theta: Theta,
     psi: Psi,
@@ -38,7 +37,7 @@ impl<E: Equation> NonParametricResult<E> {
     pub(crate) fn new(
         equation: E,
         data: Data,
-        error_models: impl Into<ObservationModels>,
+        observation_models: ObservationModels,
         prior: Theta,
         theta: Theta,
         psi: Psi,
@@ -51,7 +50,7 @@ impl<E: Equation> NonParametricResult<E> {
         Ok(Self {
             equation,
             data,
-            error_models: error_models.into(),
+            observation_models,
             prior,
             theta,
             psi,
@@ -138,7 +137,7 @@ impl<E: Equation> NonParametricResult<E> {
             self.equation,
             self.data,
             self.theta,
-            self.error_models,
+            self.observation_models,
         )?
         .fit_with(algorithm)
     }
@@ -153,12 +152,7 @@ impl<E: Equation> NonParametricResult<E> {
 
     /// All fitted and prediction-only output declarations with their current coefficients.
     pub fn observation_models(&self) -> &ObservationModels {
-        &self.error_models
-    }
-
-    /// Legacy assay entries only. Use [Self::observation_models] for all outputs.
-    pub fn error_models(&self) -> &AssayErrorModels {
-        self.observation_models().assays()
+        &self.observation_models
     }
 
     /// Compute the posterior probabilities on demand from [`Psi`] and the
@@ -189,7 +183,7 @@ impl<E: Equation> NonParametricResult<E> {
             &self.theta,
             &self.weights,
             posterior,
-            &self.error_models,
+            &self.observation_models,
             grid,
         )
     }
@@ -374,7 +368,7 @@ impl<E: Equation> NonParametricResult<E> {
 
         let view = NonParametricResultJson {
             data: &self.data,
-            error_models: &self.error_models,
+            observation_models: &self.observation_models,
             prior: &self.prior,
             theta: &self.theta,
             psi: &self.psi,
@@ -442,8 +436,7 @@ impl<E: Equation> NonParametricResult<E> {
 #[derive(Serialize)]
 struct NonParametricResultJson<'a> {
     data: &'a Data,
-    #[serde(serialize_with = "ObservationModels::serialize_fit")]
-    error_models: &'a ObservationModels,
+    observation_models: &'a ObservationModels,
     prior: &'a Theta,
     theta: &'a Theta,
     psi: &'a Psi,
@@ -459,7 +452,7 @@ struct NonParametricResultJson<'a> {
 #[cfg(test)]
 mod tests {
     use crate::algorithms::nonparametric::testing::{
-        data, equation, error_models, parameters, problem,
+        data, equation, observation_models, parameters, problem,
     };
     use crate::prelude::*;
 
@@ -469,7 +462,7 @@ mod tests {
         points: usize,
     ) -> anyhow::Result<EstimationProblem<ODE, NonParametric>> {
         let prior = Theta::sobol_with_seed(&parameters(), points, 42)?;
-        EstimationProblem::nonparametric(equation(), data, prior, error_models())
+        EstimationProblem::nonparametric(equation(), data, prior, observation_models())
     }
 
     #[test]
@@ -560,29 +553,18 @@ mod tests {
 
         // First observation: the output's default error polynomial, evaluated
         // at each summary prediction
-        let em = result.error_models();
+        let cp = result.observation_models().get("cp").unwrap();
+        let lambda = cp.assay_factor().unwrap().value();
+        let variance = |y: f64| (0.5 * y).powi(2) + lambda.powi(2);
         let r = &rows[0];
-        assert!(close(
-            r.pop_mean_var(),
-            em.variance_from_value("cp", r.pop_mean()).unwrap()
-        ));
-        assert!(close(
-            r.pop_median_var(),
-            em.variance_from_value("cp", r.pop_median()).unwrap()
-        ));
-        assert!(close(
-            r.post_mean_var(),
-            em.variance_from_value("cp", r.post_mean()).unwrap()
-        ));
-        assert!(close(
-            r.post_median_var(),
-            em.variance_from_value("cp", r.post_median()).unwrap()
-        ));
+        assert!(close(r.pop_mean_var(), variance(r.pop_mean())));
+        assert!(close(r.pop_median_var(), variance(r.pop_median())));
+        assert!(close(r.post_mean_var(), variance(r.post_mean())));
+        assert!(close(r.post_median_var(), variance(r.post_median())));
         assert!((r.post_mean_sd().unwrap() - r.post_mean_var().unwrap().sqrt()).abs() <= 1e-12);
 
         // Second observation: the observation's own polynomial (c0 = 1) is used,
         // so sigma^2 = 1 + lambda^2 regardless of the prediction
-        let lambda = em.factor("cp").unwrap();
         let expected = 1.0 + lambda.powi(2);
         let r = &rows[1];
         assert!(close(r.pop_mean_var(), expected));
@@ -684,7 +666,7 @@ mod tests {
         assert!((objf - result.objf()).abs() < 1e-9);
         for key in [
             "data",
-            "error_models",
+            "observation_models",
             "prior",
             "theta",
             "psi",

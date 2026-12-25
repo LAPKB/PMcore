@@ -321,7 +321,7 @@ pub(crate) fn calculate_psi(
     equation: &impl Equation,
     subjects: &Data,
     theta: &Theta,
-    error_models: &ObservationModels,
+    observation_models: &ObservationModels,
     progress: bool,
 ) -> Result<Psi> {
     let tm = theta.matrix();
@@ -331,7 +331,7 @@ pub(crate) fn calculate_psi(
         equation,
         subjects,
         &theta_ndarray,
-        error_models,
+        observation_models,
         logs.as_mut(),
         progress,
     )?;

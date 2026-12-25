@@ -12,31 +12,6 @@ pub trait FitResult {
     fn individual_summaries(&self) -> Vec<IndividualSummary>;
 }
 
-// TODO: Implement ParametricResult once parametric fitting is available.
-#[derive(Debug)]
-#[allow(unused)]
-pub struct ParametricResult<E: Equation> {
-    _phantom: std::marker::PhantomData<E>,
-}
-
-impl<E: Equation> FitResult for ParametricResult<E> {
-    fn objf(&self) -> f64 {
-        unimplemented!("Parametric result not yet implemented")
-    }
-    fn converged(&self) -> bool {
-        unimplemented!()
-    }
-    fn summary(&self) -> FitSummary {
-        unimplemented!()
-    }
-    fn population_summary(&self) -> PopulationSummary {
-        unimplemented!()
-    }
-    fn individual_summaries(&self) -> Vec<IndividualSummary> {
-        unimplemented!()
-    }
-}
-
 use crate::estimation::nonparametric;
 
 impl<E: Equation> FitResult for NonParametricResult<E> {

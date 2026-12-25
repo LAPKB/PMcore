@@ -1,5 +1,5 @@
 use super::{super::op, *};
-use crate::observation::{AssayErrorModel, AssayErrorModels};
+use crate::observation::{Coefficient, ObservationModel, ObservationModels};
 use crate::regions::RegionalModel;
 use pharmsol::{Data, ErrorPoly, Subject, SubjectBuilderExt};
 
@@ -20,10 +20,13 @@ dx(dummy) = 0
 out(logratio) = ln((u*{c} + (1-u)*(v*{b} + (1-v)*{a}))/size)
 "#
     );
-    let assay = AssayErrorModels::new()
+    let assay = ObservationModels::new()
         .add(
             "logratio",
-            AssayErrorModel::additive_fixed(ErrorPoly::new(0.35, 0., 0., 0.), 0.),
+            ObservationModel::AssayAdditive {
+                poly: ErrorPoly::new(0.35, 0., 0., 0.),
+                lambda: Coefficient::Fixed(0.),
+            },
         )
         .unwrap();
     let data = Data::new(vec![Subject::builder("p")

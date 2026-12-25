@@ -1,5 +1,5 @@
 //! Synthetic tests against closed-form trajectories and the native JIT.
-use crate::observation::{AssayErrorModel as Error, AssayErrorModels as Errors};
+use crate::observation::{Coefficient, ObservationModel as Error, ObservationModels as Errors};
 use crate::regions::{RegionError, RegionalModel};
 use pharmsol::{
     dsl::{compile_module_source_to_runtime, CompiledRuntimeModel},
@@ -77,10 +77,13 @@ fn inputs() -> (Subject, Errors) {
     let errors = Errors::new()
         .add(
             "cp",
-            Error::proportional_fixed(ErrorPoly::new(1., 0.25, 0., 0.), 2.),
+            Error::AssayProportional {
+                poly: ErrorPoly::new(1., 0.25, 0., 0.),
+                gamma: Coefficient::Fixed(2.),
+            },
         )
         .unwrap()
-        .add("aux", Error::None)
+        .add("aux", Error::PredictOnly)
         .unwrap();
     (subject, errors)
 }
@@ -113,10 +116,7 @@ fn moving_bolus_covariates_resets_and_observation_errors() {
                 "{p:?}, expected {prediction}"
             );
         }
-        let expected = crate::observation::ObservationModels::try_from(&errors)
-            .unwrap()
-            .log_likelihood(actual.predictions())
-            .unwrap();
+        let expected = errors.log_likelihood(actual.predictions()).unwrap();
         let score = region.ode_values(&[d]).unwrap().0[0];
         assert!(
             (score.midpoint() - expected).abs() < 1e-4,
@@ -258,15 +258,15 @@ fn gaussian_normalization_does_not_require_a_representable_variance() {
         let errors = Errors::new()
             .add(
                 "cp",
-                Error::proportional_fixed(ErrorPoly::new(a, 0., 0., 0.), 1.),
+                Error::AssayProportional {
+                    poly: ErrorPoly::new(a, 0., 0., 0.),
+                    gamma: Coefficient::Fixed(1.),
+                },
             )
             .unwrap();
         let regional = RegionalModel::new(source, &data, &errors, Default::default()).unwrap();
         let actual = replay(&native, &subject, "a", a);
-        let observed = crate::observation::ObservationModels::try_from(&errors)
-            .unwrap()
-            .log_likelihood(&actual.predictions()[..1])
-            .unwrap();
+        let observed = errors.log_likelihood(&actual.predictions()[..1]).unwrap();
         let score = regional.ode_values(&[a]).unwrap().0[0];
         let exact = -0.5 * (std::f64::consts::TAU.ln() + 1.) - a.ln();
         assert!(score.contains(exact), "a={a} {score:?} excludes {exact}");

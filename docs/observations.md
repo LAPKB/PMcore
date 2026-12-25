@@ -48,11 +48,23 @@ fn main() -> anyhow::Result<()> {
 
 PMcore returns a `Result`. Invalid labels and simulation errors propagate to the caller. A valid observation with probability zero gives a log likelihood of negative infinity. Exponentiate only if a probability or density is needed.
 
-## Existing declarations
+## Declaring measurement errors
 
-Import `AssayErrorModel`, `AssayErrorModels`, `ResidualErrorModel`, `ResidualErrorModels` and `Factor` from `pmcore::prelude`. `ObservationModels::try_from(&errors)?` converts either collection. Existing assay declarations still pass directly to nonparametric estimation. Read `fit.observation_models()` for all outputs. The legacy `fit.error_models()` accessor returns only the assay-compatible entries.
+Use `ObservationModels` for both estimation frameworks. Give each measured output one model. Choose `Coefficient::Fixed(x)` for a known value or `Coefficient::Estimate(x)` to start estimation at `x` when the estimator supports it. Read the fitted values with `fit.observation_models()`.
+
+```rust
+use pmcore::prelude::*;
+
+let models = ObservationModels::new()
+    .add("cp", ObservationModel::Proportional {
+        fraction: Coefficient::Estimate(0.2),
+    })?
+    .add("auc", ObservationModel::PredictOnly)?;
+```
+
+Pass this collection to the parametric builder with `.observation_models(models)`. For nonparametric estimation use a fixed residual fraction, or use an assay model as in the first example. Regional calculations accept the same collection and require fixed assay coefficients on every scored output.
 
 - Record-specific Pmetrics C0–C3 coefficients override the output polynomial. pharmsol preserves them as `ErrorPoly` together with the censoring flag. PMcore evaluates the polynomial at the recorded concentration or quantification limit.
-- Residual models use the predicted value. `ResidualErrorModel::exponential` assumes the measurements and predictions are already log transformed. Use `ObservationModel::LogNormal` for untransformed concentrations.
+- Residual models use the predicted value. Use `ObservationModel::Constant` for measurements and predictions already on the log scale. Use `ObservationModel::LogNormal` for untransformed concentrations.
 - A missing measurement contributes zero to the log likelihood. Mark an output `ObservationModel::PredictOnly` to retain its predictions while excluding its measurements. An observed output with no declaration is an error.
 - NPAG and NPOD can estimate assay factors. Nonparametric residual coefficients must be fixed. Post-fit likelihood bounds require fixed assay errors.

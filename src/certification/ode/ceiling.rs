@@ -114,7 +114,8 @@ mod tests {
     #[test]
     fn intersect_physical_price_with_patient_assay_peaks() -> anyhow::Result<()> {
         use crate::prelude::{
-            AssayErrorModel, AssayErrorModels, Data, ErrorPoly, Subject, SubjectBuilderExt,
+            Coefficient, Data, ErrorPoly, ObservationModel, ObservationModels, Subject,
+            SubjectBuilderExt,
         };
         use pharmsol::Censor;
 
@@ -125,8 +126,11 @@ mod tests {
                 .censored_observation(1., 1., "cp", Censor::BLOQ)
                 .build(),
         ]);
-        let assay = AssayErrorModel::additive_fixed(ErrorPoly::new(2., 0., 0., 0.), 0.);
-        let errors = AssayErrorModels::new().add("cp", assay)?;
+        let assay = ObservationModel::AssayAdditive {
+            poly: ErrorPoly::new(2., 0., 0., 0.),
+            lambda: Coefficient::Fixed(0.),
+        };
+        let errors = ObservationModels::new().add("cp", assay)?;
         let model = RegionalModel::new(src, &data, &errors, Default::default())?;
         let q = [0.; 2];
         let price = verify::from_maximum(10., &q).unwrap();

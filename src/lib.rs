@@ -11,10 +11,9 @@
 //!
 //! You can also write your own: see [algorithms::nonparametric].
 //!
-//! ## Parametric Algorithms (planned)
-//! Represent the population distribution with a parametric form (e.g. a normal distribution) and
-//! estimate the parameters of that distribution. This family is not yet implemented; the API is
-//! present but calling it will panic until a solver (SAEM) is available.
+//! ## Parametric algorithms
+//! Build a parametric problem with [estimation::EstimationProblem::parametric].
+//! An external estimator implements [algorithms::Algorithm] for [estimation::Parametric].
 //!
 //! # Public Interface
 //!
@@ -71,21 +70,17 @@ pub mod prelude {
     pub use super::Result;
     pub use crate::algorithms;
     pub use crate::algorithms::{Algorithm, StopReason};
-    pub use crate::observation::{
-        AssayErrorModel, AssayErrorModels, Coefficient, Factor, ObservationModel,
-        ObservationModels, ResidualErrorModel, ResidualErrorModels,
-    };
+    pub use crate::observation::{Coefficient, ObservationModel, ObservationModels};
 
     pub use crate::estimation::NonParametric;
     pub use crate::estimation::Parametric;
     pub use crate::estimation::{
-        EstimationProblem, NonParametricAlgorithm, ParametricAlgorithm, NCNPAG, NPAG, NPMAP, NPOD,
-        SAEM,
+        EstimationProblem, NonParametricAlgorithm, NCNPAG, NPAG, NPMAP, NPOD,
     };
 
     // The former names of the algorithms
     #[allow(deprecated)]
-    pub use crate::estimation::{NcnpagConfig, NpagConfig, NpmapConfig, NpodConfig, SaemConfig};
+    pub use crate::estimation::{NcnpagConfig, NpagConfig, NpmapConfig, NpodConfig};
 
     pub use crate::model::parameter_space::{
         BoundedParameter, Parameter, ParameterScale, ParameterSpace, UnboundedParameter,
@@ -118,9 +113,6 @@ pub mod prelude {
         pub use pharmsol::prelude::simulator::*;
     }
     pub mod data {
-        pub use crate::observation::{
-            AssayErrorModel, AssayErrorModels, ResidualErrorModel, ResidualErrorModels,
-        };
         pub use pharmsol::prelude::data::*;
     }
     pub mod models {

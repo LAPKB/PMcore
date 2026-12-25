@@ -465,11 +465,14 @@ out(secondary) = b/(r*v)
                     })
                     .collect(),
             );
-            let mut err = AssayErrorModels::new();
+            let mut err = ObservationModels::new();
             for label in ["primary", "secondary"] {
                 err = err.add(
                     label,
-                    AssayErrorModel::additive_fixed(ErrorPoly::new(0.2, 0., 0., 0.), 0.),
+                    ObservationModel::AssayAdditive {
+                        poly: ErrorPoly::new(0.2, 0., 0., 0.),
+                        lambda: Coefficient::Fixed(0.),
+                    },
                 )?;
             }
             let model =

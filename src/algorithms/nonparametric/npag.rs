@@ -290,7 +290,6 @@ mod tests {
             NpmapConfig::new().into(),
             NcnpagConfig::new().into(),
         ];
-        let _: ParametricAlgorithm = SaemConfig::new().into();
         Ok(())
     }
 
@@ -336,7 +335,7 @@ mod tests {
             testing::equation(),
             testing::population(),
             Theta::sobol(&testing::parameters(), 3)?,
-            testing::error_models(),
+            testing::observation_models(),
         )?;
         let result = problem.fit_with(NPAG::new().progress(false).max_cycles(4))?;
         let cycles = result.cycle_log().cycles();

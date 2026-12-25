@@ -88,27 +88,35 @@ fn main() -> Result<()> {
     let parameters = ParameterSpace::bounded()
         .add("ke", 0.001, 3.0)
         .add("v", 25.0, 250.0);
-    let error_models = AssayErrorModels::new().add(
+    let observation_models = ObservationModels::new().add(
         "cp",
-        AssayErrorModel::additive(ErrorPoly::new(0.0, 0.5, 0.0, 0.0), 0.5),
+        ObservationModel::AssayAdditive {
+            poly: ErrorPoly::new(0.0, 0.5, 0.0, 0.0),
+            lambda: Coefficient::Estimate(0.5),
+        },
     )?;
     let problem = EstimationProblem::nonparametric(
         equation,
         data,
         Theta::sobol(&parameters, 500)?,
-        error_models,
+        observation_models,
     )?;
 
     // A custom algorithm is used like a built-in one.
     let npag = problem.clone().fit_with(NPAG::new().progress(false))?;
     let custom = problem.clone().fit_with(RandomSearch::new(42))?;
     for (name, result) in [("NPAG", &npag), ("RandomSearch", &custom)] {
+        let Some(ObservationModel::AssayAdditive { lambda, .. }) =
+            result.observation_models().get("cp")
+        else {
+            anyhow::bail!("expected an additive CP assay");
+        };
         println!(
             "{name:>12}: -2LL {:.2}, {} support points, {} cycles, lambda {:.1e}, {:?}",
             result.objf(),
             result.theta().nspp(),
             result.cycles(),
-            result.error_models().factor("cp")?,
+            lambda.value(),
             result.stop_reason(),
         );
     }

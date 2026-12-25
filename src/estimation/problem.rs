@@ -8,7 +8,6 @@ use crate::model::parameter_space::{BoundedParameter, ParameterSpace, UnboundedP
 use crate::model::{EquationMetadataSource, Model, ModelBuilder};
 
 pub trait Framework {
-    type ErrorModels;
     /// The prior that seeds the algorithm.
     ///
     /// For the non-parametric framework this is a [`Theta`] (a discrete prior
@@ -21,7 +20,6 @@ pub trait Framework {
 pub struct Parametric;
 
 impl Framework for Parametric {
-    type ErrorModels = ObservationModels;
     type Prior = ParameterSpace<UnboundedParameter>;
 }
 
@@ -29,7 +27,6 @@ impl Framework for Parametric {
 pub struct NonParametric;
 
 impl Framework for NonParametric {
-    type ErrorModels = ObservationModels;
     type Prior = Theta;
 }
 
@@ -37,20 +34,13 @@ impl Framework for NonParametric {
 pub struct EstimationProblem<E: Equation, F: Framework> {
     pub(crate) model: Model<E>,
     pub(crate) data: Data,
-    pub(crate) error_models: F::ErrorModels,
+    pub(crate) observation_models: ObservationModels,
     /// The prior that seeds the algorithm.
     ///
     /// For the non-parametric framework this is the prior [`Theta`], which also
     /// carries the parameter space. The parameter space is therefore not stored
     /// separately.
     pub(crate) prior: F::Prior,
-}
-
-impl<E: Equation, F: Framework<ErrorModels = ObservationModels>> EstimationProblem<E, F> {
-    /// The observation model declared for each output.
-    pub fn observation_models(&self) -> &ObservationModels {
-        &self.error_models
-    }
 }
 
 impl<E: Equation + EquationMetadataSource> EstimationProblem<E, NonParametric> {
@@ -61,14 +51,13 @@ impl<E: Equation + EquationMetadataSource> EstimationProblem<E, NonParametric> {
     /// from. The parameter space is taken directly from the prior, so there is
     /// no separate parameter-declaration step.
     ///
-    /// Pass [ObservationModels] or an existing [crate::observation::AssayErrorModels].
     /// NPAG and NPOD can estimate assay factors. Residual coefficients must
     /// be fixed.
     pub fn nonparametric(
         equation: E,
         data: Data,
         prior: Theta,
-        error_models: impl Into<ObservationModels>,
+        observation_models: ObservationModels,
     ) -> Result<Self> {
         let model_builder = Model::builder(equation);
 
@@ -76,9 +65,8 @@ impl<E: Equation + EquationMetadataSource> EstimationProblem<E, NonParametric> {
 
         let model = model_builder.build()?;
 
-        let error_models = error_models.into();
-        validate_observations(&model, &data, &error_models)?;
-        for (label, observation) in error_models.iter() {
+        validate_observations(&model, &data, &observation_models)?;
+        for (label, observation) in observation_models.iter() {
             if observation.estimates_residual() {
                 anyhow::bail!("nonparametric estimation requires fixed residual coefficients for output '{label}'");
             }
@@ -87,7 +75,7 @@ impl<E: Equation + EquationMetadataSource> EstimationProblem<E, NonParametric> {
         Ok(EstimationProblem {
             model,
             data,
-            error_models,
+            observation_models,
             prior,
         })
     }
@@ -104,9 +92,19 @@ impl<E: Equation, F: Framework> EstimationProblem<E, F> {
         &self.data
     }
 
-    /// The error models.
-    pub fn error_models(&self) -> &F::ErrorModels {
-        &self.error_models
+    /// The observation model declared for each output.
+    pub fn observation_models(&self) -> &ObservationModels {
+        &self.observation_models
+    }
+
+    /// Move the validated inputs into an estimator without cloning the cohort.
+    pub fn into_parts(self) -> (E, Data, ObservationModels, F::Prior) {
+        (
+            self.model.equation,
+            self.data,
+            self.observation_models,
+            self.prior,
+        )
     }
 
     /// The prior that seeds the algorithm: a [`Theta`] in the non-parametric framework.
@@ -122,7 +120,7 @@ impl<E: Equation> EstimationProblem<E, Parametric> {
             model: Model::builder(equation),
             data,
             parameters: ParameterSpace::<UnboundedParameter>::new(),
-            error_models: Vec::new(),
+            observation_models: Vec::new(),
         }
     }
 
@@ -143,7 +141,7 @@ pub struct ParametricBuilder<E: Equation> {
     model: ModelBuilder<E>,
     data: Data,
     parameters: ParameterSpace<UnboundedParameter>,
-    error_models: Vec<(String, ObservationModel)>,
+    observation_models: Vec<(String, ObservationModel)>,
 }
 
 impl<E: Equation> ParametricBuilder<E> {
@@ -163,20 +161,10 @@ impl<E: Equation> ParametricBuilder<E> {
         self
     }
 
-    /// Declare an output, accepting either a common model or a legacy residual model.
-    pub fn error_model(
-        mut self,
-        name: impl Into<String>,
-        model: impl Into<ObservationModel>,
-    ) -> Self {
-        self.error_models.push((name.into(), model.into()));
-        self
-    }
-
     /// Add the same declarations used by a nonparametric problem. Duplicate
     /// output names are rejected at build time, including across calls.
     pub fn observation_models(mut self, models: ObservationModels) -> Self {
-        self.error_models.extend(
+        self.observation_models.extend(
             models
                 .iter()
                 .map(|(name, model)| (name.to_string(), *model)),
@@ -186,22 +174,26 @@ impl<E: Equation> ParametricBuilder<E> {
 }
 
 impl<E: Equation + EquationMetadataSource> ParametricBuilder<E> {
-    pub fn build(self) -> Result<EstimationProblem<E, Parametric>> {
+    pub fn build(mut self) -> Result<EstimationProblem<E, Parametric>> {
         validate_parametric_parameters(&self.model, &self.parameters)?;
-        if self.error_models.is_empty() {
-            anyhow::bail!("at least one residual error model is required");
+        // Simulation consumes a positional vector. A named declaration may use any order.
+        self.parameters
+            .items
+            .sort_by_key(|p| self.model.parameter_index(&p.name));
+        if self.observation_models.is_empty() {
+            anyhow::bail!("at least one observation model is required");
         }
         let model = self.model.build()?;
-        let mut error_models = ObservationModels::new();
-        for (name, observation) in self.error_models {
-            error_models = error_models.add(name, observation)?;
+        let mut observation_models = ObservationModels::new();
+        for (name, observation) in self.observation_models {
+            observation_models = observation_models.add(name, observation)?;
         }
-        validate_observations(&model, &self.data, &error_models)?;
+        validate_observations(&model, &self.data, &observation_models)?;
 
         Ok(EstimationProblem {
             model,
             data: self.data,
-            error_models,
+            observation_models,
             prior: self.parameters,
         })
     }
@@ -246,6 +238,28 @@ fn validate_parametric_parameters<E: Equation + EquationMetadataSource>(
 ) -> Result<()> {
     if parameters.is_empty() {
         anyhow::bail!("at least one parameter is required for parametric models");
+    }
+
+    use crate::model::ParameterScale::*;
+    for p in parameters.iter() {
+        let valid = match p.scale {
+            Identity => p.initial.is_none_or(f64::is_finite),
+            Log => p.initial.is_none_or(|x| x.is_finite() && x > 0.),
+            Logit { lower, upper } | Probit { lower, upper } => {
+                anyhow::ensure!(
+                    lower.is_finite() && upper.is_finite() && lower < upper,
+                    "invalid bounds for parameter '{}'",
+                    p.name
+                );
+                p.initial.is_none_or(|x| x > lower && x < upper)
+            }
+        };
+        anyhow::ensure!(
+            valid,
+            "invalid initial value for parameter '{}' on the {:?} scale",
+            p.name,
+            p.scale
+        );
     }
 
     let names: Vec<String> = parameters
@@ -308,10 +322,10 @@ fn validate_parameter_declarations<E: Equation + EquationMetadataSource>(
 fn validate_observations<E: Equation + EquationMetadataSource>(
     model: &Model<E>,
     data: &Data,
-    error_models: &ObservationModels,
+    observation_models: &ObservationModels,
 ) -> Result<()> {
     // Every error model must be keyed by one of the model's declared outputs.
-    error_models
+    observation_models
         .validate(&model.equation)
         .map_err(|e| anyhow!("invalid observation model: {e}"))?;
 
@@ -329,7 +343,7 @@ fn validate_observations<E: Equation + EquationMetadataSource>(
                         unresolved_labels.insert(label);
                         continue;
                     }
-                    if obs.value().is_some() && error_models.is_fitted(&label) {
+                    if obs.value().is_some() && observation_models.is_fitted(&label) {
                         fitted_observations += 1;
                     }
                     observed_outputs.insert(label);
@@ -352,12 +366,12 @@ fn validate_observations<E: Equation + EquationMetadataSource>(
     // of the fit.
     let unmodeled: Vec<&str> = observed_outputs
         .iter()
-        .filter(|label| error_models.get(label.as_str()).is_none())
+        .filter(|label| observation_models.get(label.as_str()).is_none())
         .map(String::as_str)
         .collect();
     if !unmodeled.is_empty() {
         anyhow::bail!(
-            "no observation model for observed output(s) {}. Add a model or use `ObservationModel::PredictOnly` (legacy `AssayErrorModel::None`) to predict without fitting",
+            "no observation model for observed output(s) {}. Add a model or use `ObservationModel::PredictOnly` to predict without fitting",
             unmodeled.join(", ")
         );
     }
@@ -370,7 +384,7 @@ fn validate_observations<E: Equation + EquationMetadataSource>(
 
     let unfitted: Vec<&str> = observed_outputs
         .iter()
-        .filter(|label| !error_models.is_fitted(label.as_str()))
+        .filter(|label| !observation_models.is_fitted(label.as_str()))
         .map(String::as_str)
         .collect();
     if !unfitted.is_empty() {

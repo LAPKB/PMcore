@@ -36,18 +36,11 @@
 //! # Ok::<(), anyhow::Error>(())
 //! ```
 
-mod assay;
-mod residual;
-pub use assay::{AssayErrorModel, AssayErrorModels, ErrorModelError, Factor};
-pub use residual::{ResidualErrorModel, ResidualErrorModels};
-
-mod compat;
 mod normal;
 
 use pharmsol::{prelude::Prediction, Censor, ErrorPoly, OutputLabel, PharmsolError};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::hash::{Hash, Hasher};
 
 /// A known coefficient or a starting value to estimate.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -150,7 +143,8 @@ pub(crate) fn validate_output_labels<'a>(
 }
 
 impl ObservationModel {
-    pub(crate) fn assay_factor(&self) -> Option<Coefficient> {
+    /// The additive or proportional assay coefficient, if this output has one.
+    pub fn assay_factor(&self) -> Option<Coefficient> {
         match *self {
             Self::AssayAdditive { lambda, .. } => Some(lambda),
             Self::AssayProportional { gamma, .. } => Some(gamma),
@@ -220,32 +214,6 @@ impl ObservationModel {
             return Err(ObservationError::InvalidCoefficient(name));
         }
         Ok(())
-    }
-
-    // Only the current values affect a conditional score, regardless of
-    // whether the estimator may vary them at its next step.
-    fn hash_policy(&self, h: &mut impl Hasher) {
-        use ObservationModel::*;
-        std::mem::discriminant(self).hash(h);
-        match *self {
-            AssayAdditive { poly, lambda: p } | AssayProportional { poly, gamma: p } => {
-                let (a, b, c, d) = poly.coefficients();
-                [a, b, c, d, p.value()].map(f64::to_bits).hash(h);
-            }
-            Constant { sd } | Proportional { fraction: sd } | LogNormal { log_sd: sd } => {
-                sd.value().to_bits().hash(h)
-            }
-            Combined {
-                additive: a,
-                proportional: b,
-            } => [a.value(), b.value()].map(f64::to_bits).hash(h),
-            CorrelatedCombined {
-                additive: a,
-                proportional: b,
-                correlation: r,
-            } => [a.value(), b.value(), r.value()].map(f64::to_bits).hash(h),
-            PredictOnly => {}
-        }
     }
 
     /// The standard deviation used when scoring this record. A missing
@@ -416,19 +384,10 @@ impl ObservationModel {
 
 /// Observation models keyed by exact output labels. Omitting an observed
 /// output is an error. Use [ObservationModel::PredictOnly] to exclude one.
-#[derive(Clone, Debug, Default, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
 #[serde(transparent)]
 pub struct ObservationModels {
     models: BTreeMap<OutputLabel, ObservationModel>,
-    // Built only for the old assay getter, file format or regional engine.
-    #[serde(skip)]
-    assays: std::sync::OnceLock<AssayErrorModels>,
-}
-
-impl PartialEq for ObservationModels {
-    fn eq(&self, other: &Self) -> bool {
-        self.models == other.models
-    }
 }
 
 // Read entries one at a time so a duplicated label cannot silently replace
@@ -469,7 +428,6 @@ impl ObservationModels {
         if self.models.insert(key.clone(), model).is_some() {
             return Err(ObservationError::DuplicateOutput(key));
         }
-        self.assays.take();
         Ok(self)
     }
 
@@ -485,7 +443,8 @@ impl ObservationModels {
         matches!(self.get(label), Some(m) if *m != ObservationModel::PredictOnly)
     }
 
-    pub(crate) fn with_factor(&self, label: &str, value: f64) -> Result<Self> {
+    /// Return a copy with one estimated assay factor changed. Fixed coefficients stay fixed.
+    pub fn with_assay_factor(&self, label: &str, value: f64) -> Result<Self> {
         let mut next = self.clone();
         let model = next
             .models
@@ -505,8 +464,45 @@ impl ObservationModels {
             }
         }
         model.check()?;
-        next.assays.take();
         Ok(next)
+    }
+
+    // A regional bound freezes the SD before varying the predicted concentration.
+    // Residual SDs and unknown factors cannot be discarded or frozen here.
+    pub(crate) fn require_fixed_assays(&self) -> anyhow::Result<()> {
+        for (label, model) in self.iter() {
+            if matches!(model, ObservationModel::PredictOnly) {
+                continue;
+            }
+            let Some(factor) = model.assay_factor() else {
+                anyhow::bail!("Likelihood bounds require fixed assay models for all fitted outputs (output '{label}')");
+            };
+            anyhow::ensure!(
+                !factor.is_estimated(),
+                "Likelihood bounds require fixed assay factors (output '{label}')"
+            );
+        }
+        Ok(())
+    }
+
+    pub(crate) fn observed_scale(&self, row: &pharmsol::Observation) -> Result<Option<f64>> {
+        let Some(y) = row.value() else {
+            return Ok(None);
+        };
+        let model = self
+            .models
+            .get(row.outeq())
+            .ok_or_else(|| ObservationError::MissingModel(row.outeq().clone()))?;
+        if matches!(model, ObservationModel::PredictOnly) {
+            return Ok(None);
+        }
+        let sd = model
+            .assay_scale(row.errorpoly(), y)
+            .ok_or(ObservationError::InvalidCoefficient("fixed assay"))?;
+        if !(sd.is_finite() && sd > 0.) {
+            return Err(ObservationError::InvalidScale(sd));
+        }
+        Ok(Some(sd))
     }
 
     /// Check coefficients and output declarations without running a simulation.

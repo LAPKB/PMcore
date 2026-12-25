@@ -266,7 +266,7 @@ impl Batch {
 #[test]
 fn replay_mixes_each_trajectory_once_and_keeps_duplicate_masses() -> Result<()> {
     use crate::model::ParameterSpace;
-    use crate::observation::{AssayErrorModel, AssayErrorModels};
+    use crate::observation::{Coefficient, ObservationModel, ObservationModels};
     use pharmsol::{Data, ErrorPoly, Subject, SubjectBuilderExt};
 
     let src = "name = location\nkind = ode\nparams = u\nstates = c\noutputs = cp\ndx(c) = 0\nout(cp) = u\n";
@@ -274,9 +274,12 @@ fn replay_mixes_each_trajectory_once_and_keeps_duplicate_masses() -> Result<()> 
         .observation(0., 0., "cp")
         .observation(1., 0.75, "cp")
         .build();
-    let errors = AssayErrorModels::new().add(
+    let errors = ObservationModels::new().add(
         "cp",
-        AssayErrorModel::additive_fixed(ErrorPoly::new(0.25, 0., 0., 0.), 0.),
+        ObservationModel::AssayAdditive {
+            poly: ErrorPoly::new(0.25, 0., 0., 0.),
+            lambda: Coefficient::Fixed(0.),
+        },
     )?;
     let model = RegionalModel::new(src, &Data::new(vec![p]), &errors, Default::default())?;
     let theta = Theta::from_parts(

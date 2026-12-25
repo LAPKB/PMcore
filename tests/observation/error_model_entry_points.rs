@@ -10,7 +10,7 @@ use ndarray::Array2;
 use pharmsol::prelude::*;
 use pmcore::{
     likelihood::{log_likelihood_matrix, log_likelihood_subject, predict_and_score},
-    observation::{AssayErrorModel, AssayErrorModels, ObservationError, ObservationModels},
+    observation::{Coefficient, ObservationError, ObservationModel, ObservationModels},
 };
 
 /// One-compartment IV model data: an infusion on `iv`, two `cp` observations.
@@ -24,20 +24,26 @@ fn subject() -> Subject {
 
 const PARAMETERS: [(&str, f64); 2] = [("ke", 0.2), ("v", 20.0)];
 
-fn cp_error_models() -> AssayErrorModels {
-    AssayErrorModels::new()
+fn cp_error_models() -> ObservationModels {
+    ObservationModels::new()
         .add(
             "cp",
-            AssayErrorModel::additive(ErrorPoly::new(1.0, 0.1, 0.0, 0.0), 0.5),
+            ObservationModel::AssayAdditive {
+                poly: ErrorPoly::new(1.0, 0.1, 0.0, 0.0),
+                lambda: Coefficient::Estimate(0.5),
+            },
         )
         .expect("cp error model")
 }
 
-fn undeclared_error_models() -> AssayErrorModels {
-    AssayErrorModels::new()
+fn undeclared_error_models() -> ObservationModels {
+    ObservationModels::new()
         .add(
             "concentration",
-            AssayErrorModel::additive(ErrorPoly::new(1.0, 0.1, 0.0, 0.0), 0.5),
+            ObservationModel::AssayAdditive {
+                poly: ErrorPoly::new(1.0, 0.1, 0.0, 0.0),
+                lambda: Coefficient::Estimate(0.5),
+            },
         )
         .expect("concentration error model")
 }
@@ -67,14 +73,14 @@ fn assert_entry_points_agree(
     let data = Data::new(vec![subject.clone()]);
     let support_points =
         Array2::from_shape_vec((1, 2), parameters.as_slice().to_vec()).expect("one support point");
-    let models = ObservationModels::try_from(&cp_error_models())?;
+    let models = cp_error_models();
     let ll = log_likelihood_subject(equation, &subject, &parameters, &models)?;
     assert!(ll.is_finite(), "{name}: {ll}");
     let (_, retained) = predict_and_score(equation, &subject, &parameters, &models)?;
     assert_eq!(retained, ll);
     let matrix = log_likelihood_matrix(equation, &data, &support_points, &models, false)?;
     assert_eq!(matrix[[0, 0]], ll);
-    let undeclared = ObservationModels::try_from(&undeclared_error_models())?;
+    let undeclared = undeclared_error_models();
     assert_unknown_label(
         name,
         log_likelihood_subject(equation, &subject, &parameters, &undeclared),
@@ -167,17 +173,20 @@ fn equations_without_metadata_accept_only_existing_output_numbers() -> anyhow::R
         .observation(1.0, 4.0, 0)
         .build();
     let parameters = [0.2, 20.0];
-    let error_model = AssayErrorModel::additive(ErrorPoly::new(1.0, 0.1, 0.0, 0.0), 0.5);
+    let error_model = ObservationModel::AssayAdditive {
+        poly: ErrorPoly::new(1.0, 0.1, 0.0, 0.0),
+        lambda: Coefficient::Estimate(0.5),
+    };
 
-    let by_position = ObservationModels::new().add(0, error_model.clone().into())?;
+    let by_position = ObservationModels::new().add(0, error_model)?;
     assert!(log_likelihood_subject(&ode, &subject, &parameters, &by_position)?.is_finite());
 
     // There is no second output, and an equation without metadata has no names.
     for label in ["1", "cp"] {
-        let error_models = ObservationModels::new().add(label, error_model.clone().into())?;
+        let observation_models = ObservationModels::new().add(label, error_model)?;
         assert_unknown_label(
             &format!("label `{label}`"),
-            log_likelihood_subject(&ode, &subject, &parameters, &error_models),
+            log_likelihood_subject(&ode, &subject, &parameters, &observation_models),
             label,
         );
     }

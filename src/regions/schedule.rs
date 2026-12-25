@@ -7,7 +7,7 @@ use super::{
     RegionError::{Invalid, Unresolved},
     Result,
 };
-use crate::observation::AssayErrorModels;
+use crate::observation::ObservationModels;
 use pharmsol::model_source::{order_steps, validate_resolved_ode_schedule, RuntimeModelInfo, Step};
 use pharmsol::{Censor, Event, Occasion};
 use pharmsol_dsl::RouteKind;
@@ -46,12 +46,12 @@ pub(super) fn check_infusions(occasion: &Occasion) -> std::result::Result<(), &'
 /// Only the directed logarithm of its exact binary64 value is reused.
 #[derive(Clone)]
 pub(super) struct FrozenAssays {
-    models: AssayErrorModels,
+    models: ObservationModels,
     logs: HashMap<u64, I>,
 }
 
 impl FrozenAssays {
-    pub fn new(models: &AssayErrorModels) -> Self {
+    pub fn new(models: &ObservationModels) -> Self {
         Self {
             models: models.clone(),
             logs: HashMap::new(),

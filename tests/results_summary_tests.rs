@@ -1,6 +1,6 @@
 use anyhow::Result;
 use pharmsol::ErrorPoly;
-use pmcore::observation::AssayErrorModel;
+use pmcore::observation::ObservationModel;
 use pmcore::prelude::*;
 
 fn simple_equation() -> equation::ODE {
@@ -42,15 +42,22 @@ fn simple_data() -> Data {
 
 #[test]
 fn test_nonparametric_fit_result_summary_surface() -> Result<()> {
-    let assay_error = AssayErrorModel::additive(ErrorPoly::new(0.0, 0.10, 0.0, 0.0), 2.0);
+    let assay_error = ObservationModel::AssayAdditive {
+        poly: ErrorPoly::new(0.0, 0.10, 0.0, 0.0),
+        lambda: Coefficient::Estimate(2.0),
+    };
     let parameters = ParameterSpace::bounded()
         .add("ke", 0.1, 1.0)
         .add("v", 1.0, 20.0);
     let prior = Theta::sobol_default(&parameters)?;
-    let error_models = AssayErrorModels::new().add("cp", assay_error)?;
-    let result =
-        EstimationProblem::nonparametric(simple_equation(), simple_data(), prior, error_models)?
-            .fit_with(NPAG::new())?;
+    let observation_models = ObservationModels::new().add("cp", assay_error)?;
+    let result = EstimationProblem::nonparametric(
+        simple_equation(),
+        simple_data(),
+        prior,
+        observation_models,
+    )?
+    .fit_with(NPAG::new())?;
 
     let summary = result.summary();
 

@@ -1,4 +1,4 @@
-use crate::observation::AssayErrorModels as Errors;
+use crate::observation::ObservationModels as Errors;
 use crate::regions::{Integration, Interval as I, OdeScore, RegionalModel};
 use pharmsol::{Censor, Data, Subject, SubjectBuilderExt};
 use std::f64::consts::TAU;

@@ -24,9 +24,12 @@ fn main() -> Result<()> {
             .observation(1., 3., "cp")
             .build(),
     ]);
-    let assays = AssayErrorModels::new().add(
+    let assays = ObservationModels::new().add(
         "cp",
-        AssayErrorModel::additive_fixed(ErrorPoly::new(0.5, 0., 0., 0.), 0.),
+        ObservationModel::AssayAdditive {
+            poly: ErrorPoly::new(0.5, 0., 0., 0.),
+            lambda: Coefficient::Fixed(0.),
+        },
     )?;
     let model = RegionalModel::from_equation(&equation, &data, &assays, Integration::default())?;
 

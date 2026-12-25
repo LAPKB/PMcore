@@ -1,5 +1,5 @@
 //! Public-API regression for the order of the validated shortcuts.
-use crate::observation::AssayErrorModels as Errors;
+use crate::observation::ObservationModels as Errors;
 use crate::regions::{Integration, Interval as I, RegionalModel};
 use pharmsol::{Data, Subject, SubjectBuilderExt};
 
