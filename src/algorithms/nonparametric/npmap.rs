@@ -20,6 +20,9 @@ use super::solution::NPSolution;
 /// are those of the prior, as they describe the population and not a subject, and the objective
 /// function is -2 × the log-likelihood of the data under the prior.
 ///
+/// Support points with a weight of zero stay in the result, but their likelihoods are not
+/// computed: they are zero in [`psi`](crate::estimation::nonparametric::NonParametricResult::psi).
+///
 /// The prior must have weights, or the fit fails. For support points that are equally likely,
 /// use [`Prior::uniform`](crate::estimation::nonparametric::Prior::uniform).
 ///
@@ -84,7 +87,13 @@ impl NonParametricRunner for NPMAP {
              Use `Prior::new` to add weights, or `Prior::uniform` if the points are equally likely. The probabilities for each \
              subject are then in `result.posterior()`, and `result.weights()` stays as the prior",
         )?;
-        let psi = state.compute_psi(prior.theta(), false)?;
+        // Leave out the points without weight. Ψ is scaled by the largest likelihood in each row,
+        // so one that fits far better than the others would make those vanish.
+        let weighted: Vec<usize> = (0..weights.len()).filter(|&i| weights[i] > 0.0).collect();
+        let mut theta = prior.theta().clone();
+        theta.filter_indices(&weighted);
+        let mut psi = state.compute_psi(&theta, false)?;
+        psi.expand_column_indices(&weighted, weights.len());
         // The posterior follows from Ψ and the prior weights, so the result must keep those:
         // updating the weights here would apply the data twice.
         NPSolution::with_weights(prior.theta().clone(), psi, weights.clone())
@@ -179,6 +188,49 @@ mod tests {
         let posterior = result.posterior()?.subject_weights(0).unwrap();
         assert_relative_eq!(posterior[0], 0.2, epsilon = 1e-12);
         assert_relative_eq!(posterior[1], 0.8, epsilon = 1e-12);
+        Ok(())
+    }
+
+    /// A point without prior weight can't affect the posterior, even if it fits so much better
+    /// that the likelihoods of the others vanish next to it.
+    #[test]
+    fn points_without_weight_do_not_affect_the_others() -> Result<()> {
+        let fit = |points: &[[f64; 2]], weights: Vec<f64>| {
+            let mut theta = Theta::sobol(&parameters(), 1)?;
+            theta.filter_indices(&[]);
+            for point in points {
+                theta.add_point(point)?;
+            }
+            let precise = AssayErrorModels::new().add(
+                "cp",
+                AssayErrorModel::additive(ErrorPoly::new(0.01, 0.0, 0.0, 0.0), 0.0),
+            )?;
+            // The data of the first subject of the population, with `ke` = 0.2 and `v` = 50.
+            let data = Data::new(vec![population().subjects()[0].clone()]);
+            EstimationProblem::nonparametric(
+                equation(),
+                data,
+                Prior::new(theta, weights)?,
+                precise,
+            )?
+            .fit_with(NPMAP::new())
+        };
+        let (matching, near, far) = ([0.2, 50.0], [0.5, 80.0], [0.5001, 80.0]);
+        let without = fit(&[near, far], vec![0.5, 0.5])?;
+        let with = fit(&[matching, near, far], vec![0.0, 0.5, 0.5])?;
+
+        assert_relative_eq!(with.objf(), without.objf(), epsilon = 1e-9);
+        assert_eq!(with.theta().nspp(), 3);
+        assert_eq!(with.weights().to_vec(), [0.0, 0.5, 0.5]);
+        let without = without.posterior()?.subject_weights(0).unwrap().to_vec();
+        assert!(
+            without.iter().all(|p| *p > 1e-3),
+            "both must matter: {without:?}"
+        );
+        let with = with.posterior()?.subject_weights(0).unwrap().to_vec();
+        assert_eq!(with[0], 0.0);
+        assert_relative_eq!(with[1], without[0], epsilon = 1e-9);
+        assert_relative_eq!(with[2], without[1], epsilon = 1e-9);
         Ok(())
     }
 
