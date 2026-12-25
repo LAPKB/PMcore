@@ -51,7 +51,7 @@ fn two_points() -> Result<MmoptProblem<equation::Analytical>> {
     )
 }
 
-fn unit_bolus(times: &[f64]) -> Subject {
+fn unit_bolus(times: &[f64]) -> Data {
     times
         .iter()
         .fold(
@@ -59,6 +59,7 @@ fn unit_bolus(times: &[f64]) -> Subject {
             |subject, &time| subject.missing_observation(time, "cp"),
         )
         .build()
+        .into()
 }
 
 /// Section 6 of the paper: ten equally probable support points (table 6.1).
@@ -84,13 +85,14 @@ fn ten_points() -> Result<MmoptProblem<equation::Analytical>> {
 }
 
 /// The dose of section 6, and a candidate every 15 minutes for 24 hours.
-fn quarter_hours() -> Subject {
+fn quarter_hours() -> Data {
     (1..=96)
         .fold(
             Subject::builder("s").infusion(0.0, 300.0, "iv", 1.0),
             |subject, i| subject.missing_observation(i as f64 * 0.25, "cp"),
         )
         .build()
+        .into()
 }
 
 #[test]
@@ -105,7 +107,7 @@ fn reproduces_the_two_point_example_of_the_paper() -> Result<()> {
     let bound = 0.5 * (-difference.powi(2) / (8.0 * 0.3_f64.powi(2))).exp();
     assert_relative_eq!(result.bound(), bound, max_relative = 1e-12);
 
-    let risk = problem.bayes_risk(result.subject(), 200_000, 1)?;
+    let risk = problem.bayes_risk(result.data(), 200_000, 1)?;
     assert_relative_eq!(risk, 0.1659, epsilon = 0.002);
     Ok(())
 }
@@ -121,7 +123,7 @@ fn reproduces_the_ten_point_example_of_the_paper() -> Result<()> {
     ] {
         let result = problem.optimize(&quarter_hours(), times.len())?;
         assert_eq!(result.times(), times);
-        let estimate = problem.bayes_risk(result.subject(), 200_000, 1)?;
+        let estimate = problem.bayes_risk(result.data(), 200_000, 1)?;
         assert_relative_eq!(estimate, risk, epsilon = 0.003);
     }
     Ok(())
@@ -217,16 +219,18 @@ fn pairs_are_weighted_by_the_square_root() -> Result<()> {
         Subject::builder("s")
             .missing_observation(time, "y1")
             .build()
+            .into()
     };
     let (early, late) = (0.375, 2.0 * (0.375_f64 * 0.125).sqrt());
     assert_relative_eq!(problem.bound(&at(1.0))?, early, epsilon = 1e-9);
     assert_relative_eq!(problem.bound(&at(2.0))?, late, epsilon = 1e-9);
 
     // Weighting by the product instead would favour 2 h.
-    let both = Subject::builder("s")
+    let both: Data = Subject::builder("s")
         .missing_observation(1.0, "y1")
         .missing_observation(2.0, "y1")
-        .build();
+        .build()
+        .into();
     assert_eq!(problem.optimize(&both, 1)?.times(), [1.0]);
     Ok(())
 }
@@ -241,17 +245,18 @@ fn a_sample_measures_every_output_observed_at_its_time() -> Result<()> {
         Weights::uniform(4),
         constant_error(&["y1", "y2"], 1.0)?,
     )?;
-    let candidates = Subject::builder("s")
+    let candidates: Data = Subject::builder("s")
         .missing_observation(0.5, "y1")
         .missing_observation(1.0, "y1")
         .missing_observation(2.0, "y2")
         .missing_observation(1.0, "y2")
-        .build();
+        .build()
+        .into();
     let result = problem.optimize(&candidates, 1)?;
 
     assert_eq!(result.times(), [1.0]);
     assert!(result.bound() < 1e-9);
-    assert_eq!(result.subject().occasions()[0].events().len(), 2);
+    assert_eq!(result.data().subjects()[0].occasions()[0].events().len(), 2);
     Ok(())
 }
 
@@ -268,6 +273,7 @@ fn the_result_is_the_best_of_all_designs() -> Result<()> {
                 |subject, &time| subject.missing_observation(time, "cp"),
             )
             .build()
+            .into()
     };
     let mut best = (f64::INFINITY, vec![]);
     for (i, &first) in times.iter().enumerate() {
@@ -286,11 +292,11 @@ fn the_result_is_the_best_of_all_designs() -> Result<()> {
     assert_relative_eq!(result.bound(), best.0, max_relative = 1e-12);
 
     // The returned subject keeps the dose and has only the chosen observations.
-    let events = result.subject().occasions()[0].events();
+    let events = result.data().subjects()[0].occasions()[0].events();
     assert!(matches!(events[0], Event::Infusion(_)));
     assert_eq!(events.len(), 4);
     assert_relative_eq!(
-        problem.bound(result.subject())?,
+        problem.bound(result.data())?,
         result.bound(),
         max_relative = 1e-12
     );
@@ -329,11 +335,12 @@ fn the_risk_is_the_overlap_of_the_two_distributions() -> Result<()> {
 #[test]
 fn an_observations_own_error_polynomial_is_used() -> Result<()> {
     let imprecise = ErrorPoly::new(3.0, 0.0, 0.0, 0.0);
-    let candidates = Subject::builder("s")
+    let candidates: Data = Subject::builder("s")
         .bolus(0.0, 1.0, "iv")
         .observation_with_error(1.4, 0.0, "cp", imprecise, pharmsol::Censor::None)
         .missing_observation(3.0, "cp")
-        .build();
+        .build()
+        .into();
     // Without the polynomial, 1.4 h would be the better time.
     let result = two_points()?.optimize(&candidates, 1)?;
     assert_eq!(result.times(), [3.0]);
@@ -472,13 +479,14 @@ fn impossible_searches_are_rejected() -> Result<()> {
     let problem = two_points()?;
     let candidates = unit_bolus(&[1.0, 2.0]);
     let many: Vec<f64> = (0..1_000).map(|i| i as f64 * 0.01).collect();
-    let two_occasions = Subject::builder("s")
+    let two_occasions: Data = Subject::builder("s")
         .bolus(0.0, 1.0, "iv")
         .missing_observation(1.0, "cp")
         .reset()
         .bolus(0.0, 1.0, "iv")
         .missing_observation(1.0, "cp")
-        .build();
+        .build()
+        .into();
     for (subject, samples, message) in [
         (&candidates, 0, "at least 1"),
         (&candidates, 1_001, "at most 1000"),
@@ -505,7 +513,10 @@ fn an_observation_without_assay_error_is_rejected() -> Result<()> {
             error_models,
         )
     };
-    let design = Subject::builder("s").missing_observation(1.0, "cp").build();
+    let design: Data = Subject::builder("s")
+        .missing_observation(1.0, "cp")
+        .build()
+        .into();
 
     // The error is proportional to a prediction of 0, as there is no dose.
     let proportional = AssayErrorModel::proportional(ErrorPoly::new(0.0, 0.1, 0.0, 0.0), 1.0);
@@ -516,6 +527,317 @@ fn an_observation_without_assay_error_is_rejected() -> Result<()> {
             error.to_string().contains("observation of cp at time 1"),
             "{error}"
         );
+    }
+    Ok(())
+}
+
+/// A subject with an infusion of `dose` over an hour, observed at `times`.
+fn infusion(id: &str, dose: f64, times: &[f64]) -> Subject {
+    times
+        .iter()
+        .fold(
+            Subject::builder(id).infusion(0.0, dose, "iv", 1.0),
+            |subject, &time| subject.missing_observation(time, "cp"),
+        )
+        .build()
+}
+
+/// One schedule for all subjects, found by comparing the mean of their bounds.
+#[test]
+fn several_subjects_share_the_schedule_with_the_lowest_mean_bound() -> Result<()> {
+    let problem = ten_points()?;
+    let doses = [("low", 50.0), ("middle", 100.0), ("high", 1000.0)];
+    let design = |times: &[f64]| doses.map(|(id, dose)| Data::from(infusion(id, dose, times)));
+    let mean_bound = |times: &[f64]| -> Result<f64> {
+        let mut sum = 0.0;
+        for subject in design(times) {
+            sum += problem.bound(&subject)?;
+        }
+        Ok(sum / doses.len() as f64)
+    };
+
+    let hours: Vec<f64> = (1..=24).map(f64::from).collect();
+    let mut best = (f64::INFINITY, vec![]);
+    for (i, &first) in hours.iter().enumerate() {
+        for &second in &hours[i + 1..] {
+            let bound = mean_bound(&[first, second])?;
+            if bound < best.0 {
+                best = (bound, vec![first, second]);
+            }
+        }
+    }
+
+    let candidates = Data::new(doses.map(|(id, dose)| infusion(id, dose, &hours)).to_vec());
+    let result = problem.optimize(&candidates, 2)?;
+    assert_eq!(result.times(), best.1);
+    assert_relative_eq!(result.bound(), best.0, max_relative = 1e-12);
+    // The high dose alone would be sampled at other times.
+    let high = problem.optimize(&infusion("high", 1000.0, &hours).into(), 2)?;
+    assert_ne!(high.times(), result.times());
+
+    // The result has every subject, with its own dose and the shared times.
+    assert_relative_eq!(
+        problem.bound(result.data())?,
+        result.bound(),
+        max_relative = 1e-12
+    );
+    for (subject, (id, dose)) in result.data().iter().zip(doses) {
+        assert_eq!(subject.id(), id);
+        let events = subject.occasions()[0].events();
+        assert_eq!(events.len(), 3);
+        assert!(matches!(&events[0], Event::Infusion(infusion) if infusion.amount() == dose));
+    }
+    Ok(())
+}
+
+/// The risk of several subjects is the mean of theirs, and they may have different observations.
+#[test]
+fn the_risk_is_averaged_over_the_subjects() -> Result<()> {
+    let problem = two_points()?;
+    let subject = |times: &[f64]| unit_bolus(times).subjects()[0].clone();
+    // The two support points can't be told apart at 0 h, and always can with many samples.
+    let design = Data::new(vec![subject(&[0.0]), subject(&[1.4; 100])]);
+    assert_relative_eq!(problem.bayes_risk(&design, 2_500, 1)?, 0.25, epsilon = 1e-3);
+    assert_relative_eq!(problem.bound(&design)?, 0.25, epsilon = 1e-6);
+    Ok(())
+}
+
+/// Including a subject twice makes it count twice.
+#[test]
+fn repeated_subjects_count_more() -> Result<()> {
+    let problem = ten_points()?;
+    let (low, high) = (
+        infusion("low", 50.0, &[2.0, 12.0]),
+        infusion("high", 1000.0, &[2.0, 12.0]),
+    );
+    let (a, b) = (
+        problem.bound(&low.clone().into())?,
+        problem.bound(&high.clone().into())?,
+    );
+    let bound = problem.bound(&vec![low, high.clone(), high].into())?;
+    assert_relative_eq!(bound, (a + 2.0 * b) / 3.0, max_relative = 1e-12);
+    Ok(())
+}
+
+#[test]
+fn subjects_that_cannot_share_a_schedule_are_rejected() -> Result<()> {
+    let problem = two_points()?;
+    for (times, message) in [
+        (vec![1.0, 2.0], "a and b has time 3"),
+        (vec![1.0, 2.0, 3.0, 4.0], "a and b has time 4"),
+        (vec![1.0, 2.5, 3.0], "a and b has time 2"),
+    ] {
+        let subjects = vec![
+            infusion("a", 1.0, &[1.0, 2.0, 3.0]),
+            infusion("b", 2.0, &times),
+        ];
+        let error = problem.optimize(&subjects.into(), 1).unwrap_err();
+        assert!(error.to_string().contains(message), "{error}");
+    }
+
+    // There are 1.7 million ways to choose 5 of 48 times, which is too many for 100 subjects.
+    let times: Vec<f64> = (1..=48).map(|i| i as f64 * 0.1).collect();
+    let subjects = vec![infusion("s", 1.0, &times); 100];
+    let error = problem.optimize(&subjects.into(), 5).unwrap_err();
+    assert!(
+        error.to_string().contains("more than 1000000 ways"),
+        "{error}"
+    );
+
+    // An average over nothing must not look like a perfect design.
+    let nobody = Data::default();
+    assert!(problem.optimize(&nobody, 1).is_err());
+    assert!(problem.bound(&nobody).is_err());
+    assert!(problem.bayes_risk(&nobody, 100, 1).is_err());
+    Ok(())
+}
+
+/// With a quantity, samples are only spent on what determines it.
+#[test]
+fn the_times_depend_on_the_quantity() -> Result<()> {
+    // `early` is measured at 1 h and `late` at 2 h. The points differ more in `early`.
+    let points = [[0.0, 0.0], [0.0, 4.0], [9.0, 0.0], [9.0, 4.0]];
+    let problem = MmoptProblem::new(
+        step_model(),
+        theta(["early", "late"], &points)?,
+        Weights::uniform(4),
+        constant_error(&["y1"], 1.0)?,
+    )?;
+    let candidates: Data = Subject::builder("s")
+        .missing_observation(1.0, "y1")
+        .missing_observation(2.0, "y1")
+        .build()
+        .into();
+    assert_eq!(problem.optimize(&candidates, 1)?.times(), [1.0]);
+
+    let late = problem.clone().quantity(|_, point| Ok(point[1]));
+    assert_eq!(late.optimize(&candidates, 1)?.times(), [2.0]);
+    let early = problem.quantity(|_, point| Ok(point[0]));
+    assert_eq!(early.optimize(&candidates, 1)?.times(), [1.0]);
+    Ok(())
+}
+
+/// The bound and the risk of a quantity, for two support points where both are known.
+#[test]
+fn the_risk_of_a_quantity_is_its_expected_variance() -> Result<()> {
+    let problem = MmoptProblem::new(
+        one_compartment(),
+        theta(["ke", "v"], &[[1.5, 1.0], [0.25, 1.0]])?,
+        Weights::from_vec(vec![0.7, 0.3]),
+        constant_error(&["cp"], 0.3)?,
+    )?
+    .quantity(|_, point| Ok(10.0 * point[0]));
+    let squared_difference = 12.5_f64.powi(2);
+
+    // The variance given a sample y is P(fast | y) P(slow | y) times the squared difference.
+    let density = |weight: f64, ke: f64, y: f64| {
+        let z = (y - (-ke * 1.4_f64).exp()) / 0.3;
+        weight * (-0.5 * z * z).exp() / (0.3 * std::f64::consts::TAU.sqrt())
+    };
+    let step = 1e-3;
+    let exact: f64 = (-4_000..5_000)
+        .map(|i| i as f64 * step)
+        .map(|y| {
+            let (fast, slow) = (density(0.7, 1.5, y), density(0.3, 0.25, y));
+            squared_difference * fast * slow / (fast + slow) * step
+        })
+        .sum();
+    let design = unit_bolus(&[1.4]);
+    let risk = problem.bayes_risk(&design, 200_000, 1)?;
+    assert_relative_eq!(risk, exact, max_relative = 0.01);
+
+    let difference = (-0.25 * 1.4_f64).exp() - (-1.5 * 1.4_f64).exp();
+    let overlap = (-difference.powi(2) / (8.0 * 0.3_f64.powi(2))).exp();
+    let bound = 0.5 * squared_difference * (0.7_f64 * 0.3).sqrt() * overlap;
+    assert_relative_eq!(problem.bound(&design)?, bound, max_relative = 1e-12);
+    assert!(bound > exact);
+
+    // Samples that say nothing leave the variance as it was.
+    let useless = problem.bayes_risk(&unit_bolus(&[0.0]), 2_500, 1)?;
+    assert_relative_eq!(useless, 0.7 * 0.3 * squared_difference, max_relative = 1e-9);
+    Ok(())
+}
+
+/// Clearance and volume in proportion to body weight.
+fn weight_model() -> ODE {
+    ode! {
+        name: "weight",
+        params: [cl, v],
+        covariates: [wt],
+        states: [central],
+        outputs: [cp],
+        diffeq: |x, _t, dx| {
+            dx[central] = infusion[iv] - cl / v * x[central];
+        },
+        out: |x, _t, y| {
+            y[cp] = x[central] / (v * wt);
+        },
+    }
+}
+
+/// A quantity can be computed by simulation, for the doses and covariates of each subject.
+#[test]
+fn a_quantity_can_be_simulated_for_each_subject() -> Result<()> {
+    let equation = weight_model();
+    let model = equation.clone();
+    let auc = move |subject: &Subject, point: &[f64]| {
+        let mut subject = subject.clone();
+        let occasion = &mut subject.occasions_mut()[0];
+        // The observations of the design must not be here.
+        assert_eq!(occasion.events().len(), 1);
+        for i in 0..=1_000 {
+            occasion.add_missing_observation(i as f64 * 0.1, "cp");
+        }
+        let (predictions, _) = model.simulate(&subject, point, None)?;
+        let curve: Vec<f64> = predictions
+            .get_predictions()
+            .iter()
+            .map(|prediction| prediction.prediction())
+            .collect();
+        Ok(curve.windows(2).map(|w| 0.05 * (w[0] + w[1])).sum())
+    };
+    // The second support point has no weight, and isn't used.
+    let points = [[0.1, 1.0], [0.0, 0.0], [0.2, 1.0]];
+    let problem = MmoptProblem::new(
+        equation,
+        theta(["cl", "v"], &points)?,
+        Weights::from_vec(vec![0.5, 0.0, 0.5]),
+        constant_error(&["cp"], 1e6)?,
+    )?
+    .quantity(auc);
+
+    // The samples say nothing, so the risk is the variance of the AUC, dose / (cl wt).
+    let variance = |dose: f64, wt: f64| (0.5 * (dose / (0.1 * wt) - dose / (0.2 * wt))).powi(2);
+    let subject = |dose: f64, wt: f64| {
+        Subject::builder("s")
+            .infusion(0.0, dose, "iv", 1.0)
+            .covariate("wt", 0.0, wt)
+            .missing_observation(2.0, "cp")
+            .build()
+    };
+    let design = Data::new(vec![subject(1000.0, 50.0), subject(500.0, 100.0)]);
+    let expected = 0.5 * (variance(1000.0, 50.0) + variance(500.0, 100.0));
+    let risk = problem.bayes_risk(&design, 1_000, 1)?;
+    assert_relative_eq!(risk, expected, max_relative = 1e-2);
+    assert_relative_eq!(problem.bound(&design)?, expected, max_relative = 1e-2);
+    Ok(())
+}
+
+/// With several subjects and a quantity, the bound is still a bound.
+#[test]
+fn the_bound_is_above_the_risk_for_several_subjects() -> Result<()> {
+    let hours: Vec<f64> = (1..=24).map(f64::from).collect();
+    let candidates = Data::new(vec![
+        infusion("low", 50.0, &hours),
+        infusion("high", 300.0, &hours),
+    ]);
+    let ln_clearance = ten_points()?.quantity(|_, point| Ok((point[0] * point[1]).ln()));
+    for problem in [ten_points()?, ln_clearance] {
+        for samples in 1..=3 {
+            let result = problem.optimize(&candidates, samples)?;
+            let risk = problem.bayes_risk(result.data(), 20_000, 1)?;
+            assert!(
+                risk > 0.0 && risk < result.bound(),
+                "{risk} {}",
+                result.bound()
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn unusable_quantities_are_rejected() -> Result<()> {
+    let design = unit_bolus(&[1.0, 2.0]);
+    // Every schedule would be equally good, so none is returned.
+    let constant = two_points()?.quantity(|_, _| Ok(1.0));
+    let error = constant.optimize(&design, 1).unwrap_err().to_string();
+    assert!(error.contains("same for all support points"), "{error}");
+
+    // The squared difference would be infinite, and then all schedules look equally bad.
+    let huge = two_points()?.quantity(|_, point| Ok(1e200 * point[0]));
+    for error in [
+        huge.optimize(&design, 1).unwrap_err(),
+        huge.bound(&design).unwrap_err(),
+        huge.bayes_risk(&design, 100, 1).unwrap_err(),
+    ] {
+        assert!(error.to_string().contains("too much to compare"), "{error}");
+    }
+
+    let undefined = two_points()?.quantity(|_, _| Ok(f64::NAN));
+    let failing = two_points()?.quantity(|_, _| anyhow::bail!("no such thing"));
+    for problem in [undefined, failing] {
+        for error in [
+            problem.optimize(&design, 1).unwrap_err(),
+            problem.bound(&design).unwrap_err(),
+            problem.bayes_risk(&design, 100, 1).unwrap_err(),
+        ] {
+            let error = error.to_string();
+            assert!(
+                error.contains("quantity of support point 0") && error.contains("subject s"),
+                "{error}"
+            );
+        }
     }
     Ok(())
 }

@@ -1,7 +1,8 @@
 //! # MMopt: optimal sampling times
 //!
-//! MMopt finds the times at which to sample a patient so that the samples say as much as possible
-//! about which support point describes that patient.
+//! MMopt finds the times at which to sample patients so that the samples say as much as possible
+//! about which support point describes each patient, or about a quantity that follows from it, such
+//! as the AUC.
 //!
 //! The distribution over the model parameters is supplied by the caller as support points
 //! ([`Theta`](crate::estimation::nonparametric::Theta)) and probability
@@ -23,21 +24,90 @@
 //!     fit.error_models().clone(),
 //! )?;
 //!
-//! // 2. Describe the dosing, and the times at which samples could be taken.
+//! // 2. Describe the dosing, and the times at which samples could be taken. Several subjects can be
+//! //    given, to find times that suit all of them.
 //! let mut candidates = Subject::builder("candidates").infusion(0.0, 500.0, "iv", 0.5);
 //! for hour in 1..=24 {
 //!     candidates = candidates.missing_observation(hour as f64, "cp");
 //! }
 //!
 //! // 3. Find the best two of them.
-//! let result = problem.optimize(&candidates.build(), 2)?;
+//! let result = problem.optimize(&candidates.build().into(), 2)?;
 //! println!("Sample at {:?}", result.times());
 //!
 //! // 4. Estimate how often such samples would point to the wrong support point.
-//! let risk = problem.bayes_risk(result.subject(), 100_000, 1)?;
+//! let risk = problem.bayes_risk(result.data(), 100_000, 1)?;
 //! # Ok(())
 //! # }
 //! ```
+//!
+//! # Several regimens or covariates
+//!
+//! The support points describe how patients differ in their parameters, but not in their doses or
+//! covariates. For that, give [`optimize`](crate::mmopt::MmoptProblem::optimize) a subject for each
+//! regimen and set of covariates to expect. It finds the one schedule with the lowest bound on
+//! average over the subjects:
+//!
+//! ```rust,no_run
+//! # use pmcore::mmopt::MmoptProblem;
+//! # use pmcore::prelude::*;
+//! # fn example(problem: MmoptProblem<ODE>) -> Result<()> {
+//! let regimens = [("low", 250.0), ("high", 1000.0)].map(|(id, dose)| {
+//!     let subject = Subject::builder(id).infusion(0.0, dose, "iv", 0.5);
+//!     (1..=24)
+//!         .fold(subject, |s, hour| s.missing_observation(hour as f64, "cp"))
+//!         .build()
+//! });
+//! let result = problem.optimize(&Data::new(regimens.to_vec()), 2)?;
+//!
+//! // How well the schedule suits each of them.
+//! for subject in result.data() {
+//!     let risk = problem.bayes_risk(&subject.clone().into(), 100_000, 1)?;
+//!     println!("{}: {risk}", subject.id());
+//! }
+//! # Ok(())
+//! # }
+//! ```
+//!
+//! - Every subject counts equally. To count one twice, include it twice.
+//! - The subjects whose bound changes the most with the times have the most say in the schedule. A
+//!   subject has little say if its samples tell the support points apart at almost any times, or at
+//!   none.
+//! - All subjects must have the same candidate times, so each time must be practical for all of them.
+//!   For example, leave out times at which some of them still receive an infusion.
+//! - The weights of the support points apply to every subject. Patients with their own posterior need
+//!   a problem each.
+//! - To choose between regimens, optimize each by itself and compare their Bayes risks. The bounds are
+//!   not precise enough for that.
+//!
+//! # Weighting by what matters
+//!
+//! By default it is equally bad to mistake a support point for any other, even if the two would lead
+//! to the same dose. If the samples are meant to determine something in particular, such as the
+//! exposure, set it with [`quantity`](crate::mmopt::MmoptProblem::quantity). Mistakes then cost the
+//! squared error in that quantity:
+//!
+//! ```rust,no_run
+//! # use pmcore::mmopt::MmoptProblem;
+//! # use pmcore::prelude::*;
+//! # fn example(problem: MmoptProblem<ODE>, candidates: Data) -> Result<()> {
+//! // The parameters are ke and v, so ke * v is the clearance. With linear kinetics the AUC is the
+//! // dose divided by the clearance, so to know the logarithm of one is to know that of the other.
+//! let problem = problem.quantity(|_subject, point| Ok((point[0] * point[1]).ln()));
+//! let result = problem.optimize(&candidates, 2)?;
+//!
+//! // The remaining uncertainty in ln(AUC), as a standard deviation.
+//! let sd = problem.bayes_risk(result.data(), 100_000, 1)?.sqrt();
+//! # Ok(())
+//! # }
+//! ```
+//!
+//! Prefer the logarithm of an exposure when the subjects differ in dose or clearance, or when
+//! comparing regimens. Otherwise those with the highest exposure can decide the schedule alone, and a
+//! higher dose has a higher risk just because the exposure is higher.
+//!
+//! For other models, the exposure can be simulated: see
+//! [`quantity`](crate::mmopt::MmoptProblem::quantity).
 //!
 //! # A patient with earlier samples
 //!
@@ -65,19 +135,29 @@
 //!
 //! # What is minimized
 //!
-//! Suppose the patient is classified as the support point that is most probable given the samples.
-//! The *Bayes risk* is the probability that this is the wrong one. It has no closed form, so MMopt
-//! minimizes an upper bound on it instead:
+//! The *Bayes risk* is the expected cost of the best decision that can be made from the samples:
+//!
+//! - By default, the decision is which support point the patient is, and it costs 1 to be wrong. The
+//!   risk is then the probability that the most probable support point is the wrong one.
+//! - With a [`quantity`](crate::mmopt::MmoptProblem::quantity), the decision is its value, and the
+//!   cost is the squared error. The risk is then the expected posterior variance of the quantity.
+//!
+//! It has no closed form, so MMopt minimizes an upper bound on it instead:
 //!
 //! ```text
-//! bound  = Σᵢ Σⱼ﹥ᵢ √(pᵢ pⱼ) exp(−κᵢⱼ)
-//! κᵢⱼ    = Σₖ ¼ (μᵢₖ − μⱼₖ)² / (σ²ᵢₖ + σ²ⱼₖ) + ½ ln((σ²ᵢₖ + σ²ⱼₖ) / (2 σᵢₖ σⱼₖ))
+//! bound = mean over subjects of Σᵢ Σⱼ﹥ᵢ cᵢⱼ √(pᵢ pⱼ) exp(−κᵢⱼ)
+//! cᵢⱼ   = 1, or ½ (gᵢ − gⱼ)² with a quantity
+//! κᵢⱼ   = Σₖ ¼ (μᵢₖ − μⱼₖ)² / (σ²ᵢₖ + σ²ⱼₖ) + ½ ln((σ²ᵢₖ + σ²ⱼₖ) / (2 σᵢₖ σⱼₖ))
 //! ```
 //!
-//! where pᵢ is the weight of support point i, μᵢₖ its prediction for observation k, and σᵢₖ the
-//! assay error at that prediction. The bound can be far above the risk itself, and even above 1.
-//! Use [`MmoptProblem::bayes_risk`](crate::mmopt::MmoptProblem::bayes_risk) to estimate the risk of
-//! a design.
+//! where pᵢ is the weight of support point i, gᵢ its value of the quantity, μᵢₖ its prediction for
+//! observation k, and σᵢₖ the assay error at that prediction. All but the weights can differ between
+//! the subjects.
+//!
+//! The bound can be far above the risk itself, and even above 1. The times with the lowest bound are
+//! usually good, but don't always have the lowest risk, least of all when the samples are few and
+//! imprecise. Use [`MmoptProblem::bayes_risk`](crate::mmopt::MmoptProblem::bayes_risk) to estimate
+//! the risk of a design, and to compare it with others you have in mind.
 //!
 //! # Assumptions
 //!
@@ -95,16 +175,18 @@
 //! <https://doi.org/10.1007/s10928-016-9498-5>
 
 use std::cmp::Ordering;
+use std::sync::Arc;
 
 use anyhow::{bail, ensure, Context, Result};
-use pharmsol::{AssayErrorModels, Equation, Event, ModelKind, Predictions, Subject};
+use pharmsol::{AssayErrorModels, Data, Equation, Event, ModelKind, Predictions, Subject};
 use rand::rngs::StdRng;
 use rand::{RngExt, SeedableRng};
 use rayon::prelude::*;
 
 use crate::estimation::nonparametric::{Theta, Weights};
 
-/// The largest number of designs [`MmoptProblem::optimize`] will compare.
+/// The largest number of designs [`MmoptProblem::optimize`] will compare, times the number of
+/// subjects it compares them for.
 const MAX_DESIGNS: u128 = 100_000_000;
 
 /// The largest number of samples in a design found by [`MmoptProblem::optimize`].
@@ -119,9 +201,10 @@ const SIMULATIONS_PER_CHUNK: usize = 1_000;
 /// [`optimize`](Self::optimize) to find the best sampling times, or [`bound`](Self::bound) and
 /// [`bayes_risk`](Self::bayes_risk) to judge a design of your own.
 ///
-/// In all of them, a [`Subject`] describes the dosing and the observations to make. The values of
-/// its observations are not used, so `missing_observation` is the natural way to add them. The
-/// subject must have a single occasion.
+/// In all of them, each [`Subject`] in the [`Data`] describes the dosing, the covariates and the
+/// observations to make for a patient drawn from the distribution. The values of its observations are
+/// not used, so `missing_observation` is the natural way to add them. Each subject must have a single
+/// occasion. Results are averages over the subjects. For a single subject, use `&subject.into()`.
 #[derive(Debug, Clone)]
 pub struct MmoptProblem<E: Equation> {
     equation: E,
@@ -129,6 +212,19 @@ pub struct MmoptProblem<E: Equation> {
     weights: Weights,
     error_models: AssayErrorModels,
     allow_repeats: bool,
+    quantity: Option<Quantity>,
+}
+
+type QuantityFn = dyn Fn(&Subject, &[f64]) -> Result<f64> + Send + Sync;
+
+/// The value of a quantity of interest for a subject and a support point.
+#[derive(Clone)]
+struct Quantity(Arc<QuantityFn>);
+
+impl std::fmt::Debug for Quantity {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Quantity")
+    }
 }
 
 impl<E: Equation> MmoptProblem<E> {
@@ -183,7 +279,50 @@ impl<E: Equation> MmoptProblem<E> {
             weights,
             error_models,
             allow_repeats: false,
+            quantity: None,
         })
+    }
+
+    /// Find sampling times that determine this quantity, instead of the support point itself.
+    ///
+    /// Each pair of support points then counts by the squared difference in the quantity, so no
+    /// samples are spent on telling apart those that agree on it. The [`bound`](Self::bound) and the
+    /// [`bayes_risk`](Self::bayes_risk) are then about the variance of the quantity, in its squared
+    /// units: see the [module documentation](self).
+    ///
+    /// `quantity` is called with a subject and the parameters of a support point, in the model's
+    /// order. The subject has its doses and covariates, but no observations, so that the quantity
+    /// can't depend on when samples are taken. To compute it from predictions, add observations to a
+    /// copy of the subject and simulate that:
+    ///
+    /// ```rust,no_run
+    /// # use pmcore::mmopt::MmoptProblem;
+    /// # use pmcore::prelude::*;
+    /// # fn example(fit: NonParametricResult<ODE>, problem: MmoptProblem<ODE>) -> Result<()> {
+    /// // ln(AUC) over the first 24 hours, by the trapezoidal rule with steps of 0.1 h.
+    /// let equation = fit.equation().clone();
+    /// let problem = problem.quantity(move |subject, point| {
+    ///     let mut subject = subject.clone();
+    ///     for i in 0..=240 {
+    ///         subject.occasions_mut()[0].add_missing_observation(i as f64 * 0.1, "cp");
+    ///     }
+    ///     let (predictions, _) = equation.simulate(&subject, point, None)?;
+    ///     let curve = predictions.get_predictions();
+    ///     let auc: f64 = curve
+    ///         .windows(2)
+    ///         .map(|pair| 0.1 * (pair[0].prediction() + pair[1].prediction()) / 2.0)
+    ///         .sum();
+    ///     Ok(auc.ln())
+    /// });
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn quantity(
+        mut self,
+        quantity: impl Fn(&Subject, &[f64]) -> Result<f64> + Send + Sync + 'static,
+    ) -> Self {
+        self.quantity = Some(Quantity(Arc::new(quantity)));
+        self
     }
 
     /// Whether [`optimize`](Self::optimize) may choose the same time more than once (default:
@@ -197,35 +336,45 @@ impl<E: Equation> MmoptProblem<E> {
 
     /// Find the `samples` sampling times with the lowest [`bound`](Self::bound) on the Bayes risk.
     ///
-    /// The candidate times are those of the observations in `candidates`. A sample measures every
-    /// output that `candidates` observes at its time. Every combination of times is compared, so
-    /// the result is the best there is among the candidates.
+    /// The candidate times are those of the observations in `candidates`, and must be the same for
+    /// all subjects. A sample measures every output that the subject observes at its time. Every
+    /// combination of times is compared, so no other choice among the candidates has a lower bound.
     ///
-    /// Fails if there are more than 100 million combinations or 1000 samples, or if the assay error
-    /// of a candidate observation isn't positive for some support point. The latter can happen with
-    /// an error that depends on the prediction, at times when that is zero.
-    pub fn optimize(&self, candidates: &Subject, samples: usize) -> Result<MmoptResult> {
+    /// Fails if there are more than 1000 samples, if the number of combinations times the number of
+    /// subjects is above 100 million, or if the [`quantity`](Self::quantity) is the same for all
+    /// support points. Also fails if the assay error of a candidate observation isn't positive for
+    /// some support point. That can happen with an error that depends on the prediction, at times
+    /// when that is zero.
+    pub fn optimize(&self, candidates: &Data, samples: usize) -> Result<MmoptResult> {
         ensure!(
             (1..=MAX_SAMPLES).contains(&samples),
             "The number of samples must be at least 1 and at most {MAX_SAMPLES}"
         );
-        let observations = self.observations(candidates)?;
 
-        // One set of factors for each time, over all the outputs observed then.
-        let priors = self.pair_priors();
+        // The terms of all pairs of support points, one subject after another. The subjects share
+        // the times, so the search doesn't need to know which subject a term belongs to.
+        let priors = self.priors(candidates)?;
+        ensure!(
+            priors.iter().any(|&prior| prior > 0.0),
+            "The quantity is the same for all support points, so there is nothing to determine"
+        );
         let mut times: Vec<f64> = Vec::new();
         let mut factors: Vec<Vec<f64>> = Vec::new();
-        for observation in &observations {
-            let new = self.pair_factors(observation);
-            match times.last() {
-                Some(&time) if time == observation.time => {
-                    let factors = factors.last_mut().expect("one for each time");
-                    factors.iter_mut().zip(new).for_each(|(f, new)| *f *= new);
-                }
-                _ => {
-                    times.push(observation.time);
-                    factors.push(new);
-                }
+        for (s, subject) in candidates.iter().enumerate() {
+            let (subject_times, subject_factors) = self.time_factors(subject)?;
+            if s == 0 {
+                times = subject_times;
+                factors = vec![Vec::with_capacity(priors.len()); times.len()];
+            } else if let Some(time) = first_difference(&times, &subject_times) {
+                bail!(
+                    "All subjects must have the same candidate times, but only one of the subjects \
+                     {} and {} has time {time}",
+                    candidates.subjects()[0].id(),
+                    subject.id()
+                );
+            }
+            for (all, new) in factors.iter_mut().zip(subject_factors) {
+                all.extend(new);
             }
         }
 
@@ -239,10 +388,12 @@ impl<E: Equation> MmoptProblem<E> {
         } else {
             binomial(times.len(), samples)
         };
-        if designs.is_none_or(|designs| designs > MAX_DESIGNS) {
+        let subjects = candidates.len();
+        if designs.is_none_or(|designs| designs > MAX_DESIGNS / subjects as u128) {
             bail!(
-                "There are more than {MAX_DESIGNS} ways to choose {samples} of {} sampling times. \
-                 Use fewer candidate times or fewer samples.",
+                "There are more than {} ways to choose {samples} of {} sampling times, which is the \
+                 limit for {subjects} subject(s). Use fewer candidate times, samples or subjects.",
+                MAX_DESIGNS / subjects as u128,
                 times.len()
             );
         }
@@ -260,7 +411,12 @@ impl<E: Equation> MmoptProblem<E> {
 
         let times: Vec<f64> = best.picks.iter().map(|&pick| times[pick]).collect();
         Ok(MmoptResult {
-            subject: with_observations_at(candidates, &times),
+            data: Data::new(
+                candidates
+                    .iter()
+                    .map(|subject| with_observations_at(subject, &times))
+                    .collect(),
+            ),
             times,
             bound: best.bound,
         })
@@ -268,48 +424,62 @@ impl<E: Equation> MmoptProblem<E> {
 
     /// The upper bound on the Bayes risk of a design: see the [module documentation](self).
     ///
-    /// The design consists of all the observations in `design`.
-    pub fn bound(&self, design: &Subject) -> Result<f64> {
-        let mut terms = self.pair_priors();
-        for observation in self.observations(design)? {
-            let factors = self.pair_factors(&observation);
-            terms.iter_mut().zip(factors).for_each(|(t, f)| *t *= f);
+    /// The design consists of all the observations in `design`. The subjects may have different
+    /// ones.
+    pub fn bound(&self, design: &Data) -> Result<f64> {
+        let mut terms = self.priors(design)?;
+        let pairs = terms.len() / design.len();
+        for (subject, terms) in design.iter().zip(terms.chunks_mut(pairs)) {
+            for observation in self.observations(subject)? {
+                let factors = self.pair_factors(&observation);
+                terms.iter_mut().zip(factors).for_each(|(t, f)| *t *= f);
+            }
         }
         Ok(terms.iter().sum())
     }
 
     /// Estimate the Bayes risk of a design: the probability that the support point that is most
-    /// probable given the samples isn't the one they came from.
+    /// probable given the samples isn't the one they came from or, with a
+    /// [`quantity`](Self::quantity), the expected variance of the quantity given the samples.
     ///
-    /// The design consists of all the observations in `design`. The estimate is the mean over
-    /// `simulations` simulated patients, and its standard error is at most `0.5 / √simulations`.
-    /// The same `seed` gives the same estimate.
-    pub fn bayes_risk(&self, design: &Subject, simulations: usize, seed: u64) -> Result<f64> {
+    /// The design consists of all the observations in `design`. The subjects may have different
+    /// ones. The estimate is the mean over `simulations` simulated patients for each subject. The
+    /// standard error of the probability is at most `0.5 / √simulations`. The same `seed` gives the
+    /// same estimate.
+    pub fn bayes_risk(&self, design: &Data, simulations: usize, seed: u64) -> Result<f64> {
         ensure!(
             simulations > 0,
             "The number of simulations must be positive"
         );
-        let observations = self.observations(design)?;
+        ensure!(!design.is_empty(), "There are no subjects");
         let weights = self.weights.to_vec();
 
         // Draw the seed of each chunk, so that different values of `seed` share no simulations.
         let mut seeds = StdRng::seed_from_u64(seed);
         let chunks = simulations.div_ceil(SIMULATIONS_PER_CHUNK);
-        let seeds: Vec<u64> = (0..chunks).map(|_| seeds.random()).collect();
-        let totals: Vec<f64> = seeds
-            .into_par_iter()
-            .enumerate()
-            .map(|(chunk, seed)| {
-                let mut rng = StdRng::seed_from_u64(seed);
-                let done = chunk * SIMULATIONS_PER_CHUNK;
-                let simulations = SIMULATIONS_PER_CHUNK.min(simulations - done);
-                (0..simulations)
-                    .map(|_| simulate_misclassification(&observations, &weights, &mut rng))
-                    .sum()
-            })
-            .collect();
-        // Summed in order, so that the estimate doesn't depend on the number of threads.
-        Ok(totals.iter().sum::<f64>() / simulations as f64)
+        let mut risk = 0.0;
+        for subject in design.iter() {
+            let observations = self.observations(subject)?;
+            let quantity = self.quantities(subject)?;
+            let seeds: Vec<u64> = (0..chunks).map(|_| seeds.random()).collect();
+            let totals: Vec<f64> = seeds
+                .into_par_iter()
+                .enumerate()
+                .map(|(chunk, seed)| {
+                    let mut rng = StdRng::seed_from_u64(seed);
+                    let done = chunk * SIMULATIONS_PER_CHUNK;
+                    let simulations = SIMULATIONS_PER_CHUNK.min(simulations - done);
+                    (0..simulations)
+                        .map(|_| {
+                            simulate_patient(&observations, &weights, quantity.as_deref(), &mut rng)
+                        })
+                        .sum()
+                })
+                .collect();
+            // Summed in order, so that the estimate doesn't depend on the number of threads.
+            risk += totals.iter().sum::<f64>() / simulations as f64;
+        }
+        Ok(risk / design.len() as f64)
     }
 
     /// The support points of the distribution that have a positive weight.
@@ -326,25 +496,32 @@ impl<E: Equation> MmoptProblem<E> {
     fn observations(&self, subject: &Subject) -> Result<Vec<PredictedObservation>> {
         ensure!(
             subject.occasions().len() == 1,
-            "The subject must have a single occasion, but it has {}",
+            "Subject {} must have a single occasion, but it has {}",
+            subject.id(),
             subject.occasions().len()
         );
 
         let mut observations: Vec<PredictedObservation> = Vec::new();
         for (i, point) in self.theta.matrix().row_iter().enumerate() {
             let point: Vec<f64> = point.iter().copied().collect();
-            let (predictions, _) = self
-                .equation
-                .simulate(subject, &point, None)
-                .with_context(|| format!("Failed to simulate support point {i} ({point:?})"))?;
+            let (predictions, _) =
+                self.equation
+                    .simulate(subject, &point, None)
+                    .with_context(|| {
+                        format!(
+                            "Failed to simulate support point {i} ({point:?}) for subject {}",
+                            subject.id()
+                        )
+                    })?;
 
             for (k, prediction) in predictions.get_predictions().iter().enumerate() {
                 let (time, outeq) = (prediction.time(), prediction.outeq());
                 let mean = prediction.prediction();
                 let context = || {
                     format!(
-                        "Can't use the observation of {outeq} at time {time}, where support point \
-                         {i} predicts {mean}"
+                        "Can't use the observation of {outeq} at time {time} in subject {}, where \
+                         support point {i} predicts {mean}",
+                        subject.id()
                     )
                 };
                 ensure!(mean.is_finite(), context());
@@ -366,16 +543,84 @@ impl<E: Equation> MmoptProblem<E> {
                 observations[k].sds.push(sd);
             }
         }
-        ensure!(!observations.is_empty(), "The subject has no observations");
+        ensure!(
+            !observations.is_empty(),
+            "Subject {} has no observations",
+            subject.id()
+        );
         // `optimize` groups neighbours with the same time.
         observations.sort_by(|a, b| a.time.total_cmp(&b.time));
         Ok(observations)
     }
 
-    /// √(pᵢ pⱼ) for every pair of support points.
-    fn pair_priors(&self) -> Vec<f64> {
+    /// The terms of the bound before any observations: cᵢⱼ √(pᵢ pⱼ) / S for every pair of support
+    /// points of each of the S subjects.
+    fn priors(&self, data: &Data) -> Result<Vec<f64>> {
+        ensure!(!data.is_empty(), "There are no subjects");
         let p = self.weights.to_vec();
-        pairs(p.len()).map(|(i, j)| (p[i] * p[j]).sqrt()).collect()
+        let mut priors = Vec::with_capacity(data.len() * p.len() * (p.len() - 1) / 2);
+        for subject in data.iter() {
+            let quantities = self.quantities(subject)?;
+            priors.extend(pairs(p.len()).map(|(i, j)| {
+                let cost = match &quantities {
+                    Some(g) => 0.5 * (g[i] - g[j]).powi(2),
+                    None => 1.0,
+                };
+                cost * (p[i] * p[j]).sqrt() / data.len() as f64
+            }));
+        }
+        Ok(priors)
+    }
+
+    /// The quantity of interest for each support point, if there is one.
+    fn quantities(&self, subject: &Subject) -> Result<Option<Vec<f64>>> {
+        let Some(Quantity(quantity)) = &self.quantity else {
+            return Ok(None);
+        };
+        let unobserved = with_observations_at(subject, &[]);
+        let points = self.theta.matrix().row_iter().enumerate();
+        let values = points.map(|(i, point)| {
+            let point: Vec<f64> = point.iter().copied().collect();
+            let context = || {
+                format!(
+                    "Can't compute the quantity of support point {i} ({point:?}) for subject {}",
+                    subject.id()
+                )
+            };
+            let value = quantity(&unobserved, &point).with_context(context)?;
+            ensure!(value.is_finite(), "{}: it is {value}", context());
+            Ok(value)
+        });
+        let values: Vec<f64> = values.collect::<Result<_>>()?;
+        let max = values.iter().copied().fold(f64::MIN, f64::max);
+        let min = values.iter().copied().fold(f64::MAX, f64::min);
+        ensure!(
+            (max - min).powi(2).is_finite(),
+            "The quantity ranges from {min:e} to {max:e} for subject {}, which is too much to compare",
+            subject.id()
+        );
+        Ok(Some(values))
+    }
+
+    /// The candidate times of a subject, and the factors of each over all the outputs observed
+    /// then.
+    fn time_factors(&self, subject: &Subject) -> Result<(Vec<f64>, Vec<Vec<f64>>)> {
+        let mut times: Vec<f64> = Vec::new();
+        let mut factors: Vec<Vec<f64>> = Vec::new();
+        for observation in &self.observations(subject)? {
+            let new = self.pair_factors(observation);
+            match times.last() {
+                Some(&time) if time == observation.time => {
+                    let factors = factors.last_mut().expect("one for each time");
+                    factors.iter_mut().zip(new).for_each(|(f, new)| *f *= new);
+                }
+                _ => {
+                    times.push(observation.time);
+                    factors.push(new);
+                }
+            }
+        }
+        Ok((times, factors))
     }
 
     /// exp(−κᵢⱼ) of a single observation for every pair of support points. It is 1 if the
@@ -396,7 +641,7 @@ impl<E: Equation> MmoptProblem<E> {
 /// The best design found by [`MmoptProblem::optimize`].
 #[derive(Debug, Clone)]
 pub struct MmoptResult {
-    subject: Subject,
+    data: Data,
     times: Vec<f64>,
     bound: f64,
 }
@@ -407,16 +652,17 @@ impl MmoptResult {
         &self.times
     }
 
-    /// The upper bound on the Bayes risk at these times: see the [module documentation](self).
+    /// The upper bound on the Bayes risk at these times, on average over the subjects: see the
+    /// [module documentation](self).
     ///
     /// This is not the risk itself, which [`MmoptProblem::bayes_risk`] estimates.
     pub fn bound(&self) -> f64 {
         self.bound
     }
 
-    /// The candidate subject with only the observations at the optimal times.
-    pub fn subject(&self) -> &Subject {
-        &self.subject
+    /// The candidates with only the observations at the optimal times.
+    pub fn data(&self) -> &Data {
+        &self.data
     }
 }
 
@@ -444,6 +690,15 @@ fn pairs(n: usize) -> impl Iterator<Item = (usize, usize)> {
     (0..n).flat_map(move |i| (i + 1..n).map(move |j| (i, j)))
 }
 
+/// The earliest time that is in only one of two increasing lists.
+fn first_difference(a: &[f64], b: &[f64]) -> Option<f64> {
+    let same = a.iter().zip(b).take_while(|(a, b)| a == b).count();
+    match (a.get(same), b.get(same)) {
+        (Some(a), Some(b)) => Some(a.min(*b)),
+        (a, b) => a.or(b).copied(),
+    }
+}
+
 /// `subject` with only the observations at `times`, as many of each as the time is repeated.
 fn with_observations_at(subject: &Subject, times: &[f64]) -> Subject {
     let mut subject = subject.clone();
@@ -465,14 +720,14 @@ fn with_observations_at(subject: &Subject, times: &[f64]) -> Subject {
     subject
 }
 
-/// Simulate a patient, and return the probability that the support point that is most probable
-/// given the patient's samples is the wrong one.
+/// Simulate a patient, and return what is left to doubt given the patient's samples: the variance of
+/// the quantity or, without one, the probability that the most probable support point is wrong.
 ///
-/// The mean of this probability is the Bayes risk. It varies less than counting the patients
-/// that are misclassified.
-fn simulate_misclassification(
+/// The mean of this is the Bayes risk. It varies less than the cost of the mistakes themselves.
+fn simulate_patient(
     observations: &[PredictedObservation],
     weights: &[f64],
+    quantity: Option<&[f64]>,
     rng: &mut StdRng,
 ) -> f64 {
     let mut remaining: f64 = rng.random();
@@ -496,7 +751,15 @@ fn simulate_misclassification(
     }
     let max = log_posterior.iter().copied().fold(f64::MIN, f64::max);
     let sum: f64 = log_posterior.iter().map(|p| (p - max).exp()).sum();
-    1.0 - 1.0 / sum
+    match quantity {
+        None => 1.0 - 1.0 / sum,
+        Some(quantity) => {
+            let posterior = log_posterior.iter().map(|p| (p - max).exp() / sum);
+            let terms = posterior.zip(quantity);
+            let mean: f64 = terms.clone().map(|(p, g)| p * g).sum();
+            terms.map(|(p, g)| p * (g - mean).powi(2)).sum()
+        }
+    }
 }
 
 /// A draw from the standard normal distribution, by the Box-Muller transform.

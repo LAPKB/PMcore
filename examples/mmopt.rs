@@ -55,12 +55,15 @@ fn main() -> Result<()> {
     )?
     .allow_repeats(true);
 
-    // 300 units over one hour, and a candidate sample every 15 minutes for 24 hours.
-    let mut candidates = Subject::builder("candidates").infusion(0.0, 300.0, "iv", 1.0);
-    for quarter in 1..=96 {
-        candidates = candidates.missing_observation(quarter as f64 * 0.25, "cp");
-    }
-    let candidates = candidates.build();
+    // An infusion over one hour, and a candidate sample every 15 minutes for 24 hours.
+    let regimen = |id: &str, dose: f64| {
+        let mut subject = Subject::builder(id).infusion(0.0, dose, "iv", 1.0);
+        for quarter in 1..=96 {
+            subject = subject.missing_observation(quarter as f64 * 0.25, "cp");
+        }
+        subject.build()
+    };
+    let candidates = Data::from(regimen("300 units", 300.0));
 
     println!("Samples  Times                 Bound   Bayes risk  In the paper (table 6.2)");
     for (samples, paper) in [
@@ -69,19 +72,59 @@ fn main() -> Result<()> {
         (3, "[1.0, 1.0, 10.5], 0.2325"),
     ] {
         let result = problem.optimize(&candidates, samples)?;
-        let risk = problem.bayes_risk(result.subject(), 1_000_000, 1)?;
+        let risk = problem.bayes_risk(result.data(), 1_000_000, 1)?;
         let times = format!("{:?}", result.times());
         let bound = result.bound();
         println!("{samples:<8} {times:<21} {bound:.4}  {risk:.4}      {paper}");
     }
 
     // Any other design can be judged the same way.
-    let design = Subject::builder("design")
+    let design: Data = Subject::builder("design")
         .infusion(0.0, 300.0, "iv", 1.0)
         .missing_observation(1.0, "cp")
         .missing_observation(24.0, "cp")
-        .build();
+        .build()
+        .into();
     let risk = problem.bayes_risk(&design, 1_000_000, 1)?;
     println!("Samples at 1 and 24 h give a Bayes risk of {risk:.4} (0.3272 in the paper)");
+
+    // Beyond the paper: one schedule for several regimens.
+    let regimens = Data::new(vec![
+        regimen("50 units", 50.0),
+        regimen("300 units", 300.0),
+        regimen("1000 units", 1000.0),
+    ]);
+    let shared = problem.optimize(&regimens, 2)?;
+    // The times with the lowest bound don't always have the lowest risk, so a regimen's own times
+    // can turn out worse than the shared ones.
+    println!("\nOne schedule for three regimens: {:?}", shared.times());
+    for (subject, candidates) in shared.data().iter().zip(regimens) {
+        let risk = problem.bayes_risk(&subject.clone().into(), 1_000_000, 1)?;
+        let own = problem.optimize(&candidates.into(), 2)?;
+        let own_risk = problem.bayes_risk(own.data(), 1_000_000, 1)?;
+        println!(
+            "{:<11} Bayes risk {risk:.4}, and {own_risk:.4} at {:?}, the times with the lowest bound \
+             for this regimen alone",
+            subject.id(),
+            own.times()
+        );
+    }
+
+    // If the samples are meant to determine the AUC, let mistakes cost the error in that. Here
+    // ln(AUC) is ln(dose) - ln(ke * v), so knowing it is the same as knowing ln(ke * v).
+    let exposure = problem
+        .clone()
+        .quantity(|_subject, point| Ok((point[0] * point[1]).ln()));
+    println!("\nStandard deviation of ln(AUC) given the samples, for 300 units");
+    println!("Samples  To tell support points apart   To determine the AUC");
+    for samples in 1..=3 {
+        print!("{samples:<8}");
+        for problem in [&problem, &exposure] {
+            let result = problem.optimize(&candidates, samples)?;
+            let sd = exposure.bayes_risk(result.data(), 1_000_000, 1)?.sqrt();
+            print!(" {sd:.4} at {:<20}", format!("{:?}", result.times()));
+        }
+        println!();
+    }
     Ok(())
 }
