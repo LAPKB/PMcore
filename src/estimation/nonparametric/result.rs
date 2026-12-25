@@ -12,6 +12,9 @@ use crate::estimation::nonparametric::{
 use pharmsol::Data;
 
 /// Fitted population and diagnostics for a nonparametric estimate.
+///
+/// Use [Self::certify] to bound the remaining gain for a supported model
+/// with fixed assay errors, including fits from NPAG or NPOD.
 #[derive(Debug)]
 pub struct NonParametricResult<E: Equation> {
     equation: E,
@@ -25,6 +28,8 @@ pub struct NonParametricResult<E: Equation> {
     cycles: usize,
     status: Status,
     cyclelog: CycleLog,
+    #[cfg(feature = "experimental")]
+    pub(crate) report: Option<Box<dyn crate::experimental::FitReport>>,
 }
 
 impl<E: Equation> NonParametricResult<E> {
@@ -54,6 +59,8 @@ impl<E: Equation> NonParametricResult<E> {
             cycles,
             status,
             cyclelog,
+            #[cfg(feature = "experimental")]
+            report: None,
         })
     }
 

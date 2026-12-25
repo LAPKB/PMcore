@@ -7,7 +7,7 @@ use pharmsol::prelude::simulator::Equation;
 
 use super::fit::{Fit, FitState};
 use super::solution::NPSolution;
-use crate::algorithms::Algorithm;
+use crate::algorithms::{Algorithm, StopReason};
 use crate::estimation::nonparametric::NonParametricResult;
 use crate::estimation::{EstimationProblem, NonParametric};
 
@@ -113,9 +113,22 @@ pub trait NonParametricRunner: Send + Sync + 'static {
 }
 
 /// [`NonParametricRunner`] for one equation type, so that a fit can hold any runner in a box.
-pub(super) trait DynRunner<E: Equation>: Send + Sync {
+pub trait DynRunner<E: Equation>: Send + Sync {
     fn step(&mut self, state: &mut FitState<E>) -> Result<NPSolution>;
-    fn converged(&mut self, state: &FitState<E>, solution: &NPSolution) -> bool;
+    fn stop_reason(
+        &mut self,
+        state: &FitState<E>,
+        solution: &NPSolution,
+    ) -> Result<Option<StopReason>>;
+    fn cycle_limit(&self) -> usize;
+    /// Attach diagnostics for the population PMcore returned, including after an early stop.
+    #[cfg(feature = "experimental")]
+    fn finish(
+        self: Box<Self>,
+        _result: &NonParametricResult<E>,
+    ) -> Result<Option<Box<dyn crate::experimental::FitReport>>> {
+        Ok(None)
+    }
 }
 
 impl<E: Equation, R: NonParametricRunner> DynRunner<E> for R {
@@ -123,17 +136,25 @@ impl<E: Equation, R: NonParametricRunner> DynRunner<E> for R {
         NonParametricRunner::step(self, state)
     }
 
-    fn converged(&mut self, state: &FitState<E>, solution: &NPSolution) -> bool {
-        NonParametricRunner::converged(self, state, solution)
+    fn stop_reason(
+        &mut self,
+        state: &FitState<E>,
+        solution: &NPSolution,
+    ) -> Result<Option<StopReason>> {
+        Ok(self
+            .converged(state, solution)
+            .then_some(StopReason::Converged))
+    }
+    fn cycle_limit(&self) -> usize {
+        self.max_cycles()
     }
 }
 
-pub(super) mod sealed {
+pub(crate) mod sealed {
     use super::*;
 
     /// Sets up a fit, ready to run its first cycle.
     pub trait Start {
-        #[doc(hidden)]
         fn start<E: Equation>(self, problem: EstimationProblem<E, NonParametric>)
             -> Result<Fit<E>>;
     }
@@ -147,8 +168,9 @@ use sealed::Start;
 /// The built-in algorithms, such as [`NPAG`](super::NPAG), hold settings and become a runner
 /// when the fit starts, and so does the
 /// [`NonParametricAlgorithm`](super::NonParametricAlgorithm) enum. Every
-/// [`NonParametricRunner`] is one already, as every [`Iterator`] is an [`IntoIterator`]. This
-/// trait can't be implemented directly: implement [`NonParametricRunner`] instead.
+/// [`NonParametricRunner`] implements this trait automatically. An estimator
+/// that needs its own initialization can implement `pmcore::experimental::Start`
+/// and `IntoRunner` with the `experimental` feature enabled.
 pub trait IntoRunner: Start {}
 
 impl<R: NonParametricRunner> IntoRunner for R {}

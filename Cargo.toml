@@ -31,13 +31,21 @@ tracing-subscriber = { version = "0.3.19", features = [
 ] }
 # Omit the unused NumPy reader and its native build dependencies.
 faer = { version = "0.24.0", default-features = false, features = ["std", "rayon", "sparse-linalg", "rand"] }
-pharmsol = { git = "https://github.com/LAPKB/pharmsol.git", rev = "5e5de76e9312d6361a975efba137105c8ea981b9" }
+core-math-rust = "=0.1.0"
+# Pin regional support while the upstream API is under review.
+pharmsol = { features = ["regions"], git = "https://github.com/LAPKB/pharmsol.git", rev = "5e5de76e9312d6361a975efba137105c8ea981b9" }
+pharmsol-dsl = { git = "https://github.com/LAPKB/pharmsol.git", rev = "5e5de76e9312d6361a975efba137105c8ea981b9" }
+# Stable encoding for input fingerprints. No external bincode is decoded.
+bincode = "=1.3.3"
+sha2 = "0.10"
 anyhow = "1.0.100"
 rayon = "1.10.0"
 rand = "0.10.1"
 
 [features]
 default = []
+# Integration hooks for external estimators.
+experimental = []
 json = []
 exa = []
 dsl = ["pharmsol/dsl"]

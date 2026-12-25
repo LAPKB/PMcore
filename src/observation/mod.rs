@@ -243,6 +243,7 @@ impl ObservationModel {
     }
 
     // A row override takes precedence over the output's default coefficients.
+    // Use this same expression for the fitted likelihood and frozen regional SDs.
     #[inline]
     fn assay_scale(&self, record: Option<ErrorPoly>, y: f64) -> Option<f64> {
         let polynomial = |poly| {
@@ -464,6 +465,44 @@ impl ObservationModels {
         }
         model.check()?;
         Ok(next)
+    }
+
+    // A regional bound freezes the SD before varying the predicted concentration.
+    // Residual SDs and unknown factors cannot be discarded or frozen here.
+    pub(crate) fn require_fixed_assays(&self) -> anyhow::Result<()> {
+        for (label, model) in self.iter() {
+            if matches!(model, ObservationModel::PredictOnly) {
+                continue;
+            }
+            let Some(factor) = model.assay_factor() else {
+                anyhow::bail!("Likelihood bounds require fixed assay models for all fitted outputs (output '{label}')");
+            };
+            anyhow::ensure!(
+                !factor.is_estimated(),
+                "Likelihood bounds require fixed assay factors (output '{label}')"
+            );
+        }
+        Ok(())
+    }
+
+    pub(crate) fn observed_scale(&self, row: &pharmsol::Observation) -> Result<Option<f64>> {
+        let Some(y) = row.value() else {
+            return Ok(None);
+        };
+        let model = self
+            .models
+            .get(row.outeq())
+            .ok_or_else(|| ObservationError::MissingModel(row.outeq().clone()))?;
+        if matches!(model, ObservationModel::PredictOnly) {
+            return Ok(None);
+        }
+        let sd = model
+            .assay_scale(row.errorpoly(), y)
+            .ok_or(ObservationError::InvalidCoefficient("fixed assay"))?;
+        if !(sd.is_finite() && sd > 0.) {
+            return Err(ObservationError::InvalidScale(sd));
+        }
+        Ok(Some(sd))
     }
 
     /// Check coefficients and output declarations without running a simulation.

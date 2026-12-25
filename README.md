@@ -31,6 +31,8 @@ This project aims to implement several algorithms for non-parametric population 
 - [ ] Non Parametric Simulated Annealing (NPSA)
   - [Chen et al (2023)](https://arxiv.org/abs/2301.12656)
 
+With fixed assays and a supported model, `fit.certify()?` bounds the possible gain in log likelihood after NPAG or NPOD. See [regional likelihoods](docs/regions.md) and the [runnable example](examples/regions.rs).
+
 In the future we also aim to support parametric algorithms, such as the Iterative 2-Stage Bayesian (IT2B)
 
 You can also write your own algorithm in Rust and use it like the built-in ones. See [`examples/custom_algorithm.rs`](examples/custom_algorithm.rs).

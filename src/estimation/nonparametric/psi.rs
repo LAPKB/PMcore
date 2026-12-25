@@ -47,7 +47,6 @@ impl Psi {
         &self.row_log_scales
     }
 
-    #[cfg(test)]
     pub(crate) fn from_log_likelihoods(logs: Array2<f64>) -> Result<Self> {
         Self::from_logs(Mat::from_fn(logs.nrows(), logs.ncols(), |i, j| {
             logs[(i, j)]
@@ -103,7 +102,7 @@ impl Psi {
 
     /// Keep the original patient scales even if their maximizing columns
     /// are absent from this selection.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "experimental"))]
     pub(crate) fn selected_columns(&self, indices: &[usize]) -> Self {
         Self {
             matrix: self.gather_columns(indices),
