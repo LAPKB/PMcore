@@ -2,7 +2,7 @@ use anyhow::{anyhow, Result};
 use pharmsol::{AssayErrorModels, Data, Equation, Event, ResidualErrorModel, ResidualErrorModels};
 use std::collections::{BTreeSet, HashSet};
 
-use crate::estimation::nonparametric::Theta;
+use crate::estimation::nonparametric::Prior;
 use crate::model::parameter_space::{BoundedParameter, ParameterSpace, UnboundedParameter};
 use crate::model::{EquationMetadataSource, Model, ModelBuilder};
 
@@ -10,8 +10,8 @@ pub trait Framework {
     type ErrorModels;
     /// The prior that seeds the algorithm.
     ///
-    /// For the non-parametric framework this is a [`Theta`] (a discrete prior
-    /// distribution that also carries the parameter space). For the parametric
+    /// For the non-parametric framework this is a [`Prior`] (support points,
+    /// which also carry the parameter space, and optionally their weights). For the parametric
     /// framework it is the [`ParameterSpace`] of unbounded parameters.
     type Prior;
 }
@@ -29,7 +29,7 @@ pub struct NonParametric;
 
 impl Framework for NonParametric {
     type ErrorModels = AssayErrorModels;
-    type Prior = Theta;
+    type Prior = Prior;
 }
 
 #[derive(Debug, Clone)]
@@ -39,7 +39,7 @@ pub struct EstimationProblem<E: Equation, F: Framework> {
     pub(crate) error_models: F::ErrorModels,
     /// The prior that seeds the algorithm.
     ///
-    /// For the non-parametric framework this is the prior [`Theta`], which also
+    /// For the non-parametric framework this is a [`Prior`], which also
     /// carries the parameter space. The parameter space is therefore not stored
     /// separately.
     pub(crate) prior: F::Prior,
@@ -48,16 +48,20 @@ pub struct EstimationProblem<E: Equation, F: Framework> {
 impl<E: Equation + EquationMetadataSource> EstimationProblem<E, NonParametric> {
     /// Creates a non-parametric estimation problem.
     ///
-    /// The `prior` is a [`Theta`] holding the prior distribution (the initial
-    /// set of support points) together with the [`ParameterSpace`] it was built
-    /// from. The parameter space is taken directly from the prior, so there is
-    /// no separate parameter-declaration step.
+    /// The `prior` is anything that converts into a [`Prior`]. A
+    /// [`Theta`](crate::estimation::nonparametric::Theta) gives the initial set of
+    /// support points, a reference to an earlier result gives the distribution it
+    /// estimated, and [`Prior::new`] pairs support points with weights. The
+    /// [`ParameterSpace`] is taken directly from the prior, so there is no separate
+    /// parameter-declaration step.
     pub fn nonparametric(
         equation: E,
         data: Data,
-        prior: Theta,
+        prior: impl Into<Prior>,
         error_models: AssayErrorModels,
     ) -> Result<Self> {
+        let prior = prior.into();
+        anyhow::ensure!(prior.nspp() > 0, "the prior has no support points");
         let model_builder = Model::builder(equation);
 
         validate_nonparametric_parameters(&model_builder, prior.parameters())?;
@@ -91,7 +95,7 @@ impl<E: Equation, F: Framework> EstimationProblem<E, F> {
         &self.error_models
     }
 
-    /// The prior that seeds the algorithm: a [`Theta`] in the non-parametric framework.
+    /// The prior that seeds the algorithm: a [`Prior`] in the non-parametric framework.
     pub fn prior(&self) -> &F::Prior {
         &self.prior
     }
@@ -115,7 +119,7 @@ impl<E: Equation> EstimationProblem<E, Parametric> {
 }
 
 impl<E: Equation> EstimationProblem<E, NonParametric> {
-    /// Returns the parameter space carried by the prior [`Theta`].
+    /// Returns the parameter space carried by the [`Prior`].
     pub fn parameters(&self) -> &ParameterSpace<BoundedParameter> {
         self.prior.parameters()
     }

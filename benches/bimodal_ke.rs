@@ -54,7 +54,7 @@ fn setup_postprob() -> Result<EstimationProblem<equation::ODE, NonParametric>> {
     let parameters = ParameterSpace::bounded()
         .add("ke", 0.001, 3.0)
         .add("v", 25.0, 250.0);
-    let prior = Theta::sobol_default(&parameters)?;
+    let prior = Prior::uniform(Theta::sobol_default(&parameters)?);
     let error_models = AssayErrorModels::new().add(
         "cp",
         AssayErrorModel::additive(ErrorPoly::new(0.0, 0.5, 0.0, 0.0), 0.0),

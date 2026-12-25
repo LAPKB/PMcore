@@ -38,7 +38,7 @@ use crate::estimation::{EstimationProblem, NonParametric};
 ///     fn step<E: Equation>(&mut self, state: &mut FitState<E>) -> Result<NPSolution> {
 ///         let theta = match state.solution() {
 ///             // The first cycle evaluates the prior.
-///             None => state.prior().clone(),
+///             None => state.prior().theta().clone(),
 ///             // Later cycles add candidates to the previous solution.
 ///             Some(previous) => {
 ///                 let mut theta = previous.theta().clone();

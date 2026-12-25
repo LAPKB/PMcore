@@ -7,7 +7,13 @@
 //! ([`Theta`](crate::estimation::nonparametric::Theta)) and probability
 //! [`Weights`](crate::estimation::nonparametric::Weights). It typically comes from a
 //! population fit, optionally
-//! updated to a patient-specific posterior with the NCNPAG or NPMAP algorithms.
+//! updated to a patient-specific posterior with the NPMAP or NCNPAG algorithms. NPMAP updates
+//! the probabilities of the population's support points. NCNPAG also moves the points, but
+//! ignores their population weights.
+//!
+//! The two give the patient's probabilities in different places. With NPMAP, they are in
+//! `result.posterior()?.subject_weights(0)`, as `result.weights()` is still the population's.
+//! With NCNPAG, `result.weights()` is already the patient's posterior.
 //!
 //! # Flow
 //!
@@ -28,9 +34,10 @@
 //! let (theta, weights) = match past_data {
 //!     Some(past) => {
 //!         let post = EstimationProblem::nonparametric(
-//!                 eq.clone(), data::Data::new(vec![past]), fit.theta().clone(), ems.clone())?
-//!             .fit_with(NCNPAG::default())?; // or NPMAP::default()
-//!         (post.theta().clone(), post.weights().clone())
+//!                 eq.clone(), data::Data::new(vec![past]), &fit, fit.error_models().clone())?
+//!             .fit_with(NPMAP::new())?;
+//!         let weights = post.posterior()?.subject_weights(0).expect("there is one patient");
+//!         (post.theta().clone(), weights)
 //!     }
 //!     None => (fit.theta().clone(), fit.weights().clone()),
 //! };

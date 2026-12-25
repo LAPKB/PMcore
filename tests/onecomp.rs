@@ -225,15 +225,22 @@ fn test_one_compartment_postprob() -> Result<()> {
         "cp",
         AssayErrorModel::additive(ErrorPoly::new(0.0, 0.10, 0.0, 0.0), 2.0),
     )?;
-    let result = EstimationProblem::nonparametric(eq, data, theta.clone(), error_models)?
-        .fit_with(NPMAP::new())?;
+    let result =
+        EstimationProblem::nonparametric(eq, data, Prior::uniform(theta.clone()), error_models)?
+            .fit_with(NPMAP::new())?;
 
-    // NPMAP is a single reweighting pass
+    // NPMAP is a single pass
     assert_eq!(result.cycles(), 1);
     assert_eq!(result.cycle_log().cycles().len(), 1);
 
     // Should be 100 points in theta (no change in points)
     assert_eq!(result.theta().nspp(), theta.nspp());
+
+    // The weights are still those of the prior, and each subject has its own posterior.
+    assert!(result.weights().iter().all(|w| (w - 0.01).abs() < 1e-15));
+    let posterior = result.posterior()?;
+    assert_eq!(posterior.matrix().nrows(), result.data().subjects().len());
+    assert_eq!(posterior.matrix().ncols(), theta.nspp());
 
     Ok(())
 }

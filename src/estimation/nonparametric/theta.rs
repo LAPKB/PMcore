@@ -365,6 +365,7 @@ impl Theta {
         ))?;
         let mut reader = csv::ReaderBuilder::new()
             .has_headers(true)
+            .trim(csv::Trim::All)
             .from_reader(file);
 
         let mut parameter_names: Vec<String> = reader
@@ -411,17 +412,29 @@ impl Theta {
         let mut theta_values = Vec::new();
         let mut prob_values = Vec::new();
 
+        let headers = reader.headers()?.clone();
         for result in reader.records() {
-            let record = result.unwrap();
-            let values: Vec<f64> = reordered_indices
+            let record =
+                result.with_context(|| format!("Invalid row in the prior '{}'", path.display()))?;
+            let parse = |i: usize| -> Result<f64> {
+                record[i].parse::<f64>().with_context(|| {
+                    format!(
+                        "Invalid value '{}' for '{}' on line {} of the prior '{}'",
+                        &record[i],
+                        &headers[i],
+                        record.position().map_or(0, |position| position.line()),
+                        path.display()
+                    )
+                })
+            };
+            let values = reordered_indices
                 .iter()
-                .map(|&i| record[i].parse::<f64>().unwrap())
-                .collect();
+                .map(|&i| parse(i))
+                .collect::<Result<Vec<f64>>>()?;
             theta_values.push(values);
 
             if let Some(prob_idx) = prob_index {
-                let prob_value: f64 = record[prob_idx].parse::<f64>().unwrap();
-                prob_values.push(prob_value);
+                prob_values.push(parse(prob_idx)?);
             }
         }
 

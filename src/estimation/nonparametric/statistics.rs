@@ -43,11 +43,13 @@ pub fn weighted_median(data: &[f64], weights: &[f64]) -> f64 {
         cumulative_sum += weight;
 
         if cumulative_sum == total_weight / 2.0 {
-            if i + 1 < weighted_data.len() {
-                return (weighted_data[i].0 + weighted_data[i + 1].0) / 2.0;
-            } else {
-                return weighted_data[i].0;
-            }
+            // Points without weight are not part of the distribution, so skip them.
+            let next = weighted_data[i + 1..]
+                .iter()
+                .find(|(_, weight)| *weight > 0.0);
+            return next.map_or(weighted_data[i].0, |next| {
+                (weighted_data[i].0 + next.0) / 2.0
+            });
         } else if cumulative_sum > total_weight / 2.0 {
             return weighted_data[i].0;
         }
@@ -218,6 +220,12 @@ mod tests {
         let data = vec![1.0, 2.0, 3.0];
         let weights = vec![0.1, 0.2];
         weighted_median(&data, &weights);
+    }
+
+    #[test]
+    fn test_weighted_median_skips_points_without_weight() {
+        assert_eq!(weighted_median(&[1.0, 2.0, 5.0], &[0.5, 0.0, 0.5]), 3.0);
+        assert_eq!(weighted_median(&[1.0, 2.0], &[0.0, 0.0]), 1.0);
     }
 
     #[test]

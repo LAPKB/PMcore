@@ -66,7 +66,7 @@ impl Neighbors {
 impl NonParametricRunner for Neighbors {
     fn step<E: Equation>(&mut self, state: &mut FitState<E>) -> Result<NPSolution> {
         let theta = match state.solution() {
-            None => state.prior().clone(),
+            None => state.prior().theta().clone(),
             Some(previous) => {
                 let mut theta = previous.theta().clone();
                 let ranges = theta.parameters().finite_ranges();
@@ -199,7 +199,7 @@ enum Fault {
 impl NonParametricRunner for Faulty {
     fn step<E: Equation>(&mut self, state: &mut FitState<E>) -> Result<NPSolution> {
         self.calls += 1;
-        let good = state.estimate(state.prior().clone(), false)?;
+        let good = state.estimate(state.prior().theta().clone(), false)?;
         if self.calls != self.fail_at {
             return Ok(good);
         }
@@ -212,7 +212,7 @@ impl NonParametricRunner for Faulty {
             Fault::Error => anyhow::bail!("on purpose"),
             Fault::NoFittedOutputs => {
                 state.set_error_models(AssayErrorModels::new().add("cp", AssayErrorModel::None)?);
-                state.estimate(state.prior().clone(), false)
+                state.estimate(state.prior().theta().clone(), false)
             }
             Fault::NoPoints => {
                 let none =
@@ -277,7 +277,7 @@ struct OptimizesErrors(ErrorModelOptimizer);
 
 impl NonParametricRunner for OptimizesErrors {
     fn step<E: Equation>(&mut self, state: &mut FitState<E>) -> Result<NPSolution> {
-        let estimate = state.estimate(state.prior().clone(), false)?;
+        let estimate = state.estimate(state.prior().theta().clone(), false)?;
         self.0.optimize(state, estimate)
     }
 
@@ -310,7 +310,7 @@ impl NonParametricRunner for Em {
     fn step<E: Equation>(&mut self, state: &mut FitState<E>) -> Result<NPSolution> {
         let Some(previous) = state.solution() else {
             assert_eq!(state.cycle(), 1);
-            let theta = state.prior().clone();
+            let theta = state.prior().theta().clone();
             let psi = state.compute_psi(&theta, false)?;
             let weights = Weights::uniform(theta.nspp());
             return NPSolution::with_weights(theta, psi, weights);
@@ -347,11 +347,28 @@ impl NonParametricRunner for Em {
     }
 }
 
+/// Finds the most likely weights for the support points of the prior, with Burke's method.
+struct OptimalWeights;
+
+impl NonParametricRunner for OptimalWeights {
+    fn step<E: Equation>(&mut self, state: &mut FitState<E>) -> Result<NPSolution> {
+        state.estimate(state.prior().theta().clone(), false)
+    }
+
+    fn converged<E: Equation>(&mut self, _: &FitState<E>, _: &NPSolution) -> bool {
+        true
+    }
+
+    fn max_cycles(&self) -> usize {
+        1
+    }
+}
+
 /// EM and Burke's method solve the same problem for a fixed set of points. The objective only
 /// agrees if dropping points keeps the scale of Ψ.
 #[test]
 fn a_custom_runner_can_use_its_own_weights_and_reuse_psi() -> Result<()> {
-    let optimal = problem_with_error(1.0)?.fit_with(NPMAP::new())?;
+    let optimal = problem_with_error(1.0)?.fit_with(OptimalWeights)?;
     let em = problem_with_error(1.0)?.fit_with(Em)?;
 
     assert_eq!(em.stop_reason(), Some(StopReason::Converged));
