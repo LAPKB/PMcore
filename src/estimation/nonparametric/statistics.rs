@@ -16,6 +16,8 @@ pub fn median(data: &[f64]) -> f64 {
     }
 }
 
+/// The value with half of the weight on either side, or the midpoint of two values if the weight
+/// is split evenly between them.
 pub fn weighted_median(data: &[f64], weights: &[f64]) -> f64 {
     assert_eq!(
         data.len(),
@@ -37,25 +39,29 @@ pub fn weighted_median(data: &[f64], weights: &[f64]) -> f64 {
     weighted_data.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
 
     let total_weight: f64 = weights.iter().sum();
+    let half = total_weight / 2.0;
+    // Weights that add up to exactly half may miss it by the rounding of the sums.
+    let tolerance = 4.0 * data.len() as f64 * f64::EPSILON * total_weight;
+
+    // The median is the midpoint of the first value that reaches half the weight and the first
+    // that exceeds it. They are the same value, unless the weight is split evenly between them.
     let mut cumulative_sum = 0.0;
-
-    for (i, &(_, weight)) in weighted_data.iter().enumerate() {
+    let mut lower = None;
+    for &(value, weight) in &weighted_data {
         cumulative_sum += weight;
-
-        if cumulative_sum == total_weight / 2.0 {
-            // Points without weight are not part of the distribution, so skip them.
-            let next = weighted_data[i + 1..]
-                .iter()
-                .find(|(_, weight)| *weight > 0.0);
-            return next.map_or(weighted_data[i].0, |next| {
-                (weighted_data[i].0 + next.0) / 2.0
-            });
-        } else if cumulative_sum > total_weight / 2.0 {
-            return weighted_data[i].0;
+        if lower.is_none() && cumulative_sum >= half - tolerance {
+            lower = Some(value);
+        }
+        if cumulative_sum > half + tolerance {
+            return lower.map_or(value, |lower| (lower + value) / 2.0);
         }
     }
 
-    unreachable!("The function should have returned a value before reaching this point.");
+    // Nothing exceeds half if all the weights are zero, or if their sum overflows. There is no
+    // median without values.
+    lower
+        .or(weighted_data.last().map(|&(value, _)| value))
+        .unwrap_or(f64::NAN)
 }
 
 pub fn population_mean_median(
@@ -226,6 +232,28 @@ mod tests {
     fn test_weighted_median_skips_points_without_weight() {
         assert_eq!(weighted_median(&[1.0, 2.0, 5.0], &[0.5, 0.0, 0.5]), 3.0);
         assert_eq!(weighted_median(&[1.0, 2.0], &[0.0, 0.0]), 1.0);
+        assert_eq!(weighted_median(&[1.0, 2.0], &[f64::MAX, f64::MAX]), 2.0);
+        assert!(weighted_median(&[], &[]).is_nan());
+    }
+
+    /// Equal weights that don't add up to exactly half at the midpoint, because of rounding.
+    #[test]
+    fn test_weighted_median_allows_for_rounding() {
+        for n in 1..=2000 {
+            let data: Vec<f64> = (1..=n).map(f64::from).collect();
+            let mut weights = vec![1.0 / f64::from(n); n as usize];
+            for _ in 0..3 {
+                let expected = f64::from(n + 1) / 2.0;
+                assert_eq!(weighted_median(&data, &weights), expected, "{n} points");
+                let sum: f64 = weights.iter().sum();
+                weights.iter_mut().for_each(|w| *w /= sum);
+            }
+        }
+        // A real difference in weight still counts, however small next to the rounding above.
+        assert_eq!(weighted_median(&[1.0, 2.0], &[0.5 + 1e-12, 0.5]), 1.0);
+        assert_eq!(weighted_median(&[1.0, 2.0], &[0.5, 0.5 + 1e-12]), 2.0);
+        // The midpoint is not taken with a point whose weight is itself lost in rounding.
+        assert_eq!(weighted_median(&[1.0, 2.0, 5.0], &[0.5, 1e-20, 0.5]), 3.0);
     }
 
     #[test]

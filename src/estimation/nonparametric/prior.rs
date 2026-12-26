@@ -88,7 +88,8 @@ impl Prior {
     /// `prob` with the weights.
     ///
     /// Without that column, the prior has no weights. This reads the `theta.csv` written by
-    /// [`NonParametricResult::write_theta`].
+    /// [`NonParametricResult::write_theta`], unless a parameter is itself named `prob`: that is
+    /// an error, as the two columns can't be told apart.
     pub fn from_file(
         path: impl AsRef<Path>,
         parameters: &ParameterSpace<BoundedParameter>,
@@ -97,6 +98,12 @@ impl Prior {
             (theta, Some(weights)) => Self::new(theta, weights),
             (theta, None) => Ok(theta.into()),
         }
+    }
+
+    /// Put the parameters in the order of `names`. The weights belong to the points, so they are
+    /// not affected.
+    pub(crate) fn reorder_parameters(&mut self, names: &[String]) -> Result<()> {
+        self.theta.reorder_parameters(names)
     }
 
     /// The support points.

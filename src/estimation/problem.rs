@@ -2,7 +2,7 @@ use anyhow::{anyhow, Result};
 use pharmsol::{AssayErrorModels, Data, Equation, Event, ResidualErrorModel, ResidualErrorModels};
 use std::collections::{BTreeSet, HashSet};
 
-use crate::estimation::nonparametric::Prior;
+use crate::estimation::nonparametric::{Prior, Theta};
 use crate::model::parameter_space::{BoundedParameter, ParameterSpace, UnboundedParameter};
 use crate::model::{EquationMetadataSource, Model, ModelBuilder};
 
@@ -49,22 +49,29 @@ impl<E: Equation + EquationMetadataSource> EstimationProblem<E, NonParametric> {
     /// Creates a non-parametric estimation problem.
     ///
     /// The `prior` is anything that converts into a [`Prior`]. A
-    /// [`Theta`](crate::estimation::nonparametric::Theta) gives the initial set of
+    /// [`Theta`] gives the initial set of
     /// support points, a reference to an earlier result gives the distribution it
     /// estimated, and [`Prior::new`] pairs support points with weights. The
     /// [`ParameterSpace`] is taken directly from the prior, so there is no separate
     /// parameter-declaration step.
+    ///
+    /// The parameters of the prior are matched to those of the model by name, and put in the
+    /// order of the model. Fails if the prior has no support points, or one with a value that is
+    /// not finite.
     pub fn nonparametric(
         equation: E,
         data: Data,
         prior: impl Into<Prior>,
         error_models: AssayErrorModels,
     ) -> Result<Self> {
-        let prior = prior.into();
+        let mut prior = prior.into();
         anyhow::ensure!(prior.nspp() > 0, "the prior has no support points");
         let model_builder = Model::builder(equation);
 
         validate_nonparametric_parameters(&model_builder, prior.parameters())?;
+        // The model reads the parameters of a support point by position, not by name.
+        prior.reorder_parameters(&model_builder.parameter_names())?;
+        validate_support_points(prior.theta())?;
 
         let model = model_builder.build()?;
 
@@ -207,6 +214,19 @@ fn validate_nonparametric_parameters<E: Equation + EquationMetadataSource>(
         .map(|parameter| parameter.name.clone())
         .collect();
     validate_parameter_declarations(model, &names)
+}
+
+fn validate_support_points(theta: &Theta) -> Result<()> {
+    for (point, row) in theta.matrix().row_iter().enumerate() {
+        for (parameter, value) in theta.parameters().iter().zip(row.iter()) {
+            anyhow::ensure!(
+                value.is_finite(),
+                "support point {point} of the prior has a value of {value} for '{}'",
+                parameter.name
+            );
+        }
+    }
+    Ok(())
 }
 
 fn validate_parametric_parameters<E: Equation + EquationMetadataSource>(

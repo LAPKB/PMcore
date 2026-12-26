@@ -234,6 +234,86 @@ mod tests {
         Ok(())
     }
 
+    /// The model reads its parameters by position, so a prior that lists them in another order
+    /// must be matched to it by name.
+    #[test]
+    fn the_order_of_the_parameters_does_not_matter() -> Result<()> {
+        let theta = Theta::sobol(&parameters(), 4)?;
+        let weights = vec![0.1, 0.6, 0.1, 0.2];
+        let reversed = Theta::from_parts(
+            faer::Mat::from_fn(4, 2, |i, j| theta.matrix()[(i, 1 - j)]),
+            parameters().into_iter().rev().collect(),
+        )?;
+        assert_eq!(reversed.param_names(), ["v", "ke"]);
+
+        let expected = fit(population(), Prior::new(theta.clone(), weights.clone())?)?;
+        let result = fit(population(), Prior::new(reversed, weights.clone())?)?;
+
+        assert_eq!(result.theta(), &theta);
+        assert_eq!(result.prior().theta(), &theta);
+        assert_eq!(result.weights().to_vec(), expected.weights().to_vec());
+        assert_eq!(result.objf(), expected.objf());
+        assert_eq!(result.posterior()?.matrix(), expected.posterior()?.matrix());
+        Ok(())
+    }
+
+    /// A point without weight is still simulated, but adds nothing to the predictions, even if
+    /// its own prediction is infinite or not a number.
+    #[test]
+    fn points_without_weight_do_not_affect_the_predictions() -> Result<()> {
+        // A volume of zero gives infinite concentrations, and NaN once the dose is gone.
+        for ke in [0.2, 1e6] {
+            let mut theta = Theta::sobol(&parameters(), 1)?;
+            theta.filter_indices(&[]);
+            theta.add_point(&[ke, 0.0])?;
+            theta.add_point(&[0.2, 50.0])?;
+            let result = fit(data(), Prior::new(theta, vec![0.0, 1.0])?)?;
+
+            let rows = result.predictions(PredictionGrid::new())?;
+            assert_eq!(rows.predictions().len(), 2);
+            for row in rows.predictions() {
+                let expected = 100.0 / 50.0 * (-0.2 * row.time()).exp();
+                for value in [
+                    row.pop_mean(),
+                    row.pop_median(),
+                    row.post_mean(),
+                    row.post_median(),
+                ] {
+                    assert_relative_eq!(value, expected, epsilon = 1e-3);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_support_point_that_is_not_finite_is_an_error() -> Result<()> {
+        for value in [f64::NAN, f64::INFINITY] {
+            let mut theta = Theta::sobol(&parameters(), 1)?;
+            theta.add_point(&[value, 50.0])?;
+            let error = fit(data(), Prior::new(theta, vec![1.0, 0.0])?).unwrap_err();
+            assert!(error.to_string().contains("'ke'"), "{error}");
+        }
+        Ok(())
+    }
+
+    /// The weights are normalized again by the fit, and that rounding must not move the median.
+    #[test]
+    fn the_median_of_a_uniform_prior_is_its_midpoint() -> Result<()> {
+        for points in 1..=60 {
+            let mut theta = Theta::sobol(&parameters(), 1)?;
+            theta.filter_indices(&[]);
+            for i in 1..=points {
+                theta.add_point(&[0.2, 25.0 + i as f64])?;
+            }
+            let result = fit(data(), Prior::uniform(theta))?;
+            let summary = crate::estimation::nonparametric::population_summary(&result);
+            let expected = 25.0 + (points + 1) as f64 / 2.0;
+            assert_eq!(summary.parameters[1].median, expected, "{points} points");
+        }
+        Ok(())
+    }
+
     #[test]
     fn a_prior_without_weights_is_an_error() -> Result<()> {
         let error = problem()?.fit_with(NPMAP::new()).unwrap_err();
