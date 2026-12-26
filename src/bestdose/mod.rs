@@ -3,47 +3,47 @@
 //! BestDose finds dosing regimens that hit target drug concentrations or AUC
 //! values for a given distribution over model parameters.
 //!
-//! The distribution is supplied by the caller as support points
-//! ([`Theta`](crate::estimation::nonparametric::Theta)) and probability
-//! [`Weights`](crate::estimation::nonparametric::Weights). It typically comes from a
-//! population fit, optionally
-//! updated to a patient-specific posterior with the NPMAP or NCNPAG algorithms. NPMAP updates
-//! the probabilities of the population's support points. NCNPAG also moves the points, but
+//! The distribution is supplied by the caller as a
+//! [`Prior`](crate::estimation::nonparametric::Prior) with weights. It typically comes from a
+//! population fit, optionally updated to a patient-specific posterior with the NPMAP or NCNPAG
+//! algorithms. NPMAP updates the probabilities of the population's support points. NCNPAG also moves the points, but
 //! ignores their population weights.
 //!
-//! The two give the patient's probabilities in different places. With NPMAP, they are in
-//! `result.posterior()?.subject_weights(0)`, as `result.weights()` is still the population's.
-//! With NCNPAG, `result.weights()` is already the patient's posterior.
+//! The two give the patient's probabilities in different places:
+//!
+//! - With NPMAP, they are in `result.posterior()?.subject_weights(0)`. Pair them with
+//!   `result.theta()` in [`Prior::new`](crate::estimation::nonparametric::Prior::new).
+//! - With NCNPAG, `result.weights()` is already the patient's posterior, so pass `&result`.
+//!
+//! **Do not pass `&result` after NPMAP.** Its weights are still those of the population, so the
+//! doses would be for the population and not for the patient, without any error.
 //!
 //! # Flow
 //!
-//! ```rust,no_run,ignore
+//! ```no_run
 //! use pmcore::bestdose::{BestDoseProblem, BestDoseOptions, DoseRange, Target};
 //! use pmcore::prelude::*;
 //!
-//! # fn example(eq: pharmsol::prelude::ODE, pop_data: pharmsol::prelude::Data,
-//! #            prior_theta: pmcore::estimation::nonparametric::Theta,
-//! #            ems: pharmsol::prelude::AssayErrorModels,
-//! #            past_data: Option<pharmsol::prelude::Subject>,
-//! #            target: pharmsol::prelude::Subject) -> anyhow::Result<()> {
+//! # fn example(eq: ODE, pop_data: Data, grid: Theta, ems: AssayErrorModels,
+//! #            past_data: Option<Subject>, target: Subject) -> Result<()> {
 //! // 1. Fit the population model with any algorithm.
-//! let fit = EstimationProblem::nonparametric(eq.clone(), pop_data, prior_theta, ems.clone())?
+//! let fit = EstimationProblem::nonparametric(eq.clone(), pop_data, grid, ems)?
 //!     .fit_with(NPAG::default())?;
 //!
 //! // 2. Choose the distribution: patient-specific posterior (past data) or population.
-//! let (theta, weights) = match past_data {
+//! let distribution = match past_data {
 //!     Some(past) => {
 //!         let post = EstimationProblem::nonparametric(
-//!                 eq.clone(), data::Data::new(vec![past]), &fit, fit.error_models().clone())?
+//!                 eq.clone(), Data::new(vec![past]), &fit, fit.error_models().clone())?
 //!             .fit_with(NPMAP::new())?;
 //!         let weights = post.posterior()?.subject_weights(0).expect("there is one patient");
-//!         (post.theta().clone(), weights)
+//!         Prior::new(post.theta().clone(), weights)?
 //!     }
-//!     None => (fit.theta().clone(), fit.weights().clone()),
+//!     None => Prior::from(&fit),
 //! };
 //!
 //! // 3. Optimize doses.
-//! let problem = BestDoseProblem::new(eq, theta, weights)?;
+//! let problem = BestDoseProblem::new(eq, distribution)?;
 //! let result = problem.optimize(
 //!     target,
 //!     Target::Concentration,
@@ -61,7 +61,7 @@
 //! # Cost function
 //!
 //! `optimize` minimizes, over the optimizable doses, a hybrid objective computed
-//! from the single distribution `(theta, weights)`:
+//! from the single distribution, with weights `w`:
 //!
 //! ```text
 //! Cost = (1-λ) × Variance + λ × Bias²

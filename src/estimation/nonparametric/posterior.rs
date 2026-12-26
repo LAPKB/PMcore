@@ -42,8 +42,9 @@ impl Posterior {
     /// The probability of each support point for the subject at index `subject`, or `None` if
     /// there is no such subject.
     ///
-    /// Together with the support points, this is the subject's own distribution, for example to
-    /// find doses for them with [`BestDoseProblem`](crate::bestdose::BestDoseProblem).
+    /// Together with the support points, this is the subject's own distribution. Pair the two
+    /// with [`Prior::new`](super::Prior::new), for example to find doses for the subject with
+    /// [`BestDoseProblem`](crate::bestdose::BestDoseProblem).
     ///
     /// This holds for algorithms whose weights describe the population, such as NPAG, NPOD and
     /// NPMAP. The weights of an [`NCNPAG`](crate::estimation::NCNPAG) result are already the

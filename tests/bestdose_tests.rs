@@ -6,7 +6,7 @@
 //! 2. Optimizing doses against a distribution with [`BestDoseProblem`].
 
 use anyhow::Result;
-use pmcore::bestdose::{BestDoseOptions, BestDoseProblem, DoseRange, Target};
+use pmcore::bestdose::{BestDoseOptions, BestDoseProblem, BestDoseResult, DoseRange, Target};
 use pmcore::prelude::*;
 
 // ── Shared fixtures ─────────────────────────────────────────────────────────
@@ -85,11 +85,43 @@ fn best_point(theta: &Theta, weights: &Weights) -> Vec<f64> {
 
 // ── BestDoseProblem construction ────────────────────────────────────────────
 
+/// Points without weights are not taken as equally likely.
 #[test]
-fn new_rejects_mismatched_weights() {
+fn a_prior_without_weights_is_an_error() {
     let theta = theta(&[[0.3, 50.0], [0.5, 60.0]]);
-    let weights = Weights::uniform(1); // one weight for two support points
-    assert!(BestDoseProblem::new(bolus_model(), theta, weights).is_err());
+    let error = BestDoseProblem::new(bolus_model(), theta.clone())
+        .err()
+        .expect("there are no weights")
+        .to_string();
+    assert!(
+        error.contains("Prior::new") && error.contains("Prior::uniform"),
+        "{error}"
+    );
+    assert!(BestDoseProblem::new(bolus_model(), Prior::uniform(theta)).is_ok());
+}
+
+/// Weights that don't sum to 1 would scale the predictions, and so the dose.
+#[test]
+fn weights_are_normalized() -> Result<()> {
+    let theta = theta(&[[0.3, 50.0], [0.5, 60.0]]);
+    let problem = BestDoseProblem::new(bolus_model(), Prior::new(theta, vec![1.0, 3.0])?)?;
+    assert_eq!(problem.weights().to_vec(), [0.25, 0.75]);
+    Ok(())
+}
+
+/// The dose that gives a concentration of 2.0 after an hour.
+fn dose_for(prior: Prior) -> Result<BestDoseResult> {
+    let target = Subject::builder("p")
+        .bolus(0.0, 0.0, "iv")
+        .observation(1.0, 2.0, "cp")
+        .build();
+    BestDoseProblem::new(bolus_model(), prior)?.optimize(
+        target,
+        Target::Concentration,
+        DoseRange::new(0.0, 1000.0),
+        0.0,
+        BestDoseOptions::default(),
+    )
 }
 
 // ── Concentration targeting ─────────────────────────────────────────────────
@@ -97,7 +129,7 @@ fn new_rejects_mismatched_weights() {
 #[test]
 fn concentration_single_point_hits_target() -> Result<()> {
     let (ke, v) = (0.3, 50.0);
-    let problem = BestDoseProblem::new(bolus_model(), theta(&[[ke, v]]), Weights::uniform(1))?;
+    let problem = BestDoseProblem::new(bolus_model(), Prior::uniform(theta(&[[ke, v]])))?;
 
     let target_conc = 2.0;
     let target = Subject::builder("p")
@@ -130,7 +162,7 @@ fn concentration_single_point_hits_target() -> Result<()> {
 
 #[test]
 fn fixed_doses_are_preserved() -> Result<()> {
-    let problem = BestDoseProblem::new(bolus_model(), theta(&[[0.3, 50.0]]), Weights::uniform(1))?;
+    let problem = BestDoseProblem::new(bolus_model(), Prior::uniform(theta(&[[0.3, 50.0]])))?;
 
     let target = Subject::builder("p")
         .bolus(0.0, 500.0, "iv") // fixed
@@ -155,7 +187,7 @@ fn fixed_doses_are_preserved() -> Result<()> {
 
 #[test]
 fn dose_range_is_respected() -> Result<()> {
-    let problem = BestDoseProblem::new(bolus_model(), theta(&[[0.3, 50.0]]), Weights::uniform(1))?;
+    let problem = BestDoseProblem::new(bolus_model(), Prior::uniform(theta(&[[0.3, 50.0]])))?;
 
     // The unconstrained optimum (~182 mg) lies above the allowed range.
     let target = Subject::builder("p")
@@ -182,7 +214,7 @@ fn dose_range_is_respected() -> Result<()> {
 
 #[test]
 fn all_fixed_doses_return_unchanged() -> Result<()> {
-    let problem = BestDoseProblem::new(bolus_model(), theta(&[[0.3, 50.0]]), Weights::uniform(1))?;
+    let problem = BestDoseProblem::new(bolus_model(), Prior::uniform(theta(&[[0.3, 50.0]])))?;
 
     let target = Subject::builder("p")
         .bolus(0.0, 100.0, "iv") // fixed, nothing to optimize
@@ -205,8 +237,7 @@ fn all_fixed_doses_return_unchanged() -> Result<()> {
 
 #[test]
 fn infusions_are_optimizable() -> Result<()> {
-    let problem =
-        BestDoseProblem::new(infusion_model(), theta(&[[0.3, 50.0]]), Weights::uniform(1))?;
+    let problem = BestDoseProblem::new(infusion_model(), Prior::uniform(theta(&[[0.3, 50.0]])))?;
 
     let target = Subject::builder("p")
         .infusion(0.0, 0.0, "iv", 1.0) // optimizable one-hour infusion
@@ -229,7 +260,7 @@ fn infusions_are_optimizable() -> Result<()> {
 
 #[test]
 fn achievements_cover_every_observation() -> Result<()> {
-    let problem = BestDoseProblem::new(bolus_model(), theta(&[[0.3, 50.0]]), Weights::uniform(1))?;
+    let problem = BestDoseProblem::new(bolus_model(), Prior::uniform(theta(&[[0.3, 50.0]])))?;
 
     let target = Subject::builder("p")
         .bolus(0.0, 0.0, "iv")
@@ -261,7 +292,7 @@ fn achievements_cover_every_observation() -> Result<()> {
 
 #[test]
 fn auc_from_zero_hits_target() -> Result<()> {
-    let problem = BestDoseProblem::new(bolus_model(), theta(&[[0.3, 50.0]]), Weights::uniform(1))?;
+    let problem = BestDoseProblem::new(bolus_model(), Prior::uniform(theta(&[[0.3, 50.0]])))?;
 
     let target_auc = 100.0;
     let target = Subject::builder("p")
@@ -294,7 +325,7 @@ fn auc_from_zero_hits_target() -> Result<()> {
 
 #[test]
 fn auc_from_last_dose_optimizes_maintenance_dose() -> Result<()> {
-    let problem = BestDoseProblem::new(bolus_model(), theta(&[[0.3, 50.0]]), Weights::uniform(1))?;
+    let problem = BestDoseProblem::new(bolus_model(), Prior::uniform(theta(&[[0.3, 50.0]])))?;
 
     let target = Subject::builder("p")
         .bolus(0.0, 200.0, "iv") // fixed loading dose
@@ -411,11 +442,7 @@ fn ncnpag_posterior_feeds_dose_optimization() -> Result<()> {
     )?
     .fit_with(NCNPAG::default())?;
 
-    let problem = BestDoseProblem::new(
-        bolus_model(),
-        posterior.theta().clone(),
-        posterior.weights().clone(),
-    )?;
+    let problem = BestDoseProblem::new(bolus_model(), &posterior)?;
 
     // Target the same profile the matching patient produced at 150 mg.
     let target = Subject::builder("target")
@@ -437,5 +464,39 @@ fn ncnpag_posterior_feeds_dose_optimization() -> Result<()> {
         "expected ~150 mg, got {}",
         result.doses()[0]
     );
+    Ok(())
+}
+
+/// End-to-end: individualize with NPMAP, then optimize doses against the patient's posterior.
+/// The result itself is still the prior, so it gives the dose for the population.
+#[test]
+fn npmap_posterior_feeds_dose_optimization() -> Result<()> {
+    let matching = [0.3, 50.0];
+    let other = [1.2, 120.0];
+    let prior = Prior::new(theta(&[matching, other]), vec![0.1, 0.9])?;
+
+    let result = EstimationProblem::nonparametric(
+        bolus_model(),
+        Data::new(vec![history_from(matching)]),
+        prior.clone(),
+        error_models(),
+    )?
+    .fit_with(NPMAP::new())?;
+    let weights = result
+        .posterior()?
+        .subject_weights(0)
+        .expect("there is one patient");
+
+    let patient = dose_for(Prior::new(result.theta().clone(), weights)?)?;
+    let expected = 2.0 * matching[1] * matching[0].exp();
+    assert!(
+        (patient.doses()[0] - expected).abs() < 5.0,
+        "expected ~{expected} mg, got {}",
+        patient.doses()[0]
+    );
+
+    let population = dose_for(prior)?;
+    assert_eq!(dose_for(Prior::from(&result))?.doses(), population.doses());
+    assert!((population.doses()[0] - expected).abs() > 50.0);
     Ok(())
 }

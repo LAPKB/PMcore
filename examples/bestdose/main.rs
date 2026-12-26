@@ -47,16 +47,15 @@ fn main() -> Result<()> {
     )?;
 
     // Load the population distribution (support points + weights) from the local CSV.
-    let (theta, weights) = Theta::from_file("examples/bestdose/theta.csv", &parameter_space)?;
-    let weights = weights.expect("theta.csv must contain a `prob` column with weights");
+    let population = Prior::from_file("examples/bestdose/theta.csv", &parameter_space)?;
     println!(
         "Loaded population prior with {} support points\n",
-        theta.matrix().nrows()
+        population.nspp()
     );
 
-    concentration_target(&eq, &ems, &theta)?;
-    auc_from_zero_target(&eq, &theta, &weights)?;
-    interval_auc_target(&eq, &theta, &weights)?;
+    concentration_target(&eq, &ems, population.theta())?;
+    auc_from_zero_target(&eq, &population)?;
+    interval_auc_target(&eq, &population)?;
 
     Ok(())
 }
@@ -115,14 +114,14 @@ fn concentration_target<E: Equation + EquationMetadataSource + Send + 'static>(
     )?
     .fit_with(NCNPAG::default())?;
 
-    let post_theta = posterior.theta().clone();
-    let post_weights = posterior.weights().clone();
     println!(
         "NCNPAG posterior: {} support points\n",
-        post_theta.matrix().nrows()
+        posterior.theta().nspp()
     );
 
-    let problem = BestDoseProblem::new(eq.clone(), post_theta, post_weights)?;
+    // The weights of an NCNPAG result are the patient's posterior. Those of an NPMAP result are
+    // still the population's: there, use `posterior()?.subject_weights(0)` in `Prior::new`.
+    let problem = BestDoseProblem::new(eq.clone(), &posterior)?;
 
     // Bias-weight sweep: 0.0 (personalized) → 1.0 (population-typical).
     println!("Bias-weight sweep:");
@@ -165,7 +164,10 @@ fn concentration_target<E: Equation + EquationMetadataSource + Send + 'static>(
 
 /// AUC targeting integrated from time zero (`Target::AUCFromZero`) using the
 /// population distribution directly (no past data).
-fn auc_from_zero_target<E: Equation>(eq: &E, theta: &Theta, weights: &Weights) -> Result<()> {
+fn auc_from_zero_target<E: Equation + EquationMetadataSource>(
+    eq: &E,
+    population: &Prior,
+) -> Result<()> {
     println!("\n════════════════════════════════════════════════════════");
     println!("  AUC target from zero (Target::AUCFromZero)");
     println!("════════════════════════════════════════════════════════\n");
@@ -178,7 +180,7 @@ fn auc_from_zero_target<E: Equation>(eq: &E, theta: &Theta, weights: &Weights) -
         .observation(12.0, 80.0, "cp") // Target AUC at 12h
         .build();
 
-    let problem = BestDoseProblem::new(eq.clone(), theta.clone(), weights.clone())?;
+    let problem = BestDoseProblem::new(eq.clone(), population.clone())?;
     let result = problem.optimize(
         target_data,
         Target::AUCFromZero,
@@ -209,7 +211,10 @@ fn auc_from_zero_target<E: Equation>(eq: &E, theta: &Theta, weights: &Weights) -
 
 /// Interval AUC targeting from the last dose (`Target::AUCFromLastDose`) using
 /// the population distribution directly.
-fn interval_auc_target<E: Equation>(eq: &E, theta: &Theta, weights: &Weights) -> Result<()> {
+fn interval_auc_target<E: Equation + EquationMetadataSource>(
+    eq: &E,
+    population: &Prior,
+) -> Result<()> {
     println!("\n════════════════════════════════════════════════════════");
     println!("  Interval AUC target (Target::AUCFromLastDose)");
     println!("════════════════════════════════════════════════════════\n");
@@ -223,7 +228,7 @@ fn interval_auc_target<E: Equation>(eq: &E, theta: &Theta, weights: &Weights) ->
         .observation(24.0, 60.0, "cp") // Target: AUC from t=12 to t=24
         .build();
 
-    let problem = BestDoseProblem::new(eq.clone(), theta.clone(), weights.clone())?;
+    let problem = BestDoseProblem::new(eq.clone(), population.clone())?;
     let result = problem.optimize(
         target_data,
         Target::AUCFromLastDose,
