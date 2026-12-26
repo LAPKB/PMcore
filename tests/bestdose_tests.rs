@@ -207,6 +207,44 @@ fn a_prior_without_support_points_is_an_error() {
     assert!(error.contains("no support points"), "{error}");
 }
 
+/// A point without weight is still simulated, but must not affect the dose, even if its own
+/// prediction is infinite or not a number.
+#[test]
+fn points_without_weight_do_not_affect_the_dose() -> Result<()> {
+    let target = Subject::builder("p")
+        .bolus(0.0, 0.0, "iv")
+        .observation(1.0, 2.0, "cp")
+        .build();
+    let optimize = |prior: Prior, target_type| {
+        BestDoseProblem::new(bolus_model(), prior)?.optimize(
+            target.clone(),
+            target_type,
+            DoseRange::new(0.0, 1000.0),
+            0.5,
+            BestDoseOptions::default(),
+        )
+    };
+    for target_type in [
+        Target::Concentration,
+        Target::AUCFromZero,
+        Target::AUCFromLastDose,
+    ] {
+        let expected = optimize(Prior::uniform(theta(&[[0.2, 50.0]])), target_type)?;
+        // A volume of zero gives infinite concentrations, and NaN once the dose is gone.
+        for ke in [0.2, 1e6] {
+            let prior = Prior::new(theta(&[[ke, 0.0], [0.2, 50.0]]), vec![0.0, 1.0])?;
+            let result = optimize(prior, target_type)?;
+            assert_eq!(result.doses(), expected.doses(), "{target_type:?}");
+            assert_eq!(result.cost(), expected.cost(), "{target_type:?}");
+            assert_eq!(
+                result.achievements()[0].achieved,
+                expected.achievements()[0].achieved
+            );
+        }
+    }
+    Ok(())
+}
+
 // ── Concentration targeting ─────────────────────────────────────────────────
 
 #[test]
