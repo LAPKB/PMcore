@@ -124,6 +124,89 @@ fn dose_for(prior: Prior) -> Result<BestDoseResult> {
     )
 }
 
+/// The model reads its parameters by position, so a prior that lists them in another order must
+/// be matched to it by name.
+#[test]
+fn the_order_of_the_parameters_does_not_matter() -> Result<()> {
+    let theta = theta(&[[0.2, 50.0], [0.3, 80.0]]);
+    let reversed = Theta::from_parts(
+        faer::Mat::from_fn(2, 2, |i, j| theta.matrix()[(i, 1 - j)]),
+        parameter_space().into_iter().rev().collect(),
+    )?;
+    assert_eq!(reversed.param_names(), ["v", "ke"]);
+    let weights = vec![0.75, 0.25];
+
+    let prior = Prior::new(reversed, weights.clone())?;
+    let problem = BestDoseProblem::new(bolus_model(), prior.clone())?;
+    assert_eq!(problem.theta(), &theta);
+    assert_eq!(problem.weights().to_vec(), weights);
+
+    let expected = dose_for(Prior::new(theta, weights)?)?;
+    let result = dose_for(prior)?;
+    assert_eq!(result.doses(), expected.doses());
+    assert_eq!(result.cost(), expected.cost());
+    Ok(())
+}
+
+/// The dose is checked against one worked out by hand, for one point in the other order.
+#[test]
+fn a_reordered_point_gives_the_analytic_dose() -> Result<()> {
+    let space = parameter_space().into_iter().rev().collect();
+    let theta = Theta::from_parts(faer::Mat::from_fn(1, 2, |_, j| [50.0, 0.2][j]), space)?;
+    let result = dose_for(Prior::uniform(theta))?;
+    let expected = 2.0 * 50.0 * 0.2_f64.exp();
+    assert!(
+        (result.doses()[0] - expected).abs() < 0.01,
+        "dose {} vs expected {expected}",
+        result.doses()[0]
+    );
+    Ok(())
+}
+
+#[test]
+fn the_parameters_must_be_those_of_the_model() -> Result<()> {
+    for (names, expected) in [
+        (vec!["ke", "volume"], "unknown parameter name(s): volume"),
+        (vec!["ke"], "missing parameter declaration(s): v"),
+        (vec!["ke", "v", "v"], "duplicate parameter declarations"),
+    ] {
+        let space = names
+            .iter()
+            .map(|name| BoundedParameter::new(*name, 0.0, 100.0))
+            .collect();
+        let theta = Theta::from_parts(faer::Mat::from_fn(1, names.len(), |_, _| 1.0), space)?;
+        let error = BestDoseProblem::new(bolus_model(), Prior::uniform(theta))
+            .err()
+            .unwrap_or_else(|| panic!("{names:?} should be rejected"))
+            .to_string();
+        assert!(error.contains(expected), "{names:?}: {error}");
+    }
+    Ok(())
+}
+
+/// Also for a point without weight, as it is simulated all the same.
+#[test]
+fn support_points_must_be_finite() -> Result<()> {
+    for value in [f64::NAN, f64::INFINITY] {
+        let prior = Prior::new(theta(&[[value, 50.0], [0.2, 50.0]]), vec![0.0, 1.0])?;
+        let error = BestDoseProblem::new(bolus_model(), prior)
+            .err()
+            .expect("the point is not finite")
+            .to_string();
+        assert!(error.contains("'ke'"), "{error}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_prior_without_support_points_is_an_error() {
+    let error = BestDoseProblem::new(bolus_model(), Prior::uniform(theta(&[])))
+        .err()
+        .expect("there are no support points")
+        .to_string();
+    assert!(error.contains("no support points"), "{error}");
+}
+
 // ── Concentration targeting ─────────────────────────────────────────────────
 
 #[test]
