@@ -1,13 +1,14 @@
 //! Non-parametric algorithm implementations
 //!
-//! These algorithms estimate the population distribution as a discrete set of support points
-//! with associated probability weights.
+//! These algorithms represent the distribution of the parameters as a discrete set of support
+//! points with associated probability weights. NPAG and NPOD estimate it from a population.
+//! NPMAP and NCNPAG start from a known distribution and individualize it to new data.
 //!
 //! # Available Algorithms
 //!
 //! - [NPAG](npag): Non-Parametric Adaptive Grid
 //! - [NPOD](npod): Non-Parametric Optimal Design
-//! - [NPMAP](npmap): Maximum a posteriori reweighting
+//! - [NPMAP](npmap): Posterior probabilities of a fixed prior
 //! - [NCNPAG](ncnpag): Non-collapsing NPAG
 //!
 //! # Algorithm Selection
@@ -145,7 +146,7 @@ pub enum NonParametricAlgorithm {
     Npag(NPAG),
     /// Non-Parametric Optimal Design.
     Npod(NPOD),
-    /// Non-parametric maximum a posteriori (posterior probability reweighting).
+    /// Posterior probabilities of a fixed prior.
     Npmap(NPMAP),
     /// Non-collapsing NPAG (Bayesian filtering of the prior points, then NPAG refinement of each).
     Ncnpag(NCNPAG),

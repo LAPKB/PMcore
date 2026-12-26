@@ -123,7 +123,7 @@ impl Start for NPOD {
 impl NonParametricRunner for NpodRunner {
     fn step<E: Equation>(&mut self, state: &mut FitState<E>) -> Result<NPSolution> {
         let (theta, progress) = match state.solution() {
-            None => (state.prior().clone(), self.config.progress),
+            None => (state.prior().theta().clone(), self.config.progress),
             Some(previous) => (expand(state, previous, self.config.min_distance)?, false),
         };
 

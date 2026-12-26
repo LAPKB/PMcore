@@ -28,7 +28,8 @@ use super::runner::{DynRunner, NonParametricRunner};
 use super::solution::NPSolution;
 use crate::algorithms::{Status, StopReason};
 use crate::estimation::nonparametric::{
-    calculate_psi, qr, CycleLog, NPCycle, NonParametricResult, Psi, Theta, ZeroProbabilityError,
+    calculate_psi, qr, CycleLog, NPCycle, NonParametricResult, Prior, Psi, Theta,
+    ZeroProbabilityError,
 };
 use crate::estimation::{EstimationProblem, NonParametric};
 
@@ -46,8 +47,8 @@ pub struct FitState<E: Equation> {
     equation: E,
     data: Data,
     error_models: AssayErrorModels,
-    /// The support points the fit started from.
-    prior: Theta,
+    /// The support points the fit started from, and their weights if they were given.
+    prior: Prior,
     /// The solution of the last completed cycle, or `None` before the first one.
     solution: Option<NPSolution>,
     /// The number of cycles completed so far.
@@ -70,13 +71,13 @@ impl<E: Equation> FitState<E> {
         equation: E,
         data: Data,
         error_models: AssayErrorModels,
-        prior: Theta,
+        prior: impl Into<Prior>,
     ) -> Self {
         Self {
             equation,
             data,
             error_models,
-            prior,
+            prior: prior.into(),
             solution: None,
             completed_cycles: 0,
             status: Status::Continue,
@@ -109,8 +110,10 @@ impl<E: Equation> FitState<E> {
         self.error_models = error_models;
     }
 
-    /// The support points the fit started from.
-    pub fn prior(&self) -> &Theta {
+    /// The [`Prior`] the fit started from: its support points are in
+    /// [`theta`](Prior::theta), and [`weights`](Prior::weights) holds their probabilities if
+    /// they were given.
+    pub fn prior(&self) -> &Prior {
         &self.prior
     }
 
@@ -309,7 +312,7 @@ impl<E: Equation> FitState<E> {
             theta.parameters() == prior.parameters(),
             "The solution is for other parameters ({:?}) than the prior's ({:?})",
             theta.param_names(),
-            prior.param_names()
+            prior.theta().param_names()
         );
         let (nsub, expected) = (solution.psi().nsub(), self.data.subjects().len());
         ensure!(
@@ -614,7 +617,7 @@ mod tests {
         fn step<E: Equation>(&mut self, state: &mut FitState<E>) -> Result<NPSolution> {
             match state.solution() {
                 Some(previous) => Ok(previous.clone()),
-                None => state.estimate(state.prior().clone(), false),
+                None => state.estimate(state.prior().theta().clone(), false),
             }
         }
 
@@ -725,7 +728,7 @@ mod tests {
                 self.failed = true;
                 anyhow::bail!("first cycle failed");
             }
-            state.estimate(state.prior().clone(), false)
+            state.estimate(state.prior().theta().clone(), false)
         }
 
         fn converged<E: Equation>(&mut self, _state: &FitState<E>, _solution: &NPSolution) -> bool {

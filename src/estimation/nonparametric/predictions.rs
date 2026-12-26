@@ -297,13 +297,13 @@ impl NPPredictions {
                         .map(|outer_pred| outer_pred[j].prediction())
                         .collect();
 
-                    let pm: f64 = values.iter().zip(&pop_weights).map(|(v, wi)| v * wi).sum();
-                    pop_mean.push(pm);
-                    pop_median.push(weighted_median(&values, &pop_weights));
+                    let (mean, median) = mean_median(&values, &pop_weights);
+                    pop_mean.push(mean);
+                    pop_median.push(median);
 
-                    let qm: f64 = values.iter().zip(&post_weights).map(|(v, wi)| v * wi).sum();
-                    posterior_mean.push(qm);
-                    posterior_median.push(weighted_median(&values, &post_weights));
+                    let (mean, median) = mean_median(&values, &post_weights);
+                    posterior_mean.push(mean);
+                    posterior_median.push(median);
                 }
 
                 Ok(first_spp_preds
@@ -338,6 +338,20 @@ impl NPPredictions {
 
         Ok(container)
     }
+}
+
+/// The weighted mean and median of `values`.
+///
+/// A value without weight is left out, as it may be infinite or not a number, and would then
+/// make the mean `NaN` even when multiplied by a weight of zero.
+fn mean_median(values: &[f64], weights: &[f64]) -> (f64, f64) {
+    let (values, weights): (Vec<f64>, Vec<f64>) = values
+        .iter()
+        .zip(weights)
+        .filter(|(_, &weight)| weight != 0.0)
+        .unzip();
+    let mean = values.iter().zip(&weights).map(|(v, w)| v * w).sum();
+    (mean, weighted_median(&values, &weights))
 }
 
 /// Assay error variance for `prediction`'s output, evaluated at `value`.

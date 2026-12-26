@@ -6,7 +6,7 @@
 //! Represent the population distribution as a discrete set of support points with associated weights.
 //! - NPAG (Non-Parametric Adaptive Grid)
 //! - NPOD (Non-Parametric Optimal Design)
-//! - NPMAP (Maximum a posteriori reweighting)
+//! - NPMAP (Posterior probabilities of a fixed prior)
 //! - NCNPAG (Non-collapsing NPAG)
 //!
 //! You can also write your own: see [algorithms::nonparametric].
@@ -83,8 +83,8 @@ pub mod prelude {
         NPSolution, NonParametricRunner,
     };
     pub use crate::estimation::nonparametric::{
-        CycleLog, NPCycle, NPPredictions, NonParametricResult, Posterior, PredictionGrid, Psi,
-        Theta, Weights, ZeroProbabilityError,
+        CycleLog, NPCycle, NPPredictions, NonParametricResult, Posterior, PredictionGrid, Prior,
+        Psi, Theta, Weights, ZeroProbabilityError,
     };
     pub use crate::iov::{DiffusionConfig, DiffusionOptimize, DiffusionResult};
     pub use crate::model::{EquationMetadataSource, ModelMetadata};

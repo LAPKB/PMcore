@@ -107,7 +107,7 @@ impl Default for BestDoseOptions {
 /// A `BestDoseProblem` pairs a model with a distribution over its parameters —
 /// the support points ([`Theta`]) and their probability [`Weights`]. The
 /// distribution is supplied by the caller: it may be a population fit, or a
-/// patient-specific posterior computed with NCNPAG/NPMAP from past data.
+/// patient-specific posterior computed with NPMAP or NCNPAG from past data.
 ///
 /// Call [`optimize`](Self::optimize) to solve for the doses that best hit a
 /// target profile.
