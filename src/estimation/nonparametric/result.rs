@@ -5,7 +5,7 @@ use serde::Serialize;
 
 use crate::algorithms::{Status, StopReason};
 use crate::estimation::nonparametric::{
-    CycleLog, NPPredictions, Posterior, PredictionGrid, Psi, Theta, Weights,
+    CycleLog, NPPredictions, Posterior, PredictionGrid, Prior, Psi, Theta, Weights,
 };
 
 use pharmsol::{AssayErrorModels, Data};
@@ -17,7 +17,7 @@ pub struct NonParametricResult<E: Equation> {
     equation: E,
     data: Data,
     error_models: AssayErrorModels,
-    prior: Theta,
+    prior: Prior,
     theta: Theta,
     psi: Psi,
     weights: Weights,
@@ -33,7 +33,7 @@ impl<E: Equation> NonParametricResult<E> {
         equation: E,
         data: Data,
         error_models: AssayErrorModels,
-        prior: Theta,
+        prior: Prior,
         theta: Theta,
         psi: Psi,
         weights: Weights,
@@ -81,11 +81,11 @@ impl<E: Equation> NonParametricResult<E> {
         &self.theta
     }
 
-    /// The prior distribution ([`Theta`]) that seeded the algorithm.
+    /// The [`Prior`] that seeded the algorithm.
     ///
-    /// This is the initial set of support points, as opposed to the optimized
+    /// This holds the initial set of support points, as opposed to the optimized
     /// solution returned by [`theta`](Self::theta).
-    pub fn prior(&self) -> &Theta {
+    pub fn prior(&self) -> &Prior {
         &self.prior
     }
 
@@ -103,8 +103,11 @@ impl<E: Equation> NonParametricResult<E> {
 
     /// Chain this result into a new fit with a different algorithm.
     ///
-    /// Uses the optimized theta as the prior for the new run. Keeps the same
-    /// equation, data, and error models. Consumes `self`.
+    /// Uses the optimized support points and their weights as the [`Prior`] for the new run.
+    /// Keeps the same equation, data, and error models. Consumes `self`.
+    ///
+    /// As the data stay the same, don't chain [`NCNPAG`](crate::estimation::NCNPAG) into
+    /// [`NPMAP`](crate::estimation::NPMAP): the weights of the former are already the posterior.
     ///
     /// The number of cycles, cycle log, stop reason and prior of the new result describe only
     /// the new fit.
@@ -125,10 +128,11 @@ impl<E: Equation> NonParametricResult<E> {
         >,
         E: crate::model::EquationMetadataSource,
     {
+        let prior = Prior::from(&self);
         crate::estimation::EstimationProblem::nonparametric(
             self.equation,
             self.data,
-            self.theta,
+            prior,
             self.error_models,
         )?
         .fit_with(algorithm)
@@ -138,6 +142,12 @@ impl<E: Equation> NonParametricResult<E> {
         &self.psi
     }
 
+    /// The probability of each support point in the population.
+    ///
+    /// After [`NPMAP`](crate::estimation::NPMAP), these are the weights of the prior. For the
+    /// distribution of a single subject, use [`posterior`](Self::posterior) and
+    /// [`Posterior::subject_weights`]. [`NCNPAG`](crate::estimation::NCNPAG) is the exception:
+    /// its weights are already the posterior given the data.
     pub fn weights(&self) -> &Weights {
         &self.weights
     }
@@ -360,7 +370,8 @@ impl<E: Equation> NonParametricResult<E> {
         let view = NonParametricResultJson {
             data: &self.data,
             error_models: &self.error_models,
-            prior: &self.prior,
+            prior: self.prior.theta(),
+            prior_weights: self.prior.weights(),
             theta: &self.theta,
             psi: &self.psi,
             weights: &self.weights,
@@ -429,6 +440,8 @@ struct NonParametricResultJson<'a> {
     data: &'a Data,
     error_models: &'a AssayErrorModels,
     prior: &'a Theta,
+    /// `null` if the prior was given without weights.
+    prior_weights: Option<&'a Weights>,
     theta: &'a Theta,
     psi: &'a Psi,
     weights: &'a Weights,
@@ -654,6 +667,24 @@ mod tests {
     }
 
     #[test]
+    fn write_json_contains_the_prior_weights() -> anyhow::Result<()> {
+        let prior = Prior::new(Theta::sobol(&parameters(), 2)?, vec![1.0, 3.0])?;
+        let result = EstimationProblem::nonparametric(equation(), data(), prior, error_models())?
+            .fit_with(NPMAP::new())?;
+        assert_eq!(result.prior().weights().unwrap().to_vec(), [0.25, 0.75]);
+
+        let dir = std::env::temp_dir().join(format!("pmcore-json-prior-{}", std::process::id()));
+        let path = dir.join("result.json");
+        result.write_json(&path, PredictionGrid::new())?;
+        let json = std::fs::read_to_string(&path)?;
+        std::fs::remove_dir_all(&dir)?;
+
+        let json: serde_json::Value = serde_json::from_str(&json)?;
+        assert_eq!(json["prior_weights"], serde_json::json!([0.25, 0.75]));
+        Ok(())
+    }
+
+    #[test]
     fn write_json_contains_the_complete_result() -> anyhow::Result<()> {
         let result = problem()?.fit_with(NPAG::new().progress(false).max_cycles(2))?;
         let dir = std::env::temp_dir().join(format!("pmcore-json-{}", std::process::id()));
@@ -680,6 +711,8 @@ mod tests {
         ] {
             assert!(!json[key].is_null(), "{key} is missing");
         }
+        // Present, but null as this prior has no weights.
+        assert_eq!(json.get("prior_weights"), Some(&serde_json::Value::Null));
         Ok(())
     }
 }

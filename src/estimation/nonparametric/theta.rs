@@ -1,6 +1,6 @@
 use std::{fmt::Debug, fs::File, path::Path};
 
-use anyhow::{bail, Context, Result};
+use anyhow::{bail, ensure, Context, Result};
 use faer::Mat;
 use serde::{Deserialize, Serialize};
 
@@ -94,6 +94,31 @@ impl Theta {
         });
 
         self.matrix = new;
+    }
+
+    /// Put the parameters, and their columns in the matrix, in the order of `names`.
+    ///
+    /// `names` must be the names of all the parameters, each given once.
+    pub(crate) fn reorder_parameters(&mut self, names: &[String]) -> Result<()> {
+        let current = self.param_names();
+        if current == names {
+            return Ok(());
+        }
+        let order = names
+            .iter()
+            .map(|name| current.iter().position(|other| other == name))
+            .collect::<Option<Vec<usize>>>()
+            .filter(|order| order.len() == current.len())
+            .with_context(|| format!("Can't put the parameters {current:?} in order {names:?}"))?;
+
+        self.matrix = Mat::from_fn(self.matrix.nrows(), order.len(), |r, c| {
+            self.matrix[(r, order[c])]
+        });
+        self.parameters = order
+            .iter()
+            .map(|&i| self.parameters.items[i].clone())
+            .collect();
+        Ok(())
     }
 
     /// Forcibly add a support point to the matrix
@@ -353,11 +378,23 @@ impl Theta {
         latin::generate(parameters, points, seed)
     }
 
+    /// Read support points from a CSV file with a column for each parameter, in any order, and
+    /// optionally a column `prob` with their weights.
+    ///
+    /// Fails if a value is missing or not finite, if a column is neither a parameter nor `prob`,
+    /// or if a parameter is itself named `prob`.
     pub fn from_file(
         path: impl AsRef<Path>,
         parameters: &ParameterSpace<BoundedParameter>,
     ) -> Result<(Theta, Option<Weights>)> {
         let path = path.as_ref();
+        if parameters.iter().any(|parameter| parameter.name == "prob") {
+            bail!(
+                "Unable to read the prior '{}' for a model with a parameter named 'prob', \
+                 as that is the name of the column with the weights",
+                path.display()
+            );
+        }
         tracing::info!("Reading prior from {}", path.display());
         let file = File::open(path).context(format!(
             "Unable to open the prior file '{}'",
@@ -365,6 +402,7 @@ impl Theta {
         ))?;
         let mut reader = csv::ReaderBuilder::new()
             .has_headers(true)
+            .trim(csv::Trim::All)
             .from_reader(file);
 
         let mut parameter_names: Vec<String> = reader
@@ -411,17 +449,37 @@ impl Theta {
         let mut theta_values = Vec::new();
         let mut prob_values = Vec::new();
 
+        let headers = reader.headers()?.clone();
         for result in reader.records() {
-            let record = result.unwrap();
-            let values: Vec<f64> = reordered_indices
+            let record =
+                result.with_context(|| format!("Invalid row in the prior '{}'", path.display()))?;
+            let parse = |i: usize| -> Result<f64> {
+                // `f64` also parses "NaN" and "inf", which are not usable values.
+                record[i]
+                    .parse::<f64>()
+                    .map_err(anyhow::Error::from)
+                    .and_then(|value| {
+                        ensure!(value.is_finite(), "the value is not a finite number");
+                        Ok(value)
+                    })
+                    .with_context(|| {
+                        format!(
+                            "Invalid value '{}' for '{}' on line {} of the prior '{}'",
+                            &record[i],
+                            &headers[i],
+                            record.position().map_or(0, |position| position.line()),
+                            path.display()
+                        )
+                    })
+            };
+            let values = reordered_indices
                 .iter()
-                .map(|&i| record[i].parse::<f64>().unwrap())
-                .collect();
+                .map(|&i| parse(i))
+                .collect::<Result<Vec<f64>>>()?;
             theta_values.push(values);
 
             if let Some(prob_idx) = prob_index {
-                let prob_value: f64 = record[prob_idx].parse::<f64>().unwrap();
-                prob_values.push(prob_value);
+                prob_values.push(parse(prob_idx)?);
             }
         }
 
@@ -605,6 +663,66 @@ mod tests {
         assert_eq!(weights.len(), 2);
         assert_eq!(weights[0], 0.3);
         assert_eq!(weights[1], 0.7);
+    }
+
+    /// Three parameters in a cyclic order, as swapping two can't tell an order from its inverse.
+    #[test]
+    fn reorder_parameters_moves_columns_with_their_names() {
+        let names = |names: [&str; 3]| names.map(String::from);
+        let params = ParameterSpace::bounded()
+            .add("c", 0.0, 3.0)
+            .add("a", 0.0, 1.0)
+            .add("b", 0.0, 2.0);
+        let matrix = Mat::from_fn(2, 3, |i, j| [[3.0, 1.0, 2.0], [30.0, 10.0, 20.0]][i][j]);
+        let mut theta = Theta::from_parts(matrix, params).unwrap();
+
+        theta.reorder_parameters(&names(["a", "b", "c"])).unwrap();
+        assert_eq!(theta.param_names(), ["a", "b", "c"]);
+        assert_eq!(
+            theta.parameters().finite_ranges(),
+            [(0.0, 1.0), (0.0, 2.0), (0.0, 3.0)]
+        );
+        let expected = Mat::from_fn(2, 3, |i, j| [[1.0, 2.0, 3.0], [10.0, 20.0, 30.0]][i][j]);
+        assert_eq!(theta.matrix(), &expected);
+
+        assert!(theta.reorder_parameters(&names(["a", "b", "d"])).is_err());
+        assert!(theta
+            .reorder_parameters(&names(["a", "b", "c"])[..2])
+            .is_err());
+    }
+
+    /// `prob` is the column with the weights, so it can't also be a parameter.
+    #[test]
+    fn from_file_rejects_a_parameter_named_prob() {
+        let params = ParameterSpace::bounded().add("prob", 0.0, 1.0);
+        for contents in ["prob,prob\n0.1,0.7\n0.9,0.3\n", "prob\n0.1\n0.9\n"] {
+            let path = temp_csv_path();
+            fs::write(&path, contents).unwrap();
+            let result = Theta::from_file(&path, &params);
+            let _ = fs::remove_file(&path);
+            let error = result.unwrap_err().to_string();
+            assert!(error.contains("named 'prob'"), "{error}");
+        }
+    }
+
+    #[test]
+    fn from_file_rejects_values_that_are_not_finite() {
+        for (row, column) in [
+            ("NaN,10,0", "'ke'"),
+            ("0.5,inf,0", "'v'"),
+            ("0.5,1e999,0", "'v'"),
+            ("0.5,10,NaN", "'prob'"),
+        ] {
+            let path = temp_csv_path();
+            fs::write(&path, format!("ke,v,prob\n0.5,10,1\n{row}\n")).unwrap();
+            let result = Theta::from_file(&path, &parameters());
+            let _ = fs::remove_file(&path);
+            let error = format!("{:#}", result.unwrap_err());
+            assert!(
+                error.contains(column) && error.contains("line 3"),
+                "{error}"
+            );
+        }
     }
 
     #[test]

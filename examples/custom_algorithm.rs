@@ -51,7 +51,7 @@ impl RandomSearch {
 impl NonParametricRunner for RandomSearch {
     fn step<E: Equation>(&mut self, state: &mut FitState<E>) -> Result<NPSolution> {
         let theta = match state.solution() {
-            None => state.prior().clone(),
+            None => state.prior().theta().clone(),
             Some(previous) => self.explore(previous)?,
         };
         let estimate = state.estimate(theta, false)?;

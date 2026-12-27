@@ -371,17 +371,21 @@ fn ncnpag_individualizes_toward_matching_point() -> Result<()> {
 fn npmap_reweights_toward_matching_point() -> Result<()> {
     let matching = [0.3, 50.0];
     let other = [1.5, 150.0];
-    let prior = theta(&[matching, other]);
+    // The population favors the other point, but the patient's data do not.
+    let prior = Prior::new(theta(&[matching, other]), vec![0.1, 0.9])?;
 
-    let posterior = EstimationProblem::nonparametric(
+    let result = EstimationProblem::nonparametric(
         bolus_model(),
         Data::new(vec![history_from(matching)]),
         prior,
         error_models(),
     )?
-    .fit_with(NPMAP::default())?;
+    .fit_with(NPMAP::new())?;
+    let posterior = result.posterior()?;
+    let weights = posterior.subject_weights(0).expect("there is one patient");
+    assert!(posterior.subject_weights(1).is_none());
 
-    let point = best_point(posterior.theta(), posterior.weights());
+    let point = best_point(result.theta(), &weights);
     assert!(
         (point[0] - matching[0]).abs() < 0.05,
         "expected ke ≈ {}, got {}",

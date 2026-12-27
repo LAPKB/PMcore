@@ -95,6 +95,20 @@ impl Psi {
         self.matrix = new;
     }
 
+    /// The reverse of [`filter_column_indices`](Self::filter_column_indices): spread the columns
+    /// out to the positions `indices` of a matrix with `ncols` columns, and fill the others
+    /// with zeros. The scale of each row is kept.
+    pub(crate) fn expand_column_indices(&mut self, indices: &[usize], ncols: usize) {
+        let mut new = Mat::zeros(self.matrix.nrows(), ncols);
+        for (from, &to) in indices.iter().enumerate() {
+            for r in 0..new.nrows() {
+                new[(r, to)] = self.matrix[(r, from)];
+            }
+        }
+
+        self.matrix = new;
+    }
+
     pub fn write(&self, path: &str) {
         let mut writer = csv::Writer::from_path(path).unwrap();
         for row in self.matrix.row_iter() {

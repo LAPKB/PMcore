@@ -63,9 +63,9 @@ fn main() -> Result<()> {
 
 /// Concentration targeting with a patient-specific posterior (NCNPAG) from past data.
 ///
-/// The population distribution is first updated to a patient-specific posterior
-/// using the NCNPAG algorithm on the patient's history, then doses are optimized
-/// against that posterior.
+/// The population's support points are first individualized to the patient's history
+/// with the NCNPAG algorithm, which takes them as equally likely and also moves them.
+/// Doses are then optimized against that posterior.
 fn concentration_target<E: Equation + EquationMetadataSource + Send + 'static>(
     eq: &E,
     ems: &AssayErrorModels,
@@ -106,7 +106,7 @@ fn concentration_target<E: Equation + EquationMetadataSource + Send + 'static>(
         .observation(18.0, conc(6.0, 75.0) + conc(18.0, 150.0), "cp")
         .build();
 
-    // Compute the patient-specific posterior over the population support points.
+    // Compute the patient-specific posterior, starting from the population support points.
     let posterior = EstimationProblem::nonparametric(
         eq.clone(),
         Data::new(vec![past_data]),

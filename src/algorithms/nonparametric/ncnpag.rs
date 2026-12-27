@@ -18,7 +18,8 @@ use crate::estimation::nonparametric::{Theta, Weights};
 ///    prior support point, apply a flat (uniform) prior so the posterior weight
 ///    is proportional to the likelihood (`postⱼ ∝ ∏ᵢ P(dataᵢ | θⱼ)`), drop
 ///    points whose normalized weight falls below `1e-100 × max`, and renormalize
-///    the survivors.
+///    the survivors. Any weights in the [`Prior`](crate::estimation::nonparametric::Prior)
+///    are ignored.
 /// 2. **Per-point NPAG refinement.** When `cycles > 0`, seed a full NPAG run
 ///    from each surviving point and replace it with the resulting daughter
 ///    point, preserving its filter weight. Points whose refinement fails
@@ -26,7 +27,14 @@ use crate::estimation::nonparametric::{Theta, Weights};
 ///
 /// The fit produces a standard
 /// [`NonParametricResult`](crate::estimation::nonparametric::NonParametricResult), so the
-/// `(theta, weights)` can be consumed exactly like any other fit.
+/// `(theta, weights)` can be used as a distribution like those of any other fit.
+///
+/// The [`weights`](crate::estimation::nonparametric::NonParametricResult::weights) are already
+/// the posterior given the data. Calling
+/// [`posterior`](crate::estimation::nonparametric::NonParametricResult::posterior) on the
+/// result, or chaining it into [`NPMAP`](super::NPMAP), would apply the same data again. So do
+/// the outputs that are based on it: `posterior.csv`, the posterior predictions and the
+/// individual summaries. The population predictions use the weights as they are.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct NCNPAG {
     /// Number of NPAG cycles used to refine each surviving support point.
@@ -135,7 +143,7 @@ fn refine_points<E: Equation>(
 impl NonParametricRunner for NCNPAG {
     fn step<E: Equation>(&mut self, state: &mut FitState<E>) -> Result<NPSolution> {
         // Likelihood of each fixed support point for the data.
-        let mut theta = state.prior().clone();
+        let mut theta = state.prior().theta().clone();
         let psi = state.compute_psi(&theta, false)?;
 
         // Flat (uniform) prior: postⱼ ∝ ∏ᵢ P(dataᵢ | θⱼ). Accumulate in log space.

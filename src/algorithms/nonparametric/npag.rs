@@ -147,7 +147,7 @@ impl IntoRunner for NPAG {}
 impl Start for NPAG {
     fn start<E: Equation>(self, problem: EstimationProblem<E, NonParametric>) -> Result<Fit<E>> {
         let state = FitState::new(problem);
-        let runner = NpagRunner::new(self, state.prior());
+        let runner = NpagRunner::new(self, state.prior().theta());
         Fit::start(state, runner)
     }
 }
@@ -155,7 +155,7 @@ impl Start for NPAG {
 impl NonParametricRunner for NpagRunner {
     fn step<E: Equation>(&mut self, state: &mut FitState<E>) -> Result<NPSolution> {
         let (theta, progress) = match state.solution() {
-            None => (state.prior().clone(), self.config.progress),
+            None => (state.prior().theta().clone(), self.config.progress),
             Some(previous) => {
                 let mut theta = previous.theta().clone();
                 adaptative_grid(

@@ -39,6 +39,20 @@ impl Posterior {
         &self.mat
     }
 
+    /// The probability of each support point for the subject at index `subject`, or `None` if
+    /// there is no such subject.
+    ///
+    /// Together with the support points, this is the subject's own distribution, for example to
+    /// find doses for them with [`BestDoseProblem`](crate::bestdose::BestDoseProblem).
+    ///
+    /// This holds for algorithms whose weights describe the population, such as NPAG, NPOD and
+    /// NPMAP. The weights of an [`NCNPAG`](crate::estimation::NCNPAG) result are already the
+    /// posterior given all the data: fit one subject at a time, and use those instead.
+    pub fn subject_weights(&self, subject: usize) -> Option<Weights> {
+        (subject < self.mat.nrows())
+            .then(|| Weights::from_vec(self.mat.row(subject).iter().copied().collect()))
+    }
+
     pub fn to_csv<W: std::io::Write>(&self, writer: W) -> Result<()> {
         let mut csv_writer = csv::Writer::from_writer(writer);
 
