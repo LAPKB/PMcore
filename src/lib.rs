@@ -52,6 +52,9 @@ pub use std::collections::HashMap;
 /// Dose optimization and forecasting (BestDose).
 pub mod bestdose;
 
+/// Optimal sampling times (MMopt).
+pub mod mmopt;
+
 /// SDE-based Inter-Occasion Variability optimization.
 pub mod iov;
 
