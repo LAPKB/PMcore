@@ -6,7 +6,11 @@
 //! - [`Target`]: concentration or AUC target.
 //! - [`DoseRange`]: dose constraint specification.
 
-use crate::estimation::nonparametric::{Theta, Weights};
+use anyhow::Context;
+
+use crate::estimation::nonparametric::{Prior, Theta, Weights};
+use crate::estimation::problem::match_prior_to_model;
+use crate::model::{EquationMetadataSource, Model};
 use pharmsol::prelude::*;
 use pharmsol::Equation;
 use serde::{Deserialize, Serialize};
@@ -104,17 +108,22 @@ impl Default for BestDoseOptions {
 
 /// A dose-optimization problem over a parameter distribution.
 ///
-/// A `BestDoseProblem` pairs a model with a distribution over its parameters —
-/// the support points ([`Theta`]) and their probability [`Weights`]. The
-/// distribution is supplied by the caller: it may be a population fit, or a
-/// patient-specific posterior computed with NPMAP or NCNPAG from past data.
+/// A `BestDoseProblem` pairs a model with a distribution over its parameters: a
+/// [`Prior`] with weights. The distribution is supplied by the caller: it may be
+/// a population fit, or a patient-specific posterior computed with NPMAP or
+/// NCNPAG from past data.
 ///
 /// Call [`optimize`](Self::optimize) to solve for the doses that best hit a
 /// target profile.
 ///
 /// # Example
-/// ```rust,no_run,ignore
-/// let problem = BestDoseProblem::new(eq, theta, weights)?;
+/// ```no_run
+/// use pmcore::bestdose::{BestDoseOptions, BestDoseProblem, DoseRange, Target};
+/// use pmcore::prelude::*;
+///
+/// # fn run(eq: ODE, parameters: ParameterSpace<BoundedParameter>, target: Subject) -> Result<()> {
+/// let population = Prior::from_file("theta.csv", &parameters)?;
+/// let problem = BestDoseProblem::new(eq, population)?;
 /// let result = problem.optimize(
 ///     target,
 ///     Target::Concentration,
@@ -124,7 +133,35 @@ impl Default for BestDoseOptions {
 /// )?;
 /// let optimal_subject = result.subject();
 /// let cost = result.cost();
+/// # Ok(())
+/// # }
 /// ```
+///
+/// # Doses for one patient
+///
+/// After [`NPMAP`](crate::estimation::NPMAP), a reference to the result is **not** the
+/// patient's distribution. It converts into the weights of the result, and those are still the
+/// prior, so the doses would be for the population. Nothing fails if they are mixed up. Pair the
+/// support points with the patient's own probabilities instead:
+///
+/// ```no_run
+/// use pmcore::bestdose::BestDoseProblem;
+/// use pmcore::prelude::*;
+///
+/// # fn run(eq: ODE, population: Prior, patient: Data, error_models: AssayErrorModels) -> Result<()> {
+/// let result = EstimationProblem::nonparametric(eq.clone(), patient, population, error_models)?
+///     .fit_with(NPMAP::new())?;
+/// let weights = result
+///     .posterior()?
+///     .subject_weights(0)
+///     .expect("there is one patient");
+/// let problem = BestDoseProblem::new(eq, Prior::new(result.theta().clone(), weights)?)?;
+/// # let _ = problem; Ok(())
+/// # }
+/// ```
+///
+/// An [`NCNPAG`](crate::estimation::NCNPAG) fit of a single patient is different: its weights
+/// are already the patient's posterior, so `&result` is right.
 #[derive(Clone)]
 pub struct BestDoseProblem<E: Equation> {
     pub(crate) eq: E,
@@ -132,23 +169,40 @@ pub struct BestDoseProblem<E: Equation> {
     pub(crate) weights: Weights,
 }
 
-impl<E: Equation> BestDoseProblem<E> {
+impl<E: Equation + EquationMetadataSource> BestDoseProblem<E> {
     /// Creates a dose-optimization problem from a model and a parameter
     /// distribution.
     ///
-    /// Returns an error if the number of weights does not match the number of
-    /// support points in `theta`.
-    pub fn new(eq: E, theta: Theta, weights: Weights) -> anyhow::Result<Self> {
-        if weights.len() != theta.matrix().nrows() {
-            anyhow::bail!(
-                "number of weights ({}) does not match the number of support points ({})",
-                weights.len(),
-                theta.matrix().nrows()
-            );
-        }
-        Ok(Self { eq, theta, weights })
+    /// The `prior` is anything that converts into a [`Prior`] with weights:
+    ///
+    /// - [`Prior::new`] pairs support points with weights, such as a patient's posterior.
+    /// - [`Prior::from_file`] reads both from a file.
+    /// - A reference to a fit gives the distribution of the population. After NPMAP that is
+    ///   still the prior, and not the patient's posterior: see
+    ///   [Doses for one patient](Self#doses-for-one-patient).
+    ///
+    /// The parameters of the prior are matched to those of the model by name, and put in the
+    /// order of the model.
+    ///
+    /// Fails if the prior has no weights: for support points that are equally likely, use
+    /// [`Prior::uniform`]. Also fails if its parameters are not those of the model, if it has no
+    /// support points, or if one has a value that is not finite.
+    pub fn new(eq: E, prior: impl Into<Prior>) -> anyhow::Result<Self> {
+        let model = Model::builder(eq);
+        let prior = match_prior_to_model(&model, prior.into())?;
+        let weights = prior.weights().cloned().context(
+            "BestDose needs a prior with weights, but was given only support points. \
+             Use `Prior::new` to add weights, or `Prior::uniform` if the points are equally likely",
+        )?;
+        Ok(Self {
+            eq: model.build()?.equation,
+            theta: prior.theta().clone(),
+            weights,
+        })
     }
+}
 
+impl<E: Equation> BestDoseProblem<E> {
     /// Solves for the optimal doses that hit `target`.
     ///
     /// Doses in the `target` subject with amount `0.0` are optimized; non-zero
@@ -179,7 +233,7 @@ impl<E: Equation> BestDoseProblem<E> {
         crate::bestdose::optimization::optimize(&objective)
     }
 
-    /// The support points of the distribution.
+    /// The support points of the distribution, with the parameters in the order of the model.
     pub fn theta(&self) -> &Theta {
         &self.theta
     }

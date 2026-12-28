@@ -113,6 +113,8 @@ pub(crate) struct Evaluation {
 /// `Cost = (t - E_w[p])² + (1-λ)·Var_w(p)`, so `λ` sets how much predictive
 /// spread across the distribution is penalized.
 ///
+/// Support points with a weight of zero are simulated, but left out of both terms.
+///
 /// ## Target Types
 ///
 /// - **Concentration** ([`Target::Concentration`]): predictions are
@@ -528,6 +530,12 @@ pub(crate) fn evaluate<E: Equation>(
                 preds_i.len(),
                 n_obs
             ));
+        }
+
+        // A point without weight adds nothing, but its predictions may be infinite or not a
+        // number, which would make the sums `NaN` even when multiplied by a weight of zero.
+        if prob == 0.0 {
+            continue;
         }
 
         // Calculate variance term: weighted by the distribution probability

@@ -64,15 +64,8 @@ impl<E: Equation + EquationMetadataSource> EstimationProblem<E, NonParametric> {
         prior: impl Into<Prior>,
         error_models: AssayErrorModels,
     ) -> Result<Self> {
-        let mut prior = prior.into();
-        anyhow::ensure!(prior.nspp() > 0, "the prior has no support points");
         let model_builder = Model::builder(equation);
-
-        validate_nonparametric_parameters(&model_builder, prior.parameters())?;
-        // The model reads the parameters of a support point by position, not by name.
-        prior.reorder_parameters(&model_builder.parameter_names())?;
-        validate_support_points(prior.theta())?;
-
+        let prior = match_prior_to_model(&model_builder, prior.into())?;
         let model = model_builder.build()?;
 
         validate_nonparametric_error_models(&model, &data, &error_models)?;
@@ -181,6 +174,22 @@ impl<E: Equation + EquationMetadataSource> ParametricBuilder<E> {
             prior: self.parameters,
         })
     }
+}
+
+/// Checks that `prior` can be used with `model`, and puts its parameters in the order of the
+/// model.
+///
+/// The model reads the parameters of a support point by position, not by name, so everything
+/// that simulates support points from a caller must do this first.
+pub(crate) fn match_prior_to_model<E: Equation + EquationMetadataSource>(
+    model: &ModelBuilder<E>,
+    mut prior: Prior,
+) -> Result<Prior> {
+    anyhow::ensure!(prior.nspp() > 0, "the prior has no support points");
+    validate_nonparametric_parameters(model, prior.parameters())?;
+    prior.reorder_parameters(&model.parameter_names())?;
+    validate_support_points(prior.theta())?;
+    Ok(prior)
 }
 
 fn validate_nonparametric_parameters<E: Equation + EquationMetadataSource>(
