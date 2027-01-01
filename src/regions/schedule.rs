@@ -242,10 +242,16 @@ impl<'a> EventList<'a> {
                         Lag::Fixed(delays) => {
                             let delay = delays[input];
                             let sum = b.time() + delay;
-                            if info.analytical.is_none() && !exact_time(b.time(), delay, sum) {
+                            if exact_time(b.time(), delay, sum) {
+                                A::value(sum)
+                            } else if info.analytical.is_some() {
+                                // Keep the real sum in both ordering and elapsed time.
+                                // Overlapping clocks must fail the order check below.
+                                A::constant(I::point(b.time()) + I::point(delay))
+                            } else {
                                 inexact_fixed_clock = true;
+                                A::value(sum)
                             }
-                            A::value(sum)
                         }
                         Lag::Dynamic(code) => {
                             // pharmsol evaluates lag at the original dose time,

@@ -311,3 +311,37 @@ fn signed_zero_does_not_change_observation_before_bolus() {
         }
     }
 }
+
+#[test]
+fn analytical_literal_lag_cannot_round_a_dose_onto_a_sample() {
+    // All three sums round to 65537. Only the exact tie permits
+    // observation-before-bolus without resolving a positive duration.
+    let build = |lag: &str, sample| {
+        let source = format!("name = clock\nkind = analytical\nparams = ke\nstates = a\noutputs = cp\nbolus(iv) -> a\nlag(iv) = {lag}\nstructure = one_compartment\nout(cp) = a\n");
+        let p = Subject::builder("p")
+            .bolus(65536., 1., "iv")
+            .observation(sample, 0., "cp")
+            .build();
+        RegionalModel::new(
+            &source,
+            &Data::new(vec![p]),
+            &super::assay("cp", 1.),
+            Default::default(),
+        )
+    };
+    for lag in ["0.999999999996362", "1.000000000003638"] {
+        assert!(matches!(
+            build(lag, 65537.),
+            Err(RegionError::Unresolved(_))
+        ));
+        // The same inexact clock is admissible when the sample is well separated.
+        let m = build(lag, 65538.).unwrap();
+        let log = m.at(&[0.]).unwrap().patients.remove(0);
+        let exact = -0.5 * (1. + std::f64::consts::TAU.ln());
+        assert!(log.lower <= exact && exact <= log.upper);
+    }
+    let m = build("1.0", 65537.).unwrap();
+    let log = m.at(&[0.]).unwrap().patients.remove(0);
+    let predose = -0.5 * std::f64::consts::TAU.ln();
+    assert!(log.lower <= predose && predose <= log.upper);
+}
