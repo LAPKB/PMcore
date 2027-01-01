@@ -442,12 +442,12 @@ impl RegionalModel {
                         occ,
                         &self.errors,
                     )
-                    .map_err(|e| Unresolved(format!("patient {id}, occasion {j} ({e})")))?;
+                    .map_err(|e| e.at(*id, j))?;
                     &moving
                 }
             };
             self.occasion(timeline, params, rows, &mut work)
-                .map_err(|e| Unresolved(format!("patient {id}, occasion {j} ({e})")))?;
+                .map_err(|e| e.at(*id, j))?;
         }
         let p = residual::enclose(rows, params.len(), self.normalizer)
             .ok_or_else(|| Unresolved(format!("patient {id} score is too wide")))?;
