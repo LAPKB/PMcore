@@ -28,6 +28,8 @@ pub fn classify(gap: Option<f64>, tolerance: f64, reason: &OdeStop) -> OdeStop {
 
 pub struct Batch {
     law: Law,
+    #[cfg(feature = "experimental")]
+    pub(super) replay_key: [u8; 32],
     pub atoms: Vec<Atom>,
 }
 
@@ -227,7 +229,12 @@ impl Batch {
             sites: atoms.len(),
             steps,
         };
-        Ok(Self { law, atoms })
+        Ok(Self {
+            law,
+            atoms,
+            #[cfg(feature = "experimental")]
+            replay_key: super::support::replay_key(model, t)?,
+        })
     }
 
     pub fn reference(&self) -> &Law {

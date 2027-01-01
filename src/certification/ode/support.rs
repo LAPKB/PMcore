@@ -37,7 +37,27 @@ pub fn same_domain(witness: &OdeWitness, names: &[String], bounds: &[(f64, f64)]
     names == witness.names && bits(bounds) == witness.domain
 }
 
+// Bind the private, already weighted law to its input grid. Public atoms
+// are mutable dual guides and cannot serve as evidence of feasibility.
+pub(super) fn replay_key(
+    model: &super::RegionalModel,
+    theta: &super::Theta,
+) -> anyhow::Result<[u8; 32]> {
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    h.update(model.replay_fingerprint());
+    bincode::serialize_into(&mut h, &(theta.parameters(), theta.nspp()))?;
+    for row in theta.matrix().row_iter() {
+        for x in row.iter() {
+            h.update(x.to_le_bytes());
+        }
+    }
+    Ok(h.finalize().into())
+}
+
 /// Reuse the directed site evaluation for one estimation pass.
+/// Use the same model, integration controls and grid that produced the
+/// batch. The batch supplies the original masses. Cover the full domain.
 pub fn price_sites(
     model: &super::RegionalModel,
     theta: &super::Theta,
@@ -45,6 +65,12 @@ pub fn price_sites(
     domain: &[(f64, f64)],
     batch: &Batch,
 ) -> anyhow::Result<OdeBound> {
+    options.check()?;
+    anyhow::ensure!(
+        bits(domain) == bits(&super::domain(model, theta)?)
+            && batch.replay_key == replay_key(model, theta)?,
+        "ODE replay model, support or domain mismatch"
+    );
     super::certify_replayed(
         model,
         theta,

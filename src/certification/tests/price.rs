@@ -277,3 +277,33 @@ out(cp) = left + c + d * e
     }
     Ok(())
 }
+
+#[cfg(feature = "experimental")]
+#[test]
+fn pricing_checks_the_replayed_problem_and_whole_domain() -> anyhow::Result<()> {
+    use crate::certification::OdeOptions;
+    use crate::experimental::support::{price_sites, replay};
+    let src =
+        "name = site\nkind = ode\nparams = u\nstates = x\noutputs = cp\ndx(x) = 0\nout(cp) = u\n";
+    let assays = support::assay(0.25)?;
+    let build = |y| {
+        let p = Subject::builder("p").observation(0., y, "cp").build();
+        crate::regions::RegionalModel::new(src, &Data::new(vec![p]), &assays, Default::default())
+    };
+    let m = build(1.)?;
+    let mut t = Theta::from_parts(
+        faer::Mat::from_fn(1, 1, |_, _| 0.5),
+        ParameterSpace::bounded().add("u", 0., 1.),
+    )?;
+    let w = Weights::uniform(1);
+    let b = replay(&m, &t, &w)?;
+    let options = OdeOptions::default();
+    let full = [(0., 1.)];
+    // Truncating at the support hides a gain of exactly two.
+    assert!(!price_sites(&m, &t, options, &full, &b)?.is_certified());
+    assert!(price_sites(&m, &t, options, &[(0., 0.5)], &b).is_err());
+    assert!(price_sites(&build(0.5)?, &t, options, &full, &b).is_err());
+    t.matrix_mut()[(0, 0)] = 1.;
+    assert!(price_sites(&m, &t, options, &full, &b).is_err());
+    Ok(())
+}
