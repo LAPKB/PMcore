@@ -5,13 +5,18 @@ use anyhow::{ensure, Context, Result};
 use rayon::prelude::*;
 use std::collections::BTreeMap;
 
-// Distinguish the raw cover stop from a law-specific certification decision.
+/// Combine a verified bound with a raw cover stop, never a previous law's
+/// certification decision. A new success requires its own finite gap.
 pub fn decision(
     upper: Option<f64>,
     lower: f64,
     tolerance: f64,
     reason: &OdeStop,
 ) -> Result<(Option<f64>, OdeStop)> {
+    ensure!(
+        *reason != OdeStop::Certified && tolerance > 0. && tolerance.is_finite(),
+        "invalid ODE cover stop or tolerance"
+    );
     let gap = upper
         .map(|u| verify::gap(u, lower).context("inconsistent ODE upper and feasible lower"))
         .transpose()?;

@@ -296,14 +296,29 @@ fn pricing_checks_the_replayed_problem_and_whole_domain() -> anyhow::Result<()> 
         ParameterSpace::bounded().add("u", 0., 1.),
     )?;
     let w = Weights::uniform(1);
-    let b = replay(&m, &t, &w)?;
+    let mut b = replay(&m, &t, &w)?;
     let options = OdeOptions::default();
     let full = [(0., 1.)];
     // Truncating at the support hides a gain of exactly two.
     assert!(!price_sites(&m, &t, options, &full, &b)?.is_certified());
     assert!(price_sites(&m, &t, options, &[(0., 0.5)], &b).is_err());
     assert!(price_sites(&build(0.5)?, &t, options, &full, &b).is_err());
+    b.atoms[0].ll.push(0.);
+    assert!(price_sites(&m, &t, options, &full, &b).is_err());
+    b.atoms[0].ll.pop();
     t.matrix_mut()[(0, 0)] = 1.;
     assert!(price_sites(&m, &t, options, &full, &b).is_err());
     Ok(())
+}
+
+#[cfg(feature = "experimental")]
+#[test]
+fn raw_cover_stop_cannot_supply_a_certificate() {
+    use crate::{certification::OdeStop, experimental::support::panel::decision};
+    assert!(decision(None, 0., 0.001, &OdeStop::Certified).is_err());
+    assert!(decision(Some(1.), 0., f64::INFINITY, &OdeStop::BoxLimit).is_err());
+    assert_eq!(
+        decision(None, 0., 0.001, &OdeStop::BoxLimit).unwrap(),
+        (None, OdeStop::BoxLimit)
+    );
 }

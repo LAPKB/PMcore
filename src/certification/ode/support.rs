@@ -71,6 +71,14 @@ pub fn price_sites(
             && batch.replay_key == replay_key(model, theta)?,
         "ODE replay model, support or domain mismatch"
     );
+    anyhow::ensure!(
+        !batch.atoms.is_empty()
+            && batch
+                .atoms
+                .iter()
+                .all(|a| a.point.len() == domain.len() && a.ll.len() == model.subject_count()),
+        "invalid ODE guide dimensions"
+    );
     super::certify_replayed(
         model,
         theta,
