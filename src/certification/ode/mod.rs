@@ -244,15 +244,6 @@ impl OdeBound {
         self.stop == OdeStop::Certified
     }
 
-    // The same law and upper have the same directed gap. Only the
-    // requested tolerance changes, so no interval arithmetic is needed.
-    pub(crate) fn at_tolerance(&self, tolerance: f64) -> Self {
-        Self {
-            stop: panel::classify(self.gap_upper, tolerance, &self.cover_stop),
-            ..self.clone()
-        }
-    }
-
     pub fn witness(&self) -> &OdeWitness {
         &self.witness
     }
@@ -383,6 +374,10 @@ fn certify_replayed(
 }
 
 impl OdeWitness {
+    pub(super) fn same_domain(&self, names: &[String], ranges: &[(f64, f64)]) -> bool {
+        self.names == names && self.domain == bits(ranges)
+    }
+
     /// Options that generated the recorded search. These may differ from
     /// the work ceilings and final tolerance supplied to [Self::recheck].
     /// Set independent work ceilings when handling an imported recipe.
@@ -424,7 +419,7 @@ impl OdeWitness {
         limits: OdeOptions,
     ) -> Result<OdeOptions> {
         ensure!(
-            self.names == model.parameters() && self.domain == bits(ranges),
+            self.same_domain(&model.parameters(), ranges),
             "ODE witness model order or domain mismatch"
         );
         ensure!(

@@ -356,18 +356,17 @@ impl RegionalModel {
     /// Covers the exact model text, serialized ordered data, fixed assay
     /// definitions and integration controls.
     /// The caller checks the parameter box separately. This conservatively
-    /// distinguishes whitespace or identifier changes. It neither authenticates
-    /// the records nor pins the software version. Keep it with the private data.
+    /// distinguishes whitespace or identifier changes. Change the epoch when
+    /// verifier semantics change. Store the exact build revision separately.
+    /// This does not authenticate the records. Keep it with the private data.
     pub(crate) fn replay_fingerprint(&self) -> [u8; 32] {
         use sha2::{Digest, Sha256};
         let mut h = Sha256::new();
-        h.update(b"pharmsol.regions.replay.v1\0");
+        h.update(b"pmcore.regions.replay.v2\0");
         h.update(self.input_hash);
         h.update((self.config.order as u64).to_le_bytes());
         h.update(self.config.remainder_target.to_bits().to_le_bytes());
         h.update((self.config.max_attempts as u64).to_le_bytes());
-        // Preserve the v1 replay layout for standard integration.
-        h.update([0]);
         h.finalize().into()
     }
 

@@ -26,7 +26,8 @@ pub fn start<E: Equation, R: DynRunner<E> + 'static>(
 pub trait FitReport: Any + std::fmt::Debug + Send + Sync {
     /// Return a bound only if it covers the exact population in the result.
     /// Include the integration settings and input fingerprint used to compute it.
-    /// `certify()` can reuse this bound. `certify_with()` always runs a fresh check.
+    /// A reported bound supplies a replay recipe. A post-fit decision always
+    /// requires a new calculation on the returned population.
     fn evidence(&self) -> Option<(&OdeBound, Integration, [u8; 32])> {
         None
     }

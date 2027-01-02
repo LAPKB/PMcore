@@ -81,10 +81,10 @@ impl<E: Equation> NonParametricResult<E> {
     /// assay factors. The likelihood interval is for the verified model
     /// source. It may differ from a different solver's numerical estimate.
     ///
-    /// Reuse an existing bound if it meets the target. Otherwise
-    /// try automatic verification and return the stronger of the two bounds.
-    /// The witness and work describe the selected proof. For an independent
-    /// check with a fresh budget, use [Self::certify_with].
+    /// Recheck a prior proof recipe within the default limits, when available.
+    /// If that does not meet the target, run a new automatic search and return
+    /// the stronger recomputed bound. The witness and work describe the
+    /// selected proof. Use [Self::certify_with] to run only the new search.
     ///
     /// ```no_run
     /// use pmcore::prelude::*;
@@ -96,19 +96,7 @@ impl<E: Equation> NonParametricResult<E> {
     /// # Ok(()) }
     /// ```
     pub fn certify(&self) -> Result<OdeBound> {
-        let options = OdeOptions::default();
-        let prior = self.evidence().map(|(bound, _, _)| bound);
-        if let Some(b) = prior.filter(|b| b.gap_upper.is_some_and(|g| g <= options.tolerance)) {
-            return Ok(b.at_tolerance(options.tolerance));
-        }
-        let fresh = self.certify_with(options)?;
-        if let Some(b) = prior.filter(|b| {
-            b.global_upper
-                .is_some_and(|u| fresh.global_upper.is_none_or(|v| u < v))
-        }) {
-            return Ok(b.at_tolerance(options.tolerance));
-        }
-        Ok(fresh)
+        self.verify_fit(OdeOptions::default(), true)
     }
 
     /// Check the same population under a separate tolerance and work budget.
@@ -118,25 +106,67 @@ impl<E: Equation> NonParametricResult<E> {
     /// domain and assay using the regional solver. Compare against the
     /// returned likelihood interval when numerical solvers differ.
     pub fn certify_with(&self, options: OdeOptions) -> Result<OdeBound> {
+        self.verify_fit(options, false)
+    }
+
+    fn verify_fit(&self, options: OdeOptions, replay: bool) -> Result<OdeBound> {
         options.check()?;
-        let model = self.verification_model()?;
+        ensure!(
+            self.theta().parameters() == self.prior().parameters(),
+            "estimation changed the parameter domain"
+        );
         let evidence = self.evidence();
-        if let Some((_, _, fingerprint)) = evidence {
-            ensure!(
-                fingerprint == model.replay_fingerprint(),
-                "the fitted model or integration controls changed"
-            );
-        }
-        let proof = super::certify_ode(&model, self.theta(), self.weights(), options)?;
-        if let Some((prior, _, _)) = evidence {
-            let (lo, hi) = prior.likelihood_interval;
+        let integration = evidence.map_or_else(default_integration, |(_, control, _)| control);
+        let (model, _) = regional_model(
+            self.equation(),
+            self.data(),
+            self.observation_models(),
+            self.prior(),
+            integration,
+        )?;
+        let (t, w) = (self.theta(), self.weights());
+        let Some((saved, _, fingerprint)) = evidence else {
+            return super::certify_ode(&model, t, w, options);
+        };
+        let recipe = saved.witness();
+        ensure!(
+            fingerprint == model.replay_fingerprint()
+                && recipe.same_domain(&t.param_names(), &t.parameters().finite_ranges()),
+            "the fitted model, domain, integration controls or verifier changed"
+        );
+
+        // A report can be implemented outside PMcore. Even its public score
+        // and gap fields are mutable. A recipe only guides fresh evaluation.
+        let check = |proof: OdeBound| -> Result<OdeBound> {
+            let (lo, hi) = saved.likelihood_interval;
             let (a, b) = proof.likelihood_interval;
             ensure!(
                 [a.to_bits(), b.to_bits()] == [lo.to_bits(), hi.to_bits()],
                 "saved ODE likelihood differs from fresh verification"
             );
-        }
-        Ok(proof)
+            Ok(proof)
+        };
+        let budget = recipe.recorded_options();
+        let prior = if replay
+            && budget.max_boxes > 0
+            && budget.max_boxes <= options.max_boxes
+            && budget.max_patches <= options.max_patches
+        {
+            let bound = check(recipe.recheck(&model, t, w, options)?)?;
+            if bound.is_certified() {
+                return Ok(bound);
+            }
+            Some(bound)
+        } else {
+            None
+        };
+        let fresh = check(super::certify_ode(&model, t, w, options)?)?;
+        Ok(prior
+            .filter(|b| {
+                b.global_upper
+                    .is_some_and(|u| fresh.global_upper.is_none_or(|v| u < v))
+            })
+            .unwrap_or(fresh))
     }
 
     fn evidence(&self) -> Option<(&OdeBound, Integration, [u8; 32])> {
@@ -145,23 +175,5 @@ impl<E: Equation> NonParametricResult<E> {
             return report.evidence();
         }
         None
-    }
-
-    fn verification_model(&self) -> Result<RegionalModel> {
-        ensure!(
-            self.theta().parameters() == self.prior().parameters(),
-            "estimation changed the parameter domain"
-        );
-        let integration = self
-            .evidence()
-            .map_or_else(default_integration, |(_, control, _)| control);
-        let (model, _) = regional_model(
-            self.equation(),
-            self.data(),
-            self.observation_models(),
-            self.prior(),
-            integration,
-        )?;
-        Ok(model)
     }
 }

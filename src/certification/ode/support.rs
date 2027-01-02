@@ -34,7 +34,7 @@ pub fn subject_count(witness: &OdeWitness) -> usize {
     witness.dual.len()
 }
 pub fn same_domain(witness: &OdeWitness, names: &[String], bounds: &[(f64, f64)]) -> bool {
-    names == witness.names && bits(bounds) == witness.domain
+    witness.same_domain(names, bounds)
 }
 
 // Bind the private, already weighted law to its input grid. Public atoms
@@ -73,11 +73,17 @@ pub fn price_sites(
     );
     anyhow::ensure!(
         !batch.atoms.is_empty()
-            && batch
-                .atoms
-                .iter()
-                .all(|a| a.point.len() == domain.len() && a.ll.len() == model.subject_count()),
-        "invalid ODE guide dimensions"
+            && batch.atoms.iter().all(|atom| {
+                atom.point.len() == domain.len()
+                    && atom
+                        .point
+                        .iter()
+                        .zip(domain)
+                        .all(|(&x, &(lo, hi))| lo <= x && x <= hi)
+                    && atom.ll.len() == model.subject_count()
+                    && atom.ll.iter().all(|l| l.is_finite())
+            }),
+        "invalid ODE guide dimensions, location or log likelihood"
     );
     super::certify_replayed(
         model,
