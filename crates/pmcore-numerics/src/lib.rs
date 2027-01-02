@@ -9,6 +9,7 @@ pub use interval::{rounding_supported, Interval};
 use Interval as I;
 
 pub mod algebra;
+pub mod collocation;
 pub mod quadratic;
 pub mod taylor;
 

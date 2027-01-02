@@ -6,26 +6,19 @@
 //! Finally transport second-order finite differences on the entire box.
 //! No differentiation of a Newton iterate or a step controller is trusted.
 use super::super::pairs;
-use super::{comparison, Accepted, Equation, Input, Op, Path, Segment, Vector, I, J, N};
+use super::{comparison, Dispatch, Equation, Input, Op, Segment, I, J, N};
+use pmcore_numerics::collocation::parameters::{slope, Column, ParameterFamily};
 mod chart;
 pub(super) type Carry = (Vec<I>, Vec<bool>);
 mod remainder;
-mod variation;
-
-pub(super) struct Column {
-    pub initial: Vector<I>,
-    pub fixed: Vec<I>,
-}
 
 pub(super) struct Family<'a> {
     segment: &'a Segment<'a>,
-    nominal: Equation<'a>,
+    dispatch: &'a mut Dispatch,
+    carry: &'a mut Carry,
     regional: Equation<'a>,
     columns: Vec<Column>,
     balance: Option<remainder::Plan>,
-}
-fn slope(x: &J, j: usize) -> I {
-    x.gradient.get(j).copied().unwrap_or(I::ZERO)
 }
 fn constant_clock(u: &J) -> bool {
     u.value.is_valid() && u.gradient.iter().chain(&u.curvature).all(|&x| x == I::ZERO)
@@ -49,7 +42,11 @@ impl<'a> Family<'a> {
     // Fold parameter-only subexpressions once. Both tapes keep the same
     // state, clock and quotient nodes. Every use of a fixed coefficient
     // in the regional Jacobian must cover its FULL parameter range.
-    fn new(segment: &'a Segment<'a>) -> Option<Self> {
+    fn new(
+        segment: &'a Segment<'a>,
+        dispatch: &'a mut Dispatch,
+        carry: &'a mut Carry,
+    ) -> Option<(Equation<'a>, Self)> {
         use Op::*;
         let n = segment.rhs.results.len();
         if !(1..=N).contains(&n) || !(1..=10).contains(&segment.v.len()) {
@@ -131,96 +128,40 @@ impl<'a> Family<'a> {
             region.push(row);
         }
         let outputs = &segment.rhs.results;
-        Some(Self {
-            segment,
-            nominal: Equation {
-                tape: center,
-                outputs,
+        let nominal = Equation {
+            tape: center,
+            outputs,
+        };
+        Some((
+            nominal,
+            Self {
+                segment,
+                dispatch,
+                carry,
+                regional: Equation {
+                    tape: region,
+                    outputs,
+                },
+                columns,
+                balance: remainder::Plan::new(segment.rhs),
             },
-            regional: Equation {
-                tape: region,
-                outputs,
-            },
-            columns,
-            balance: remainder::Plan::new(segment.rhs),
-        })
+        ))
     }
-    pub(super) fn step(
-        &self,
-        x: &[J],
-        t: I,
-        h: I,
-        coeff: &Path,
-        point: &Accepted,
-        carry: &mut Carry,
-    ) -> Option<Vec<J>> {
-        let n = x.len();
-        let initial = std::array::from_fn(|i| x.get(i).map_or(I::ZERO, |z| z.value));
-        let nominal = &point.residual;
-        let mut columns = self
-            .columns
-            .iter()
-            .map(|c| Column {
-                initial: [I::ZERO; N],
-                fixed: c.fixed.clone(),
-            })
-            .collect::<Vec<_>>();
-        for (k, c) in columns.iter_mut().enumerate() {
-            for (p, state) in c.initial.iter_mut().zip(x) {
-                *p = slope(state, k);
-            }
-        }
-        let mut tube = vec![J::zero(columns.len()); n];
-        let mut end = tube.clone();
-        let mut domain = nominal.range;
-        for i in 0..n {
-            domain[i] = domain[i] + I::symmetric(point.tube[i]);
-            if !domain[i].is_valid() {
-                return None;
-            }
-            tube[i].value = domain[i];
-            end[i].value = point.end[i];
-        }
-        let time = t + h * I::new(0., 1.);
-        let jac = self.nominal.jacobian(time, &domain)?;
-        let paths = self.nominal.directions(
-            t.midpoint(),
-            h.midpoint(),
-            initial.map(|r| r.midpoint()),
-            coeff,
-            &columns,
-        )?;
-        let linearization = self.nominal.linearization(nominal, h)?;
-        for (k, (c, p)) in columns.iter().zip(paths).enumerate() {
-            let col = linearization.sensitivity(c, &p)?;
-            let shift = self
-                .nominal
-                .changed(time, nominal.range, point.tube, c, col.range)?;
-            let mut defect = col.error;
-            let mut incoming = [I::ZERO; N];
-            for i in 0..n {
-                let mismatch = c.initial[i] - I::point(c.initial[i].midpoint()) - col.input[i];
-                let feed = h * shift[i];
-                if !mismatch.is_valid() || !feed.is_valid() {
-                    return None;
-                }
-                incoming[i] = I::point(mismatch.magnitude());
-                defect[i] = defect[i] + I::point(feed.magnitude());
-            }
-            let b = comparison::transport(n, &jac, h, &incoming, &defect)?;
-            for i in 0..n {
-                end[i].gradient[k] = col.end[i] + I::symmetric(b.end[i]);
-                tube[i].gradient[k] = col.range[i] + I::symmetric(b.tube[i]);
-            }
-        }
-        if !end.iter().chain(&tube).all(J::valid) {
-            return None;
-        }
-        let next = self.remainder(x, time, h, &tube, &mut end, carry)?;
+}
+
+impl ParameterFamily for Family<'_> {
+    fn select(&mut self, rigidity: f64) -> bool {
+        self.dispatch.defect(rigidity, self.derivative_probe())
+    }
+    fn columns(&self) -> &[Column] {
+        &self.columns
+    }
+    fn finish(&mut self, x: &[J], time: I, h: I, tube: &[J], mut end: Vec<J>) -> Option<Vec<J>> {
+        let next = self.remainder(x, time, h, tube, &mut end, self.carry)?;
         end.iter()
             .all(|u| u.valid() && u.range(self.segment.v).is_valid())
             .then_some(())?;
-        *carry = next;
+        *self.carry = next;
         Some(end)
     }
 }
@@ -267,17 +208,17 @@ pub(in super::super) fn propagate(
     if room == 0 {
         return None;
     }
-    let family = Family::new(segment)?;
+    let (nominal, mut family) = Family::new(segment, dispatch, carry)?;
     // A replay with exactly the measured work budget must be able to
     // use every previously accepted panel. Keep the per-segment cap.
     let limit = *attempts + room.min(512);
-    family.nominal.sweep(
+    nominal.sweep(
         x,
         from.value,
         duration.value,
         segment.config.remainder_target,
         (limit, attempts),
-        Some((&family, carry, dispatch)),
+        Some(&mut family),
     )
 }
 

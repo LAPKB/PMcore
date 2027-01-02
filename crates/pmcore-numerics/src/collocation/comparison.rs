@@ -99,7 +99,7 @@ impl Equation<'_> {
     pub(super) fn jacobian(&self, t: I, x: &Vector<I>) -> Option<Matrix<I>> {
         self.jacobian_sum(t, x, None).map(|p| p.0)
     }
-    pub(super) fn jacobian_sum(
+    pub fn jacobian_sum(
         &self,
         t: I,
         x: &Vector<I>,
@@ -178,15 +178,16 @@ impl Equation<'_> {
     }
 }
 
-pub(super) struct Bound {
+pub struct Bound {
     pub end: Vector<f64>,
     pub tube: Vector<f64>,
     pub local: Vector<f64>,
 }
 
 mod basis;
+pub mod blocks;
 mod weighted;
-pub(super) use basis::Basis;
+pub use basis::Basis;
 
 const ZERO: Matrix<I> = [[I::ZERO; N]; N];
 fn identity(n: usize) -> Matrix<I> {
@@ -314,7 +315,7 @@ fn exponential(n: usize, mut q: Matrix<I>) -> Option<(Matrix<I>, Matrix<I>, f64)
     Some((p, mean, growth))
 }
 
-pub(super) fn transport(
+pub fn transport(
     n: usize,
     jac: &Matrix<I>,
     h: I,

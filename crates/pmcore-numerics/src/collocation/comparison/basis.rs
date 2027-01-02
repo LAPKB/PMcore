@@ -4,12 +4,12 @@
 //! separate suprema. A failed basis proof permits direct transport.
 use super::{transport, Bound, Matrix, Vector, I, N};
 
-pub(in super::super) struct Basis {
+pub struct Basis {
     initial: Vec<Bound>,
     force: Vec<Bound>,
 }
 impl Basis {
-    pub(in super::super) fn new(n: usize, jac: &Matrix<I>, h: I) -> Option<Self> {
+    pub fn new(n: usize, jac: &Matrix<I>, h: I) -> Option<Self> {
         let mut initial = Vec::with_capacity(n);
         let mut force = Vec::with_capacity(n);
         let zero = [I::ZERO; N];
@@ -21,7 +21,7 @@ impl Basis {
         }
         Some(Self { initial, force })
     }
-    pub(in super::super) fn apply(&self, r: &Vector<I>, d: &Vector<I>) -> Option<Bound> {
+    pub fn apply(&self, r: &Vector<I>, d: &Vector<I>) -> Option<Bound> {
         let mut out = Bound {
             tube: [0.; N],
             end: [0.; N],
