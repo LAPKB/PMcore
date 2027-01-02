@@ -1,9 +1,17 @@
 //! Upper support of gᵀv + vᵀCv on a box. Curvature is the packed upper
 //! triangle, with off-diagonal entries appearing twice in the polynomial.
-use super::{pairs, upper, I};
+use crate::Interval as I;
 mod four;
 mod higher;
 mod triple;
+
+pub fn pairs(d: usize) -> impl Iterator<Item = (usize, usize)> {
+    (0..d).flat_map(move |i| (i..d).map(move |j| (i, j)))
+}
+
+pub fn upper(x: I) -> Option<f64> {
+    x.is_valid().then_some(x.upper())
+}
 
 fn signed(x: I, negate: bool) -> I {
     if negate {
@@ -138,7 +146,7 @@ fn centered(g: &[I], c: &[I], v: &[I], negate: bool) -> Option<f64> {
     upper(base)
 }
 
-pub(super) fn maximum(g: &[I], c: &[I], v: &[I], negate: bool) -> Option<f64> {
+pub fn maximum(g: &[I], c: &[I], v: &[I], negate: bool) -> Option<f64> {
     if g.iter().chain(c).any(|x| !x.is_valid()) {
         return None;
     }
@@ -200,7 +208,7 @@ fn eliminate(g: &[I], c: &[I], v: &[I]) -> Option<f64> {
     upper(base + p(maximum(&linear[last..], tail, &v[last..], false)?))
 }
 
-pub(super) fn joint(g: &[I], c: &[I], v: &[I]) -> Option<f64> {
+pub fn joint(g: &[I], c: &[I], v: &[I]) -> Option<f64> {
     let extra = if v.len() >= 5 {
         higher::bound(g, c, v)
     } else {

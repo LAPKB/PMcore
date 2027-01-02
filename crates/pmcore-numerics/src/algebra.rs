@@ -3,11 +3,11 @@
 //! coordinates. No differentiation of a numerical step controller.
 use super::{OdeExpansion as J, I};
 
-pub(super) fn pairs(n: usize) -> impl Iterator<Item = (usize, usize)> {
+pub fn pairs(n: usize) -> impl Iterator<Item = (usize, usize)> {
     (0..n).flat_map(move |i| (i..n).map(move |j| (i, j)))
 }
 
-pub(super) fn intersect(x: I, y: I) -> I {
+pub fn intersect(x: I, y: I) -> I {
     if !x.is_valid() || !y.is_valid() {
         return I::INVALID;
     }
@@ -15,34 +15,34 @@ pub(super) fn intersect(x: I, y: I) -> I {
 }
 
 impl J {
-    pub(super) fn constant(value: I) -> Self {
+    pub fn constant(value: I) -> Self {
         Self {
             value,
             gradient: vec![],
             curvature: vec![],
         }
     }
-    pub(super) fn zero(n: usize) -> Self {
+    pub fn zero(n: usize) -> Self {
         Self {
             value: I::ZERO,
             gradient: vec![I::ZERO; n],
             curvature: vec![I::ZERO; n * (n + 1) / 2],
         }
     }
-    pub(super) fn parameter(value: f64, j: usize, n: usize) -> Self {
+    pub fn parameter(value: f64, j: usize, n: usize) -> Self {
         let mut r = Self::zero(n);
         r.value = I::point(value);
         r.gradient[j] = I::ONE;
         r
     }
-    pub(super) fn dense(&mut self, n: usize) {
+    pub fn dense(&mut self, n: usize) {
         if self.gradient.is_empty() {
             self.gradient.resize(n, I::ZERO);
             self.curvature.resize(n * (n + 1) / 2, I::ZERO);
         }
         debug_assert_eq!(self.gradient.len(), n);
     }
-    pub(super) fn valid(&self) -> bool {
+    pub fn valid(&self) -> bool {
         self.value.is_valid()
             && self
                 .gradient
@@ -50,14 +50,14 @@ impl J {
                 .chain(&self.curvature)
                 .all(|a| a.is_valid())
     }
-    pub(super) fn map(&self, f: impl Fn(I) -> I) -> Self {
+    pub fn map(&self, f: impl Fn(I) -> I) -> Self {
         Self {
             value: f(self.value),
             gradient: self.gradient.iter().copied().map(&f).collect(),
             curvature: self.curvature.iter().copied().map(f).collect(),
         }
     }
-    pub(super) fn visit(&mut self, y: &Self, mut f: impl FnMut(I, I) -> I) {
+    pub fn visit(&mut self, y: &Self, mut f: impl FnMut(I, I) -> I) {
         debug_assert_eq!(self.gradient.len(), y.gradient.len());
         self.value = f(self.value, y.value);
         for (u, &v) in self
@@ -69,7 +69,7 @@ impl J {
             *u = f(*u, v);
         }
     }
-    pub(super) fn axpy(&mut self, a: I, other: &Self) {
+    pub fn axpy(&mut self, a: I, other: &Self) {
         self.value = self.value + a * other.value;
         if !other.gradient.is_empty() {
             self.dense(other.gradient.len());
@@ -83,11 +83,11 @@ impl J {
             }
         }
     }
-    pub(super) fn scale(&self, a: I) -> Self {
+    pub fn scale(&self, a: I) -> Self {
         self.map(|x| x * a)
     }
     // d = b + Cv. The same displacement must be used for every reading.
-    pub(super) fn slopes(&self, v: &[I]) -> Vec<I> {
+    pub fn slopes(&self, v: &[I]) -> Vec<I> {
         let mut d = self.gradient.clone();
         for ((i, j), &c) in pairs(d.len()).zip(&self.curvature) {
             d[i] = d[i] + c * v[j];
@@ -98,7 +98,7 @@ impl J {
         d
     }
     // Intersect two equivalent ranges. The second keeps square signs.
-    pub(super) fn change(&self, v: &[I], d: &[I]) -> I {
+    pub fn change(&self, v: &[I], d: &[I]) -> I {
         let dot = |x: &[I]| x.iter().zip(v).fold(I::ZERO, |s, (&p, &q)| s + p * q);
         if d.is_empty() {
             return I::ZERO;
@@ -115,7 +115,7 @@ impl J {
                 });
         intersect(dot(d), quad)
     }
-    pub(super) fn range(&self, v: &[I]) -> I {
+    pub fn range(&self, v: &[I]) -> I {
         self.value + self.change(v, &self.slopes(v))
     }
 }
@@ -125,12 +125,12 @@ impl J {
 /// L is common to the value, every gradient and every curvature entry.
 /// This keeps cancellation of incoming errors across the time polynomial.
 #[derive(Clone)]
-pub(super) struct Core {
+pub struct Core {
     pub base: J,
     pub transfer: Vec<I>,
 }
 #[derive(Clone)]
-pub(super) struct Term {
+pub struct Term {
     pub core: Core,
     full: Option<J>,
     rho: I,
@@ -138,7 +138,7 @@ pub(super) struct Term {
     inc: I,
     range: I,
 }
-pub(super) struct Algebra<'a> {
+pub struct Algebra<'a> {
     pub v: &'a [I],
     pub delta: &'a [J],
 }
@@ -240,7 +240,7 @@ impl Term {
     }
 }
 #[derive(Clone, Copy)]
-pub(super) enum Unary {
+pub enum Unary {
     Exp,
     Log,
     Sqrt,
@@ -248,7 +248,7 @@ pub(super) enum Unary {
     Cos,
 }
 impl Unary {
-    pub(super) fn value(self, x: I) -> I {
+    pub fn value(self, x: I) -> I {
         match self {
             Self::Exp => x.exp(),
             Self::Log => x.ln(),
@@ -257,7 +257,7 @@ impl Unary {
             Self::Cos => x.cos(),
         }
     }
-    pub(super) fn first(self, x: I, y: I) -> I {
+    pub fn first(self, x: I, y: I) -> I {
         match self {
             Self::Exp => y,
             Self::Log => x.reciprocal(),
@@ -266,7 +266,7 @@ impl Unary {
             Self::Cos => -x.sin(),
         }
     }
-    pub(super) fn half_second(self, x: I) -> I {
+    pub fn half_second(self, x: I) -> I {
         match self {
             Self::Exp => I::point(0.5) * x.exp(),
             Self::Log => I::point(-0.5) / x.square(),

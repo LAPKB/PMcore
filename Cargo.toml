@@ -1,3 +1,8 @@
+[workspace]
+members = ["crates/pmcore-numerics"]
+default-members = [".", "crates/pmcore-numerics"]
+resolver = "2"
+
 [package]
 name = "pmcore"
 version = "0.30.0"
@@ -31,7 +36,7 @@ tracing-subscriber = { version = "0.3.19", features = [
 ] }
 # Omit the unused NumPy reader and its native build dependencies.
 faer = { version = "0.24.0", default-features = false, features = ["std", "rayon", "sparse-linalg", "rand"] }
-core-math-rust = "=0.1.0"
+pmcore-numerics = { version = "=0.1.0", path = "crates/pmcore-numerics" }
 # Pin regional support while the upstream API is under review.
 pharmsol = { features = ["regions"], git = "https://github.com/LAPKB/pharmsol.git", rev = "5e5de76e9312d6361a975efba137105c8ea981b9" }
 pharmsol-dsl = { git = "https://github.com/LAPKB/pharmsol.git", rev = "5e5de76e9312d6361a975efba137105c8ea981b9" }

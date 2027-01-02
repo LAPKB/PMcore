@@ -2,7 +2,8 @@
 //! A curvature entry is an interval remainder coefficient valid over
 //! a region. It need not contain the Hessian everywhere in that region.
 use super::I;
-mod algebra;
+use pmcore_numerics::algebra;
+pub use pmcore_numerics::OdeExpansion;
 mod chart;
 mod contracted;
 #[cfg(test)]
@@ -31,15 +32,6 @@ pub use scale::OdeScale;
 pub use scale::{OdeResponsePair, OdeScaling};
 mod score;
 mod series;
-
-/// For each common physical displacement v, enclose a + b'v + v'Cv.
-/// C is symmetric, stored by upper rows (00, 01, ..., 11, 12, ...).
-#[derive(Clone, Debug, PartialEq)]
-pub struct OdeExpansion {
-    pub value: I,
-    pub gradient: Vec<I>,
-    pub curvature: Vec<I>,
-}
 
 /// A patient's supporting plane in standardized observations, after
 /// substitution of its residual polynomials. Let a be log_peak and let

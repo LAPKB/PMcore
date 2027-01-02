@@ -1,10 +1,10 @@
 //! Regional calculations used to propose and score candidate points.
 pub use super::{
     expansion::{OdeMetric, OdeProposal, OdeResponsePair, OdeScale, OdeTrialReading},
-    interval::{rounding_supported, Interval},
     response::Responses,
 };
 use super::{Enclosure, RegionalModel, Result};
+pub use pmcore_numerics::{rounding_supported, Interval};
 
 pub fn subject_count(m: &RegionalModel) -> usize {
     m.subject_count()

@@ -20,7 +20,6 @@ pub(crate) use expansion::{
 };
 #[cfg(test)]
 use expansion::{OdeProposal, OdeScale};
-mod interval;
 mod ode;
 mod residual;
 mod response;
@@ -29,8 +28,8 @@ pub(crate) use response::{Jet, ResponseRow, Responses};
 mod series;
 #[cfg(test)]
 mod tests;
-pub(crate) use interval::{rounding_supported, Interval};
 pub use ode::Integration;
+pub(crate) use pmcore_numerics::{rounding_supported, Interval};
 
 /// For every common normalized displacement u in [-1,1]^d, a whole
 /// subject's log likelihood differs from center + slopes dot u by at
@@ -76,12 +75,12 @@ type Result<T> = std::result::Result<T, RegionError>;
 use crate::observation::ObservationModels;
 use affine::A;
 use compiler::{Equations, Lag};
-use interval::Interval as I;
 use ode::Segment;
 use pharmsol::{Censor, Data, Occasion};
 use rayon::prelude::*;
 use schedule::{Action, FrozenAssays, Settings, Timeline};
 use series::Inputs;
+use Interval as I;
 use RegionError::{Invalid, Unresolved};
 
 /// A fixed statistical model and a fixed ordered cohort. A single compiled

@@ -1,18 +1,10 @@
 //! Bound Σᵢ exp(ℓᵢ(c+v)−log qᵢ). Each subject uses the SAME v, even
 //! when the extrema of their individual likelihoods occur far apart.
 mod oblique;
-mod quadratic;
+use pmcore_numerics::quadratic::{self, pairs, upper};
 mod tangent;
 use crate::regions::{rounding_supported, Interval as I, OdeExpansion, OdeScore};
 pub(super) use tangent::tangent_cap;
-
-fn pairs(d: usize) -> impl Iterator<Item = (usize, usize)> {
-    (0..d).flat_map(move |i| (i..d).map(move |j| (i, j)))
-}
-
-fn upper(x: I) -> Option<f64> {
-    x.is_valid().then_some(x.upper())
-}
 
 pub(super) use super::verify::intersect;
 
