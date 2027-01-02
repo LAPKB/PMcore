@@ -281,11 +281,29 @@ impl Segment<'_> {
         let allow_path = maps.path_available();
         let mut next_path = 0;
         let first_attempt = *attempts;
+        let suffix = self.v.is_empty()
+            && x.len() <= 4
+            && self.rhs.ops.iter().any(|op| matches!(op, Op::Div(..)));
+        let mut checkpoint = first_attempt;
+        let mut wait = 128;
         while start < TICKS {
             ticks = ticks.min(TICKS - start);
             let mut t = from.clone();
             t.axpy(I::point(start as f64 / TICKS as f64), &duration);
             let h = duration.scale(I::point(ticks as f64 / TICKS as f64));
+            // The entry test may precede a sharp rise in stiffness.
+            // From the current verified state, check only the suffix.
+            if suffix && start > 0 && wait <= 2048 && *attempts - checkpoint >= wait {
+                let remain = duration.value * I::point((TICKS - start) as f64 / TICKS as f64);
+                let end = defect::integrate(evaluator, x, t.value, remain, attempts);
+                checkpoint = *attempts;
+                wait *= 4;
+                if let Some(y) = end {
+                    *nonnegative = y.iter().map(|u| u.value.lower() >= 0.).collect();
+                    *x = y;
+                    return Ok(());
+                }
+            }
             // A single unresolved stiff segment must not consume the
             // remaining allowance needed for later samples and doses.
             let stiffness = ticks < (TICKS - start) / 2048 || *attempts - first_attempt >= 512;
