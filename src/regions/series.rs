@@ -6,16 +6,9 @@ use super::{
     Interval as I,
 };
 
-/// Smooth inputs between consecutive event boundaries. A covariate is
-/// intercept + slope * time on the open segment, extended to its endpoints.
-pub(super) struct Inputs<'a> {
-    pub time: A,
-    pub parameters: &'a [A],
-    pub rates: &'a [I],
-    pub covariates: &'a [(I, I)],
-}
-
 use pharmsol_dsl::{AnalyzedBinaryOp as Binary, MathFunction as Math};
+use pmcore_numerics::taylor::Field;
+pub(super) use pmcore_numerics::taylor::Inputs;
 
 type SeriesTable = Vec<Vec<A>>;
 
@@ -65,18 +58,20 @@ fn integer(k: usize) -> I {
     I::point(k as f64)
 }
 
-impl Program {
-    pub fn evaluate(&self, x: &[A], inputs: &Inputs<'_>) -> Option<Vec<A>> {
+impl Field for Program {
+    fn evaluate(&self, x: &[A], inputs: &Inputs<'_>) -> Option<Vec<A>> {
         let (_, v) = self.run(x, inputs, 0)?;
         Some(self.results.iter().map(|&j| v[j][0].clone()).collect())
     }
 
-    pub fn flow(&self, x: &[A], inputs: &Inputs<'_>, degree: usize) -> Option<Vec<Vec<A>>> {
+    fn flow(&self, x: &[A], inputs: &Inputs<'_>, degree: usize) -> Option<Vec<Vec<A>>> {
         debug_assert_eq!(x.len(), self.results.len());
         debug_assert!(degree > 0);
         Some(self.run(x, inputs, degree)?.0)
     }
+}
 
+impl Program {
     fn run(
         &self,
         initial: &[A],

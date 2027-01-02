@@ -1,7 +1,10 @@
 //! Use one displacement for every measurement and occasion of a patient.
 //! A short residual fit selects a tangent. Only the interval evaluation of
 //! that tangent enters the bound, so convergence of this fit is immaterial.
-use super::{affine::A, Interval as I, LogPlane};
+use super::{
+    affine::{plane, A},
+    Interval as I, LogPlane,
+};
 
 pub(super) struct Row {
     /// Standardized observation minus prediction, reversed for ALOQ.
@@ -23,7 +26,7 @@ pub(super) fn enclose(rows: &[Row], d: usize, normalizer: I) -> Option<LogPlane>
             interval = interval + row.z.range().log_phi();
         }
     }
-    let mut result = total.plane(d)?;
+    let mut result = plane(&total, d)?;
     if interval.is_valid() {
         result.lower = result.lower.max(interval.lower());
         result.upper = result.upper.min(interval.upper());
@@ -36,7 +39,7 @@ pub(super) fn enclose(rows: &[Row], d: usize, normalizer: I) -> Option<LogPlane>
     }
     let planes = rows
         .iter()
-        .map(|r| r.z.plane(d))
+        .map(|r| plane(&r.z, d))
         .collect::<Option<Vec<_>>>()?;
     let Some(u) = project(rows, &planes, d) else {
         return Some(result);
@@ -64,7 +67,7 @@ pub(super) fn enclose(rows: &[Row], d: usize, normalizer: I) -> Option<LogPlane>
     let bound = support.range();
     if bound.is_valid() {
         result.upper = result.upper.min(bound.upper());
-        if let Some(t) = support.plane(d) {
+        if let Some(t) = plane(&support, d) {
             let intercept = (I::point(t.center) + I::point(t.error)).upper();
             if intercept.is_finite() {
                 result.tangent = Some(super::LogTangent {

@@ -18,6 +18,7 @@
 
 use super::{intersect, Op, Program, I};
 use crate::regions::{series::Inputs, A};
+use pmcore_numerics::taylor::Field as _;
 use std::collections::BTreeMap;
 
 fn probability(x: I) -> Option<I> {

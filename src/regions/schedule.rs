@@ -11,6 +11,7 @@ use crate::observation::ObservationModels;
 use pharmsol::model_source::{order_steps, validate_resolved_ode_schedule, RuntimeModelInfo, Step};
 use pharmsol::{Censor, Event, Occasion};
 use pharmsol_dsl::RouteKind;
+use pmcore_numerics::taylor::Field as _;
 use std::collections::HashMap;
 
 // Check the fixed binary64 input schedule once, including models with

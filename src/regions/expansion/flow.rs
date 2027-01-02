@@ -10,6 +10,7 @@ use super::{
     series::{Folded, Inputs},
     OdeExpansion as J, I,
 };
+use pmcore_numerics::taylor::Field as _;
 
 mod defect;
 

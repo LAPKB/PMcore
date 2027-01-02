@@ -1,7 +1,27 @@
 //! Validated Taylor integration on one smooth part of a dosing schedule.
 //! A trial step must first enclose the entire solution, including all
 //! intermediate times. Agreement between two step sizes is not a bound.
-use super::{affine::A, compiler::Program, series::Inputs, Interval as I, RegionError, Result};
+use crate::{Affine as A, Interval as I};
+
+/// Smooth inputs between consecutive event boundaries. A covariate is
+/// intercept + slope * time on the open segment, extended to its endpoints.
+pub struct Inputs<'a> {
+    pub time: A,
+    pub parameters: &'a [A],
+    pub rates: &'a [I],
+    pub covariates: &'a [(I, I)],
+}
+
+/// A smooth field on a single segment. Enclose the field over every
+/// supplied state and input. Return `None` if an enclosure cannot be made.
+pub trait Field {
+    /// One right-hand side per state in the original order.
+    fn evaluate(&self, x: &[A], inputs: &Inputs<'_>) -> Option<Vec<A>>;
+
+    /// Enclose the time coefficients of each state, from order zero
+    /// through `degree`, with derivatives divided by the factorial.
+    fn flow(&self, x: &[A], inputs: &Inputs<'_>, degree: usize) -> Option<Vec<Vec<A>>>;
+}
 
 /// Limits apply separately to a subject in each region. The Taylor
 /// remainder is always retained even when below the requested step target.
@@ -31,34 +51,41 @@ impl Default for Integration {
 }
 
 impl Integration {
-    pub(super) fn validate(&self) -> Result<()> {
+    pub fn validate(&self) -> Result<(), String> {
         if !(2..=16).contains(&self.order)
             || !self.remainder_target.is_finite()
             || self.remainder_target <= 0.
             || self.max_attempts == 0
         {
-            return Err(RegionError::Invalid("invalid integration settings".into()));
+            return Err("invalid integration settings".into());
         }
         Ok(())
     }
 }
 
-pub(super) struct Segment<'a> {
-    pub rhs: &'a Program,
+/// One smooth segment of an integration problem. Validate its settings before use.
+pub struct Segment<'a, F> {
+    pub rhs: &'a F,
     pub params: &'a [A],
     pub rates: &'a [I],
     pub covariates: &'a [(I, I)],
     pub config: Integration,
 }
 
-impl Segment<'_> {
-    pub fn advance(&self, x: &mut Vec<A>, from: &A, to: &A, attempts: &mut usize) -> Result<()> {
+impl<F: Field> Segment<'_, F> {
+    pub fn advance(
+        &self,
+        x: &mut Vec<A>,
+        from: &A,
+        to: &A,
+        attempts: &mut usize,
+    ) -> Result<(), String> {
         if x.is_empty() {
             return Ok(());
         }
         let duration = to.sub(from);
         if !duration.range().is_valid() || duration.range().lower() <= 0. {
-            return Err(RegionError::Unresolved("uncertain event order".into()));
+            return Err("uncertain event order".into());
         }
         // Split a normalized clock, never a nominal absolute event time.
         // Dyadic fractions at depth <= 32 are exact binary64 numbers.
@@ -68,10 +95,10 @@ impl Segment<'_> {
             let time = from.add(&duration.scale(I::point(a)));
             let dt = duration.scale(I::point(b - a));
             if *attempts >= self.config.max_attempts {
-                return Err(RegionError::Unresolved(format!(
+                return Err(format!(
                     "integration budget exhausted near t={}",
                     time.range().midpoint()
-                )));
+                ));
             }
             *attempts += 1;
             if let Some(y) = self.step(x, time.clone(), &dt) {
@@ -79,10 +106,10 @@ impl Segment<'_> {
             } else {
                 let m = a.midpoint(b);
                 if depth >= 32 || !(a < m && m < b) {
-                    return Err(RegionError::Unresolved(format!(
+                    return Err(format!(
                         "tube, domain or step failure near t={}",
                         time.range().midpoint()
-                    )));
+                    ));
                 }
                 stack.push((m, b, depth + 1));
                 stack.push((a, m, depth + 1));

@@ -11,6 +11,7 @@ use crate::regions::{
 };
 use pharmsol::model_source::Step;
 use pharmsol::Occasion;
+use pmcore_numerics::taylor::Field as _;
 use std::collections::HashMap;
 
 // Keep exact differences (in particular sample minus nominal dose) when

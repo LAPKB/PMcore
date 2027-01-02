@@ -6,6 +6,7 @@
 //! Certified compartmental feedback then has a separate stochastic flow.
 use super::{Program, Settings, I};
 use crate::regions::{series::Inputs, A};
+use pmcore_numerics::taylor::Field as _;
 
 const MAX: usize = 8;
 const DEGREE: usize = 16;

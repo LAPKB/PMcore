@@ -20,7 +20,6 @@ pub(crate) use expansion::{
 };
 #[cfg(test)]
 use expansion::{OdeProposal, OdeScale};
-mod ode;
 mod residual;
 mod response;
 mod schedule;
@@ -28,7 +27,7 @@ pub(crate) use response::{Jet, ResponseRow, Responses};
 mod series;
 #[cfg(test)]
 mod tests;
-pub use ode::Integration;
+pub use pmcore_numerics::taylor::Integration;
 pub(crate) use pmcore_numerics::{rounding_supported, Interval};
 
 /// For every common normalized displacement u in [-1,1]^d, a whole
@@ -75,8 +74,8 @@ type Result<T> = std::result::Result<T, RegionError>;
 use crate::observation::ObservationModels;
 use affine::A;
 use compiler::{Equations, Lag};
-use ode::Segment;
 use pharmsol::{Censor, Data, Occasion};
+use pmcore_numerics::taylor::{Field, Segment};
 use rayon::prelude::*;
 use schedule::{Action, FrozenAssays, Settings, Timeline};
 use series::Inputs;
@@ -203,7 +202,7 @@ impl RegionalModel {
         errors: &ObservationModels,
         config: Integration,
     ) -> Result<Self> {
-        config.validate()?;
+        config.validate().map_err(Invalid)?;
         check_arithmetic()?;
         if data.is_empty() {
             return Err(Invalid("empty cohort".into()));
@@ -510,7 +509,8 @@ impl RegionalModel {
                     covariates: &at.covariates,
                     config: self.config,
                 }
-                .advance(&mut x, &at.time, to, attempts)?,
+                .advance(&mut x, &at.time, to, attempts)
+                .map_err(Unresolved)?,
                 Action::Score {
                     at,
                     output,
