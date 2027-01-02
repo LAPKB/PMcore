@@ -31,6 +31,10 @@
 
 /// Provides the various algorithms used within the framework
 pub mod algorithms;
+/// Post-fit likelihood bounds for nonparametric estimates.
+pub mod certification;
+#[cfg(feature = "experimental")]
+pub mod experimental;
 
 /// Estimation problems and the non-parametric and parametric fitting families.
 pub mod estimation;
@@ -40,6 +44,8 @@ pub mod observation;
 
 /// Conditional log likelihoods for subjects, parameter batches and grids.
 pub mod likelihood;
+
+pub mod regions;
 
 /// Model-domain types: parameters, parameter spaces, and metadata.
 pub mod model;

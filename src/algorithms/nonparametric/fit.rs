@@ -22,7 +22,9 @@ use pharmsol::prelude::{data::Data, simulator::Equation};
 use pharmsol::{OutputLabel, Predictions, Subject};
 use rayon::prelude::*;
 
-use super::runner::{DynRunner, NonParametricRunner};
+use super::runner::DynRunner;
+#[cfg(test)]
+use super::runner::NonParametricRunner;
 use super::solution::NPSolution;
 use crate::algorithms::{Status, StopReason};
 use crate::estimation::nonparametric::{
@@ -463,10 +465,10 @@ pub struct Fit<E: Equation> {
 
 impl<E: Equation> Fit<E> {
     /// Prepare a fit that stops when `runner` converges or reaches its cycle limit.
-    pub(crate) fn new(state: FitState<E>, runner: impl NonParametricRunner) -> Self {
+    pub(super) fn new(state: FitState<E>, runner: impl DynRunner<E> + 'static) -> Self {
         Self {
             state,
-            max_cycles: runner.max_cycles(),
+            max_cycles: runner.cycle_limit(),
             runner: Box::new(runner),
             stop_file: None,
         }
@@ -476,7 +478,7 @@ impl<E: Equation> Fit<E> {
     ///
     /// Except if it runs a single cycle: that can't be stopped early, so it shouldn't remove a
     /// file meant for another fit either.
-    pub(crate) fn start(state: FitState<E>, runner: impl NonParametricRunner) -> Result<Self> {
+    pub(crate) fn start(state: FitState<E>, runner: impl DynRunner<E> + 'static) -> Result<Self> {
         let fit = Self::new(state, runner);
         if fit.max_cycles > 1 {
             fit.watch_stop_file_at(STOP_FILE)
@@ -516,34 +518,35 @@ impl<E: Equation> Fit<E> {
 
         let observation_models = self.state.observation_models.clone();
         let step = self.runner.step(&mut self.state);
-        let solution = match step.and_then(|solution| {
+        let (solution, reason) = match step.and_then(|solution| {
             ensure!(
                 outputs(&observation_models).eq(outputs(&self.state.observation_models)),
                 "A step cannot change the output labels or the fitted outputs"
             );
-            self.state.check(solution)
+            let solution = self.state.check(solution)?;
+            let reason = self.runner.stop_reason(&self.state, &solution)?;
+            Ok((solution, reason))
         }) {
-            Ok(solution) => solution,
+            Ok(checked) => checked,
             Err(err) => {
                 // Go back to the ones the stored solution was computed under.
                 self.state.observation_models = observation_models;
                 return Err(err);
             }
         };
-        let converged = self.runner.converged(&self.state, &solution);
         // Only a cycle that succeeds counts, so a retry gets the same number.
         self.state.completed_cycles = cycle;
         self.state.log_cycle_summary(&solution);
 
-        self.state.status = if converged {
+        if reason == Some(StopReason::Converged) {
             tracing::info!(
                 "The model converged after {} cycles",
                 self.state.completed_cycles
             );
-            Status::Stop(StopReason::Converged)
-        } else {
-            self.limit_reached().map_or(Status::Continue, Status::Stop)
-        };
+        }
+        self.state.status = reason
+            .or_else(|| self.limit_reached())
+            .map_or(Status::Continue, Status::Stop);
         self.state.complete_cycle(solution);
         Ok(self.state.last_cycle())
     }
@@ -577,7 +580,15 @@ impl<E: Equation> Fit<E> {
     }
 
     pub(crate) fn into_result(self) -> Result<NonParametricResult<E>> {
-        self.state.into_result()
+        let result = self.state.into_result()?;
+        #[cfg(feature = "experimental")]
+        {
+            let mut result = result;
+            result.report = self.runner.finish(&result)?;
+            Ok(result)
+        }
+        #[cfg(not(feature = "experimental"))]
+        Ok(result)
     }
 }
 

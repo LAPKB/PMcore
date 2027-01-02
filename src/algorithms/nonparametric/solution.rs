@@ -26,6 +26,31 @@ pub struct NPSolution {
 }
 
 impl NPSolution {
+    /// Store the exact score of a replayed population without rounding it
+    /// through a normalized matrix. All four inputs must describe the same law.
+    #[cfg(feature = "experimental")]
+    pub fn from_checkpoint(
+        theta: &Theta,
+        psi: &Psi,
+        weights: &Weights,
+        log_likelihood: f64,
+    ) -> Result<Self> {
+        check_psi(theta, psi)?;
+        ensure!(
+            theta.nspp() == weights.len()
+                && weights.iter().all(|w| w >= 0.)
+                && (weights.iter().sum::<f64>() - 1.).abs() <= 1e-8
+                && log_likelihood.is_finite(),
+            "Invalid fitted population checkpoint"
+        );
+        Ok(Self {
+            theta: theta.clone(),
+            psi: psi.clone(),
+            weights: weights.clone(),
+            log_likelihood,
+        })
+    }
+
     /// Solve for the weights that maximize the likelihood, using Burke's interior point method.
     ///
     /// Each row of `psi` must have one finite, nonnegative likelihood per support point
@@ -159,7 +184,7 @@ mod tests {
     use crate::model::ParameterSpace;
 
     #[test]
-    fn both_constructors_reject_invalid_likelihoods() -> Result<()> {
+    fn constructors_reject_invalid_likelihoods() -> Result<()> {
         let theta = Theta::sobol(&ParameterSpace::bounded().add("ke", 0.1, 1.0), 2)?;
         for row in [
             [-1.0, 3.0],
@@ -171,6 +196,8 @@ mod tests {
             assert!(
                 NPSolution::with_weights(theta.clone(), psi.clone(), Weights::uniform(2)).is_err()
             );
+            #[cfg(feature = "experimental")]
+            assert!(NPSolution::from_checkpoint(&theta, &psi, &Weights::uniform(2), 0.).is_err());
             assert!(NPSolution::optimal(theta.clone(), psi).is_err());
         }
         Ok(())

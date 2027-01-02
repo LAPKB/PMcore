@@ -44,6 +44,7 @@ fn main() -> anyhow::Result<()> {
 | `log_likelihood_batch` | `likelihood::log_likelihood_batch(&eq, &data, &rows, &models)` uses one row per subject |
 | `log_likelihood_matrix`, `log_psi`, `psi` | `likelihood::log_likelihood_matrix(&eq, &data, &sites, &models, progress)` returns logs with one column per site. The last argument still controls terminal progress |
 | `ParameterOptimizer::optimize_point` | `pmcore::algorithms::nonparametric::npod::refine_point(&eq, &data, &models, &log_marginals, &point)` takes one **log** marginal likelihood per subject |
+| `pharmsol::regions` | [`pmcore::regions`](regions.md) |
 
 PMcore returns a `Result`. Invalid labels and simulation errors propagate to the caller. A valid observation with probability zero gives a log likelihood of negative infinity. Exponentiate only if a probability or density is needed.
 
@@ -61,9 +62,9 @@ let models = ObservationModels::new()
     .add("auc", ObservationModel::PredictOnly)?;
 ```
 
-Pass this collection to the parametric builder with `.observation_models(models)`. For nonparametric estimation use a fixed residual fraction, or use an assay model as in the first example.
+Pass this collection to the parametric builder with `.observation_models(models)`. For nonparametric estimation use a fixed residual fraction, or use an assay model as in the first example. Regional calculations accept the same collection and require fixed assay coefficients on every scored output.
 
 - Record-specific Pmetrics C0–C3 coefficients override the output polynomial. pharmsol preserves them as `ErrorPoly` together with the censoring flag. PMcore evaluates the polynomial at the recorded concentration or quantification limit.
 - Residual models use the predicted value. Use `ObservationModel::Constant` for measurements and predictions already on the log scale. Use `ObservationModel::LogNormal` for untransformed concentrations.
 - A missing measurement contributes zero to the log likelihood. Mark an output `ObservationModel::PredictOnly` to retain its predictions while excluding its measurements. An observed output with no declaration is an error.
-- NPAG and NPOD can estimate assay factors. Nonparametric residual coefficients must be fixed.
+- NPAG and NPOD can estimate assay factors. Nonparametric residual coefficients must be fixed. Post-fit likelihood bounds require fixed assay errors.

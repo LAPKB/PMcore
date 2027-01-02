@@ -300,6 +300,29 @@ fn json_uses_the_same_format_for_assay_and_mixed_outputs() -> Result<()> {
 }
 
 #[test]
+fn a_mixed_model_cannot_be_certified_as_an_assay_subset() -> Result<()> {
+    let mixed = ObservationModels::new()
+        .add(
+            "cp",
+            AssayAdditive {
+                poly: poly(),
+                lambda: Fixed(0.2),
+            },
+        )?
+        .add("auc", Constant { sd: Fixed(100.) })?;
+    let problem =
+        || EstimationProblem::nonparametric(analytical(), data(), prior()?, mixed.clone());
+    let fit = problem()?.fit_with(NPMAP::new())?;
+    assert!(fit
+        .certify()
+        .err()
+        .unwrap()
+        .to_string()
+        .contains("fixed assay models"));
+    Ok(())
+}
+
+#[test]
 fn parameter_scales_and_variability_are_validated_before_fitting() -> Result<()> {
     let build = |ke: UnboundedParameter| {
         EstimationProblem::parametric(analytical(), data())

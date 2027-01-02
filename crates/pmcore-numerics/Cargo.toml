@@ -1,0 +1,10 @@
+[package]
+name = "pmcore-numerics"
+version = "0.1.0"
+edition = "2021"
+description = "Interval arithmetic, validated integration and numerical bounds for PMcore"
+license = "GPL-3.0"
+repository = "https://github.com/LAPKB/PMcore"
+
+[dependencies]
+core-math-rust = "=0.1.0"

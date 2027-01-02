@@ -66,8 +66,8 @@
 pub mod error_optim;
 
 // The engine every algorithm runs on.
-mod fit;
-mod runner;
+pub(crate) mod fit;
+pub(crate) mod runner;
 mod solution;
 #[cfg(test)]
 pub(crate) mod testing;
