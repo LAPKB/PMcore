@@ -65,10 +65,9 @@ fn moving_clocks_still_validate_output_labels_and_assay_errors() {
             .observation_with_error(0., 1., out, ErrorPoly::new(sigma, 0., 0., 0.), Censor::None)
             .observation(1., 2., "cp")
             .build();
-        let m = model(&moving(), vec![p]);
-        assert!(m.ode_assay_log_peaks().is_err());
+        let errors = Errors::new().add("cp", super::fixed(2.)).unwrap();
         assert!(matches!(
-            m.enclose(&[(0.25, 0.25), (0.125, 0.125)]),
+            RegionalModel::new(&moving(), &Data::new(vec![p]), &errors, Default::default()),
             Err(RegionError::Invalid(_))
         ));
     }

@@ -252,7 +252,7 @@ impl RegionalModel {
                                 .map(Plan::Fixed)
                         }
                         Lag::Dynamic(_) => {
-                            errors.prepare_moving(occ);
+                            errors.prepare_moving(occ, &equations.info)?;
                             Ok(Plan::Moving(Box::new(occ.clone())))
                         }
                     })
@@ -328,9 +328,6 @@ impl RegionalModel {
                             .map_err(|e| Invalid(e.to_string()))?;
                         for event in occ.events() {
                             if let pharmsol::Event::Observation(o) = event {
-                                if !source.outputs.iter().any(|r| r.name == o.outeq().as_str()) {
-                                    return Err(Invalid("unresolved moving output".into()));
-                                }
                                 if let Some((_, _, Some(sd))) = self.errors.reading(o)? {
                                     peak = peak - self.normalizer - sd;
                                 }

@@ -58,22 +58,25 @@ impl FrozenAssays {
         }
     }
 
-    pub fn prepare_moving(&mut self, occ: &Occasion) {
+    // A wide lag may make ordering unresolved. The validity of the
+    // observed assay is independent of every admissible event order.
+    pub fn prepare_moving(&mut self, occ: &Occasion, info: &RuntimeModelInfo) -> Result<()> {
         for event in occ.events() {
             let Event::Observation(o) = event else {
                 continue;
             };
-            if o.value().is_none() || o.censoring() != Censor::None {
-                continue;
+            if !info.outputs.iter().any(|r| r.name == o.outeq().as_str()) {
+                return Err(Invalid("unresolved moving output".into()));
             }
-            if let Ok(Some(sd)) = self.models.observed_scale(o) {
-                if sd.is_finite() && sd > 0. {
+            if let Some((_, sd)) = self.observed(o)? {
+                if o.censoring() == Censor::None {
                     self.logs
                         .entry(sd.to_bits())
                         .or_insert_with(|| I::point(sd).ln());
                 }
             }
         }
+        Ok(())
     }
 
     fn log_sd(&self, sd: f64) -> I {
@@ -85,7 +88,7 @@ impl FrozenAssays {
 
     // Both the full schedule and a projected calendar use exactly these
     // scoring decisions and the same frozen observation-specific SD.
-    pub(super) fn reading(&self, o: &pharmsol::Observation) -> Result<Option<(f64, I, Option<I>)>> {
+    fn observed(&self, o: &pharmsol::Observation) -> Result<Option<(f64, f64)>> {
         let Some(y) = o.value() else { return Ok(None) };
         let Some(sd) = self
             .models
@@ -97,6 +100,13 @@ impl FrozenAssays {
         if !y.is_finite() || !(sd.is_finite() && sd > 0.) {
             return Err(Invalid("invalid observation or fixed SD".into()));
         }
+        Ok(Some((y, sd)))
+    }
+
+    pub(super) fn reading(&self, o: &pharmsol::Observation) -> Result<Option<(f64, I, Option<I>)>> {
+        let Some((y, sd)) = self.observed(o)? else {
+            return Ok(None);
+        };
         Ok(Some((
             y,
             I::point(sd).reciprocal(),
