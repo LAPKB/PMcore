@@ -205,15 +205,31 @@ impl<'a> Stepper<'a> {
         let mut stiff = self
             .stiff
             .as_mut()
-            .and_then(|s| s.prepare(at, x, duration, limit.saturating_sub(*attempts)));
+            .and_then(|s| s.prepare(at, x, origin, duration, limit.saturating_sub(*attempts)));
         self.amplitudes.observe(x);
         let first = *attempts;
+        let mut recheck = self.stiff.is_some() && stiff.is_none();
         let mut elapsed = 0.;
         let mut h = stiff.map_or(duration.min(0.1), |r| 0.25 / r);
         let mut rejected = false;
         while elapsed < duration {
             if *attempts >= limit || elapsed + h <= elapsed || !h.is_finite() {
                 return Err(Unresolved("ODE proposal step or precision limit".into()));
+            }
+            // The state can become stiff inside one smooth piece. Retest
+            // only until the first eligible suffix, preserving its fallback.
+            let used = *attempts - first;
+            if recheck && used >= 36 && used.is_multiple_of(12) {
+                stiff = self.stiff.as_mut().and_then(|s| {
+                    s.prepare(
+                        at,
+                        x,
+                        origin + elapsed,
+                        duration - elapsed,
+                        limit - *attempts,
+                    )
+                });
+                recheck = stiff.is_none();
             }
             if let Some(rate) = stiff {
                 if h * rate >= 1.35 || *attempts - first >= 36 {

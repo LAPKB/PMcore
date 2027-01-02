@@ -539,13 +539,16 @@ impl<'a> Tape<'a> {
     }
 
     pub fn at(&mut self, at: &Settings, state: &[f64]) -> Result<()> {
+        self.at_time(at, at.time.range().midpoint(), state)
+    }
+
+    pub(super) fn at_time(&mut self, at: &Settings, t: f64, state: &[f64]) -> Result<()> {
         if let Some(q) = &mut self.inactive {
             q.advance(at);
         }
         if let Some(filter) = &mut self.filter {
             filter.select(&self.varying, at, self.results);
         }
-        let t = at.time.range().midpoint();
         let mut evaluate =
             |steps: &[Step]| run::<DENSE>(steps, self.layout, &mut self.regs, at, t, state, &[]);
         if evaluate(&self.fixed) && evaluate(&self.varying) {

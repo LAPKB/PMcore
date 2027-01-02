@@ -53,13 +53,13 @@ impl<'a> Nonlinear<'a> {
 
     // Only a dispatch estimate. The diagonal and reciprocal pairs do
     // not depend on arbitrary changes in the units of the states.
-    fn rate(&mut self, at: &Settings, x: &[f64]) -> Option<f64> {
+    fn rate(&mut self, at: &Settings, x: &[f64], t: f64) -> Option<f64> {
         let method = &mut self.method;
         let n = self.n;
         for i in 0..n {
             method.input[i * (n + 1)] = x[i * self.layout.size];
         }
-        method.jac.at(at, &method.input).ok()?;
+        method.jac.at_time(at, t, &method.input).ok()?;
         let mut stiff = 0f64;
         for a in 0..n {
             let row = method.jac.read(a);
@@ -191,13 +191,14 @@ impl<'a> Nonlinear<'a> {
         &mut self,
         at: &Settings,
         x: &[f64],
+        t: f64,
         duration: f64,
         room: usize,
     ) -> Option<f64> {
         if room < 8 {
             return None;
         }
-        let rate = self.rate(at, x)?;
+        let rate = self.rate(at, x, t)?;
         if rate * duration < 256. {
             return None;
         }
@@ -255,13 +256,42 @@ mod regression {
         field.at(&at, x).unwrap();
         let mut solver = Nonlinear::new(p, theta, layout, false).unwrap();
         let mut cost = 0;
-        let Some(rate) = solver.prepare(&at, x, 1., limit) else {
+        let Some(rate) = solver.prepare(&at, x, 0., 1., limit) else {
             return (false, 0);
         };
         solver.amplitudes.reset(x);
         let ok = solver.try_advance(&mut field, x, &at, (0., 1., 1. / rate), &mut cost, limit);
         (ok, cost)
     }
+    #[test]
+    fn check_uses_current_time_and_remaining_span() {
+        // dx/dt = -512*t*x, plus a quadratic term that vanishes at x = 0.
+        let p = Program {
+            ops: vec![
+                State(0),
+                Time,
+                Constant(-512.),
+                Mul(1, 2),
+                Mul(0, 3),
+                Square(0),
+                Sub(4, 5),
+            ],
+            results: vec![6],
+        };
+        let at = Settings {
+            scalar_duration: None,
+            time: A::zero(),
+            rates: vec![],
+            covariates: vec![],
+        };
+        let layout = Layout::new(0, 0).unwrap();
+        let mut solver = Nonlinear::new(&p, &[], layout, true).unwrap();
+        assert_eq!(solver.prepare(&at, &[0.], 0., 2., 64), None);
+        assert_eq!(solver.prepare(&at, &[0.], 1., 1., 64), Some(512.));
+        assert_eq!(solver.prepare(&at, &[0.], 1., 0.125, 64), None);
+        assert_eq!(solver.prepare(&at, &[0.], 1., 1., 7), None);
+    }
+
     #[test]
     // Rescaling a tiny compartment cannot leave a true washout unchanged.
     fn tiny_units() {

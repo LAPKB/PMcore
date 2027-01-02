@@ -629,3 +629,49 @@ mod readout_memory {
         assert!(test(2).readouts.is_none());
     }
 }
+
+// A zero product is either zero or undefined. Neither can serve as
+// the divisor of an unconditionally evaluated expression.
+fn zero_divisor(ops: &[Op], axis: usize) -> bool {
+    if ops.iter().any(|op| matches!(op, Op::Select(..))) {
+        return false;
+    }
+    let mut zero: Vec<bool> = Vec::with_capacity(ops.len());
+    for op in ops {
+        let vanishes = match *op {
+            Op::Parameter(i) => i == axis,
+            Op::Mul(i, j) => zero[i] || zero[j],
+            Op::Div(_, j) if zero[j] => return true,
+            Op::Div(i, _) | Op::Square(i) => zero[i],
+            _ => false,
+        };
+        zero.push(vanishes);
+    }
+    false
+}
+
+impl RegionalModel {
+    /// An algebraic obstruction at one optional zero-coordinate trial.
+    /// A negative answer says nothing about validity.
+    pub fn ode_zero_divisor(&self, axis: usize) -> bool {
+        self.equations.info.analytical.is_none() && zero_divisor(&self.equations.rhs.ops, axis)
+    }
+}
+
+#[cfg(test)]
+mod endpoint_regression {
+    use super::{zero_divisor, Op::*};
+
+    #[test]
+    fn undefined_only_when_forced() {
+        let mut p = vec![Parameter(0), Parameter(1), Constant(1.), Mul(0, 1)];
+        assert!(!zero_divisor(&p, 0));
+        p.extend([Div(3, 2), Square(4), Div(2, 5)]);
+        assert!(zero_divisor(&p, 0) && zero_divisor(&p, 1));
+        assert!(!zero_divisor(&p, 2));
+        p.push(Select(2, 2, 6));
+        assert!(!zero_divisor(&p, 0));
+        let shifted = [Parameter(0), Constant(1.), Add(0, 1), Div(1, 2)];
+        assert!(!zero_divisor(&shifted, 0));
+    }
+}
