@@ -55,6 +55,18 @@ You may run them with the following command, e.g.
 cargo run --example bimodal_ke --release
 ```
 
+## Numerical workspace
+
+[pmcore-numerics](crates/pmcore-numerics) contains the interval, integration
+and quadratic bound kernels. Applications continue to depend on `pmcore`.
+Cargo resolves the companion from the same checkout for path and Git builds.
+Run `cargo test --workspace` and `cargo test --workspace --all-features`
+to exercise both crates.
+
+For a registry release, make the required pharmsol APIs and the matching
+version of the numerical crate available first. The regional API currently
+uses an exact Git revision.
+
 ## Documentation
 
 For more information on how to use this crate, please review the [documentation](https://lapkb.github.io/PMcore/)
